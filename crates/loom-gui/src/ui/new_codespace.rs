@@ -28,6 +28,7 @@ pub struct NewCodespaceRequest {
     pub cpus: u32,
     pub memory_mib: u64,
     pub base_branches: BTreeMap<String, String>,
+    pub branch: Option<String>,
     pub first_message: Option<FirstMessage>,
 }
 
@@ -48,6 +49,7 @@ pub struct NewCodespaceView {
     cpus: Entity<InputState>,
     memory: Entity<InputState>,
     branches: Vec<(String, Option<String>, Entity<InputState>)>,
+    branch: Entity<InputState>,
     message: Entity<TextareaState>,
     model: Option<String>,
     models: Option<Models>,
@@ -128,6 +130,8 @@ impl NewCodespaceView {
                 (!branch.is_empty()).then(|| (directory.clone(), branch))
             })
             .collect();
+        let branch = self.branch.read(cx).value().trim().to_owned();
+        let branch = (!branch.is_empty()).then_some(branch);
         let text = self.message.read(cx).value().trim().to_owned();
         let first_message = (!text.is_empty()).then(|| FirstMessage {
             text,
@@ -139,6 +143,7 @@ impl NewCodespaceView {
             cpus,
             memory_mib,
             base_branches,
+            branch,
             first_message,
         };
         window.close_dialog(cx);
@@ -352,6 +357,16 @@ impl Render for NewCodespaceView {
             .child(
                 v_flex()
                     .gap_1()
+                    .child(label("Branch (optional)"))
+                    .child(Input::new(&self.branch))
+                    .child(note(
+                        "The codespace makes this branch from the base branch in each repository."
+                            .to_owned(),
+                    )),
+            )
+            .child(
+                v_flex()
+                    .gap_1()
                     .child(label("First message (optional)"))
                     .child(Textarea::new(&self.message))
                     .child(
@@ -427,6 +442,7 @@ pub fn open(
                 (directory(repository), repository.base_branch.clone(), input)
             })
             .collect();
+        let branch = cx.new(|cx| InputState::new(window, cx).placeholder("loom/<codespace ID>"));
         let message = cx.new(|cx| {
             TextareaState::new(window, cx).auto_grow(3, 10).placeholder(
                 "The agent starts a session with this message when the codespace is ready.",
@@ -444,6 +460,7 @@ pub fn open(
             cpus,
             memory,
             branches,
+            branch,
             message,
             model: None,
             models: None,

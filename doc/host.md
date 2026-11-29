@@ -2,7 +2,7 @@
 
 A host runs the codespaces of the oracle. The daemon `loom-host` connects out to the oracle and starts, stops, and deletes the codespaces of the host.
 
-A workspace has one or more repositories and can have persistent volumes. A codespace is an Incus container. In the container, the agent clones the repositories with the Git credentials of its preset, makes the branch `loom/<codespace>` in each clone, and registers with the relay of the oracle. Clients connect to the agent through this relay, or over SSH.
+A workspace has one or more repositories and can have persistent volumes. A codespace is an Incus container. In the container, the agent clones the repositories with the Git credentials of its preset, makes the branch of the codespace (`loom/<codespace>` if the client gives no name) in each clone, and registers with the relay of the oracle. Clients connect to the agent through this relay, or over SSH.
 
 Prebuilt binaries of `loom-host` and `loom-agent` are on the [releases page](https://github.com/chiwanpark/loom/releases). Or build them from source:
 
@@ -259,7 +259,7 @@ In a codespace, `loom-agent serve --managed` runs the agent:
 
 1. The bootstrap file `~/.config/loom/bootstrap.json` of the agent contains a one-time link for this codespace.
 2. The agent makes its keys and pairs with the oracle. Then it deletes the bootstrap file. It keeps the address of the oracle in `managed.json` in its data directory, so it can start again without the link.
-3. The agent sets up Git for the providers of the preset, clones each repository, and makes the branch `loom/<codespace>` in each clone.
+3. The agent sets up Git for the providers of the preset, clones each repository, and makes the branch of the codespace in each clone. The branch is `loom/<codespace>` if the client gives no name.
 4. The agent runs the setup script of each repository in the sequence of the workspace. See [Repository setup](#repository-setup).
 5. The agent writes the agent configuration of its preset and gets the model credentials from the oracle. See [Agent configuration in a codespace](oracle.md#agent-configuration-in-a-codespace). If the configuration is not valid, the codespace fails.
 6. The agent accepts the keys of the devices of the oracle. It also gets the push token of each device, so it can send notifications to the Android app through the relay of the oracle. When you pair or revoke a device, or a device sets a new push token, the agent gets the change.

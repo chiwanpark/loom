@@ -25,6 +25,7 @@ pub struct NewCodespaceArgs {
     pub memory_mib: Option<u64>,
     pub base_branch: Option<String>,
     pub base_branches: BTreeMap<String, String>,
+    pub branch: Option<String>,
     pub client_version: Option<String>,
     pub first_message: Option<FirstMessage>,
 }
@@ -647,6 +648,7 @@ impl Oracle {
             memory_mib,
             base_branch,
             base_branches,
+            branch,
             client_version,
             first_message,
         } = args;
@@ -672,6 +674,11 @@ impl Oracle {
             return Err(unavailable(format!("the host {name} has not reported yet")));
         };
         if let Some(branch) = &base_branch
+            && !valid_branch(branch)
+        {
+            return Err(bad_request(format!("{branch:?} is not a branch name")));
+        }
+        if let Some(branch) = &branch
             && !valid_branch(branch)
         {
             return Err(bad_request(format!("{branch:?} is not a branch name")));
@@ -709,6 +716,18 @@ impl Oracle {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         self.check_host_room(&host, true)?;
+        if let Some(branch) = &branch
+            && let Some(other) = self.store.codespaces()?.into_iter().find(|row| {
+                row.workspace == workspace.id
+                    && row.state != CodespaceState::Closed
+                    && &row.branch == branch
+            })
+        {
+            return Err(conflict(format!(
+                "the codespace {} of the workspace {} uses the branch {branch} already",
+                other.id, workspace.name
+            )));
+        }
         let mut id = new_codespace_id();
         while self.store.codespace(&id)?.is_some() {
             id = new_codespace_id();
@@ -727,7 +746,7 @@ impl Oracle {
             cpus,
             memory_mib,
             instance: format!("loom-{id}"),
-            branch: format!("loom/{id}"),
+            branch: branch.unwrap_or_else(|| format!("loom/{id}")),
             base_branch,
             repositories,
             client_version,

@@ -120,6 +120,8 @@ pub enum Command {
         #[serde(default)]
         base_branches: BTreeMap<String, String>,
         #[serde(default)]
+        branch: Option<String>,
+        #[serde(default)]
         client_version: Option<String>,
         #[serde(default)]
         first_message: Option<FirstMessage>,

@@ -317,6 +317,7 @@ impl Session {
                 memory_mib,
                 base_branch,
                 base_branches,
+                branch,
                 client_version,
                 first_message,
             } => Box::pin(async move {
@@ -327,6 +328,7 @@ impl Session {
                     memory_mib,
                     base_branch,
                     base_branches,
+                    branch,
                     client_version,
                     first_message,
                 };

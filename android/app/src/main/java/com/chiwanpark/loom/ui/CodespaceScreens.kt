@@ -47,6 +47,7 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -511,6 +512,7 @@ fun NewCodespaceScreen(app: LoomApplication, oracle: OracleLink, workspace: Stri
     var cpus by remember { mutableStateOf("") }
     var memory by remember { mutableStateOf("") }
     val branches = remember { mutableStateMapOf<String, String>() }
+    var branch by remember { mutableStateOf("") }
     var message by remember { mutableStateOf("") }
     var model by remember { mutableStateOf<String?>(null) }
     var models by remember { mutableStateOf<OracleModels?>(null) }
@@ -565,6 +567,7 @@ fun NewCodespaceScreen(app: LoomApplication, oracle: OracleLink, workspace: Stri
                         cpus = count,
                         memory = memory,
                         baseBranches = loaded.repositories.map { BaseBranch(it.directory, branches[it.directory].orEmpty()) },
+                        branch = branch.trim().ifEmpty { null },
                         firstMessage = message.trim().ifEmpty { null },
                         model = model,
                     ),
@@ -660,6 +663,21 @@ fun NewCodespaceScreen(app: LoomApplication, oracle: OracleLink, workspace: Stri
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
+            OutlinedTextField(
+                value = branch,
+                onValueChange = { branch = it },
+                label = { Text("Branch (optional)") },
+                placeholder = { Text("loom/<codespace ID>") },
+                supportingText = { Text("The codespace makes this branch from the base branch in each repository.") },
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace),
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.None,
+                    autoCorrectEnabled = false,
+                    keyboardType = KeyboardType.Ascii,
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            )
             HorizontalDivider()
             OutlinedTextField(
                 value = message,

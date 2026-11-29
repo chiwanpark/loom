@@ -179,6 +179,7 @@ pub struct NewCodespace {
     pub memory_mib: Option<u64>,
     pub base_branch: Option<String>,
     pub base_branches: BTreeMap<String, String>,
+    pub branch: Option<String>,
     pub client_version: Option<String>,
     pub first_message: Option<FirstMessage>,
 }
@@ -576,6 +577,7 @@ impl OracleClient {
             memory_mib: new.memory_mib,
             base_branch: new.base_branch,
             base_branches: new.base_branches,
+            branch: new.branch,
             client_version: new.client_version,
             first_message: new.first_message,
         })

@@ -2,6 +2,12 @@
 
 All notable changes to Loom are listed here, newest first. Versions follow [Semantic Versioning](https://semver.org). While Loom is on 0.x, a minor version may include breaking changes.
 
+## Unreleased
+
+### New features
+
+- **Branch name of a new codespace.** The **New codespace** dialog of the desktop client and the **New codespace** screen of the Android app have a **Branch** field. The agent makes this branch in each repository instead of `loom/<codespace>`. The oracle refuses a branch that an open codespace of the same workspace uses. See [New codespace](doc/desktop.md#new-codespace) and [New codespace in the Android app](doc/android.md#new-codespace).
+
 ## 0.8.0
 
 ### Upgrade notes

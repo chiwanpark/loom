@@ -73,8 +73,9 @@ The start screen shows the codespaces of the paired oracles. A closed codespace 
 2. Select the preset. The screen starts with the preset and the limits of the last codespace of the workspace. It shows the host of the workspace and the model accounts of the preset. It shows a warning for each repository that has no Git credential in the preset.
 3. Set the CPU limit and the memory limit, for example `4 GiB`.
 4. Optional: type a base branch for each repository.
-5. Optional: type the first message and select its model.
-6. Press **Create**.
+5. Optional: type the name of the branch, for example `feature/login`. The agent makes this branch from the base branch in each repository. An empty field uses `loom/<codespace>`. Two open codespaces of a workspace cannot use the same branch.
+6. Optional: type the first message and select its model.
+7. Press **Create**.
 
 A progress screen shows the steps of the start. When the codespace is ready, press **Open**.
 
