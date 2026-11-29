@@ -321,7 +321,7 @@ async fn prepare_clone(planned: &PlannedClone, branch: &str) -> anyhow::Result<(
     git(&args, None)
         .await
         .with_context(|| format!("cannot clone {}", planned.url))?;
-    git(&["switch", "--quiet", "-c", branch], Some(&partial)).await?;
+    git(&["switch", "--quiet", "-C", branch], Some(&partial)).await?;
     git(
         &["config", "--local", "push.autoSetupRemote", "true"],
         Some(&partial),

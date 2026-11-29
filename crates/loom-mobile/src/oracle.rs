@@ -216,6 +216,7 @@ pub struct NewCodespaceRequest {
     pub cpus: u32,
     pub memory: String,
     pub base_branches: Vec<BaseBranch>,
+    pub branch: Option<String>,
     pub first_message: Option<String>,
     pub model: Option<String>,
 }
@@ -858,6 +859,10 @@ impl OracleConnection {
             .map(|b| (b.directory, b.branch.trim().to_owned()))
             .filter(|(_, branch)| !branch.is_empty())
             .collect();
+        let branch = request
+            .branch
+            .map(|branch| branch.trim().to_owned())
+            .filter(|branch| !branch.is_empty());
         let first_message = request
             .first_message
             .map(|text| text.trim().to_owned())
@@ -873,6 +878,7 @@ impl OracleConnection {
             memory_mib: Some(memory_mib),
             base_branch: None,
             base_branches,
+            branch,
             client_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
             first_message,
         };

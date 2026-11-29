@@ -747,6 +747,76 @@ async fn hosts_make_codespaces_whose_agents_report_to_the_oracle() {
     oracle.shutdown.cancel();
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn codespaces_use_the_branch_that_the_device_names() {
+    let oracle = start_oracle().await;
+    let (laptop, _events) = oracle.device("laptop").await;
+    let link = laptop.create_host_pairing(None).await.unwrap();
+    let host_key = ClientIdentity::generate().unwrap();
+    let endpoint = pair_oracle(&link.link, &host_key, "box", None)
+        .await
+        .unwrap();
+    let (host, _host_events, _calls) =
+        OracleClient::connect_with_calls(&endpoint, &host_key, "test-host")
+            .await
+            .unwrap();
+    host.host_report(HostReport {
+        version: "test".into(),
+        driver: "process".into(),
+        cpus: 4,
+        memory_mib: 8192,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    host.host_instances(Vec::new()).await.unwrap();
+    laptop
+        .create_workspace(
+            "acme",
+            "box",
+            vec![Repository {
+                url: "https://github.com/acme/server.git".into(),
+                provider: None,
+                directory: None,
+                base_branch: None,
+            }],
+        )
+        .await
+        .unwrap();
+    let new = |branch: Option<&str>| NewCodespace {
+        workspace: "acme".into(),
+        cpus: Some(1),
+        memory_mib: Some(512),
+        branch: branch.map(str::to_owned),
+        ..Default::default()
+    };
+
+    for bad in ["", "feature..login", "-x", "a b", "topic/"] {
+        assert_eq!(
+            code(laptop.create_codespace(new(Some(bad))).await.unwrap_err()),
+            ErrorCode::BadRequest,
+            "{bad:?}"
+        );
+    }
+    let named = laptop
+        .create_codespace(new(Some("feature/login")))
+        .await
+        .unwrap();
+    assert_eq!(named.branch, "feature/login");
+    assert_eq!(
+        code(
+            laptop
+                .create_codespace(new(Some("feature/login")))
+                .await
+                .unwrap_err()
+        ),
+        ErrorCode::Conflict
+    );
+    let plain = laptop.create_codespace(new(None)).await.unwrap();
+    assert_eq!(plain.branch, format!("loom/{}", plain.id));
+    oracle.shutdown.cancel();
+}
+
 async fn reply_ok(host: &OracleClient, calls: &mut OracleCalls, expected: HostCall) {
     let (call_id, call) = next_call(calls).await;
     assert_eq!(call, expected);

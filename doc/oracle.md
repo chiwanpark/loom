@@ -368,7 +368,7 @@ Commands of devices:
 | `create_volume` | `name`, `kind` (`incus` or `directory`), optional `size_mib` or `path` | `volume` |
 | `delete_volume` | `name` | |
 | `list_codespaces` | | `codespaces` |
-| `create_codespace` | `workspace`, optional `preset`, `cpus`, `memory_mib`, `base_branch`, `base_branches` (directory to branch), `client_version`, `first_message` (`text` and optional `model`) | `codespace`, `warnings` |
+| `create_codespace` | `workspace`, optional `preset`, `cpus`, `memory_mib`, `base_branch`, `base_branches` (directory to branch), `branch` (the branch of the codespace; default `loom/<codespace>`), `client_version`, `first_message` (`text` and optional `model`) | `codespace`, `warnings` |
 | `codespace_warnings` | `workspace`, optional `preset` | `warnings`: the warnings that `create_codespace` gives for this workspace and preset |
 | `close_codespace` | `id` | `codespace` |
 
