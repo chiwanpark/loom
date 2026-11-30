@@ -65,7 +65,7 @@ The app removes the hosts that it paired with before Loom-Next, because Loom no 
 
 An oracle keeps workspaces, presets, and codespaces. Each session runs in a codespace. See [Oracle](oracle.md) and [Hosts and codespaces](host.md).
 
-The start screen shows the codespaces of the paired oracles. A closed codespace does not show. For each codespace, it shows the workspace and the branch, the oracle, the preset, the status, and the number of open sessions. Its icon shows what the sessions do: needs approval, working, or completed. The app connects to the agent of a codespace only when you open the codespace.
+The start screen shows the codespaces of the paired oracles. A closed codespace does not show. For each codespace, it shows the workspace and the branch, the oracle, the host, the preset, the status, and the number of open sessions. Its icon shows what the sessions do: needs approval, working, or completed. The app connects to the agent of a codespace only when you open the codespace.
 
 ### New codespace
 
@@ -134,16 +134,17 @@ The row above the prompt box shows the context used. It also lets you select the
 
 A new session gets these settings from the configuration of the agent, and the row shows their values. For example, if the agent has `llm.default_reasoning_effort: high`, the row shows **High**.
 
-### Oracle colors
+### Host colors
 
-You can give each oracle a color. The color helps you to identify the codespaces of each oracle.
+You can give each host a color. The color helps you to identify the codespaces of each host.
 
 1. In the menu of the start screen, open **Oracles**.
-2. In the menu of the oracle, choose **Color…**.
+2. Under the oracle, tap the host.
+3. Select a color.
 
-Each row of the start screen then shows the name of the oracle in this color.
+Each row of the start screen then shows the name of the host in this color. The app keeps the colors on the phone. Colors that an earlier version gave to an oracle are not used.
 
-The **Oracles** screen also shows if the app is connected to each oracle. To connect again at once, choose **Refresh** in the menu of the oracle.
+The **Oracles** screen also shows if the app is connected to each oracle. To connect again at once, choose **Refresh** in the menu of the oracle. Under each oracle, the screen shows the hosts of the oracle, and if each host is connected.
 
 ## Changes and files
 

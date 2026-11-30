@@ -9,7 +9,7 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::{ActiveTheme, Icon, IconName, Sizable, h_flex, v_flex};
 use loom_client::NewCodespace;
-use loom_client::oracle_proto::{Codespace, CodespaceState, ssh_command};
+use loom_client::oracle_proto::{Codespace, CodespaceState, Host, ssh_command};
 use loom_client::proto::{PushRepositories, SessionInfo};
 use loom_view_model::codespace_list::{self, Activity};
 use loom_view_model::codespaces::{
@@ -882,7 +882,7 @@ impl Workspace {
             let read = link.read(cx);
             let oracle_status = read.status.clone();
             let connecting = read.is_connecting();
-            let color = self.host_color(host.entry.name());
+            let machines = read.hosts.clone();
             let status = match &oracle_status {
                 OracleStatus::Connecting => "connecting…".to_owned(),
                 OracleStatus::Connected => {
@@ -913,11 +913,7 @@ impl Workspace {
                                     .overflow_hidden()
                                     .whitespace_nowrap()
                                     .text_sm()
-                                    .child(
-                                        div()
-                                            .when_some(color, |el, color| el.text_color(color))
-                                            .child(host.entry.name().to_owned()),
-                                    )
+                                    .child(host.entry.name().to_owned())
                                     .child(
                                         div()
                                             .ml_1()
@@ -937,7 +933,6 @@ impl Workspace {
                                         this.refresh_oracle(hix, window, cx)
                                     })),
                             )
-                            .child(self.render_host_color_menu(hix, cx))
                             .child(
                                 Button::new(("oracle-settings", hix))
                                     .ghost()
@@ -974,10 +969,63 @@ impl Workspace {
                                     .child(error),
                             )
                         },
-                    ),
+                    )
+                    .children(machines.iter().enumerate().map(|(mix, machine)| {
+                        self.render_oracle_host((hix, mix), host.entry.name(), machine, cx)
+                    })),
             );
         }
         section.into_any_element()
+    }
+
+    fn render_oracle_host(
+        &self,
+        (hix, mix): (usize, usize),
+        oracle: &str,
+        host: &Host,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let color = self.host_color(oracle, &host.name);
+        let status = if host.connected {
+            format!(
+                "connected · {} codespace{}",
+                host.codespaces,
+                if host.codespaces == 1 { "" } else { "s" }
+            )
+        } else {
+            "offline".to_owned()
+        };
+        h_flex()
+            .id(SharedString::from(format!("oracle-{hix}-host-{mix}")))
+            .debug_selector(move || format!("oracle-{hix}-host-{mix}"))
+            .w_full()
+            .pl_5()
+            .gap_1()
+            .child(Icon::new(gpui_kit_assets::IconName::Server).xsmall())
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_baseline()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_sm()
+                    .child(
+                        div()
+                            .when_some(color, |el, color| el.text_color(color))
+                            .child(host.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .ml_1()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(status),
+                    ),
+            )
+            .child(self.render_host_color_menu((hix, mix), &host.name, cx))
+            .into_any_element()
     }
 
     fn render_codespace(
@@ -1045,9 +1093,9 @@ impl Workspace {
             self.codespace_connection(&oracle, codespace, cx)
                 .is_some_and(|conn| group.connection == conn)
         });
-        let host_color = self.host_color(&oracle);
+        let host_color = self.host_color(&oracle, &codespace.host);
         let subtitle = row.subtitle();
-        let oracle_len = oracle.len();
+        let host_span = row.host_in_subtitle();
         h_flex()
             .id(SharedString::from(format!("codespace-{hix}-{cix}")))
             .debug_selector(move || format!("codespace-{cix}"))
@@ -1098,7 +1146,7 @@ impl Workspace {
                             })
                             .child(match host_color {
                                 Some(color) => StyledText::new(subtitle).with_highlights([(
-                                    0..oracle_len,
+                                    host_span,
                                     gpui::HighlightStyle::color(color),
                                 )]),
                                 None => StyledText::new(subtitle),

@@ -56,6 +56,7 @@ import com.chiwanpark.loom.Screen
 import com.chiwanpark.loom.core.Host
 import com.chiwanpark.loom.core.HostColor
 import com.chiwanpark.loom.core.Loom
+import com.chiwanpark.loom.core.OracleHost
 import com.chiwanpark.loom.userMessage
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
@@ -70,7 +71,7 @@ fun HostsScreen(app: LoomApplication, loom: Loom) {
     var menu by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<Host?>(null) }
     var removing by remember { mutableStateOf<Host?>(null) }
-    var coloring by remember { mutableStateOf<Host?>(null) }
+    var coloring by remember { mutableStateOf<Pair<Host, String>?>(null) }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
@@ -109,10 +110,17 @@ fun HostsScreen(app: LoomApplication, loom: Loom) {
                         state = oracle.state,
                         onRefresh = oracle::retryNow,
                         onRename = { renaming = host },
-                        onColor = { coloring = host },
                         onRemove = { removing = host },
                     )
                     HorizontalDivider()
+                    oracle.lists?.hosts?.forEach { machine ->
+                        MachineRow(
+                            machine,
+                            color = hostColor(host.hostColors[machine.name]),
+                            onColor = { coloring = host to machine.name },
+                        )
+                        HorizontalDivider()
+                    }
                 }
             }
         }
@@ -137,15 +145,15 @@ fun HostsScreen(app: LoomApplication, loom: Loom) {
             onDismiss = { renaming = null },
         )
     }
-    coloring?.let { host ->
+    coloring?.let { (oracle, machine) ->
         HostColorDialog(
-            host = host.name,
-            current = host.color,
+            host = machine,
+            current = oracle.hostColors[machine],
             palette = loom.hostPalette(),
             onPick = { color ->
                 coloring = null
                 scope.attempt(snackbar) {
-                    loom.setHostColor(host.name, color)
+                    loom.setHostColor(oracle.name, machine, color)
                     hosts = loom.hosts()
                     app.directory.refresh(loom)
                 }
@@ -179,7 +187,6 @@ private fun HostRow(
     state: LinkState,
     onRefresh: () -> Unit,
     onRename: () -> Unit,
-    onColor: () -> Unit,
     onRemove: () -> Unit,
 ) {
     var menu by remember { mutableStateOf(false) }
@@ -190,8 +197,8 @@ private fun HostRow(
     }
     CompactListItem(
         modifier = Modifier.clickable { menu = true },
-        leadingContent = { ColorDot(hostColor(host.color)) },
-        headlineContent = { Text(host.name, color = hostColor(host.color) ?: Color.Unspecified) },
+        leadingContent = { LoomIcon(LoomIcons.Cloud, null, size = 20.dp) },
+        headlineContent = { Text(host.name) },
         supportingContent = {
             Text(
                 host.relayUrl.substringAfter("://") + " · " + status,
@@ -211,10 +218,32 @@ private fun HostRow(
                     val close = { menu = false }
                     MenuEntry("Refresh", LoomIcons.Refresh, close, onRefresh)
                     MenuEntry("Rename", LoomIcons.Pencil, close, onRename)
-                    MenuEntry("Color…", LoomIcons.Palette, close, onColor)
                     MenuEntry("Remove", LoomIcons.Trash, close, onRemove)
                 }
             }
+        },
+    )
+}
+
+@Composable
+private fun MachineRow(host: OracleHost, color: Color?, onColor: () -> Unit) {
+    val status = if (host.connected) {
+        "connected · ${host.codespaces} codespace" + if (host.codespaces == 1u) "" else "s"
+    } else {
+        "offline"
+    }
+    CompactListItem(
+        modifier = Modifier.clickable(onClick = onColor).padding(start = 24.dp),
+        leadingContent = { ColorDot(color) },
+        headlineContent = {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                LoomIcon(LoomIcons.Server, null, size = 16.dp)
+                Text(host.name, color = color ?: Color.Unspecified)
+            }
+        },
+        supportingContent = { Text(status) },
+        trailingContent = {
+            IconButton(onClick = onColor) { LoomIcon(LoomIcons.Palette, "Color of ${host.name}") }
         },
     )
 }
@@ -231,7 +260,7 @@ private fun ColorDot(color: Color?) {
     }
 }
 
-/** Asks for the color that marks the host's sessions on the start screen. */
+/** Asks for the color that marks the host's codespaces on the start screen. */
 @Composable
 private fun HostColorDialog(
     host: String,
@@ -247,7 +276,7 @@ private fun HostColorDialog(
         text = {
             Column {
                 Text(
-                    "With several hosts, the start screen shows the host's name in this color.",
+                    "The start screen shows the host's name in this color in each codespace of the host.",
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.padding(bottom = 8.dp),
                 )

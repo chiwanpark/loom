@@ -214,7 +214,7 @@ impl Host {
             relay_url: format!("ws://{}", self.addr),
             host_id: "f".repeat(64),
             host_key: encode_key(&[7; 32]),
-            color: None,
+            host_colors: Default::default(),
         };
         loom.add_test_codespace(
             oracle,

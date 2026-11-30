@@ -12,6 +12,7 @@ All notable changes to Loom are listed here, newest first. Versions follow [Sema
 ### Changes
 
 - **Clone directories of a workspace with more than one repository.** Each clone is now in `/workspaces/<directory>`, not in `/workspaces/<workspace>/<directory>`. The root directory of the agent is `/workspaces`. Codespaces of an earlier version keep their clones where they are. See [Codespace agents](doc/host.md#codespace-agents).
+- **Colors by host.** The desktop client and the Android app now give a color to each host, not to each oracle. Each codespace row shows the name of its host, in the color of the host. On the desktop, under **Oracles**, the Codespaces panel shows the hosts of each oracle, each with a palette button. `appearance.host_colors` of `client.yaml` now has the name of the oracle and then the name of the host. In the Android app, the **Oracles** screen shows the hosts under each oracle; tap a host to select its color. The clients ignore the colors of oracles from an earlier version, so pick the colors again. See [Host colors](doc/desktop.md#host-colors) and [Host colors in the Android app](doc/android.md#host-colors).
 
 ### Fixes
 

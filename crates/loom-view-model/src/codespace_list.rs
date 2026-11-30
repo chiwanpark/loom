@@ -46,6 +46,7 @@ pub fn combined<'a>(sessions: impl IntoIterator<Item = &'a SessionInfo>) -> Opti
 pub struct CodespaceRow {
     pub title: String,
     pub oracle: String,
+    pub host: String,
     pub detail: String,
     pub sessions: usize,
     pub activity: Option<Activity>,
@@ -53,7 +54,12 @@ pub struct CodespaceRow {
 
 impl CodespaceRow {
     pub fn subtitle(&self) -> String {
-        format!("{} · {}", self.oracle, self.detail)
+        format!("{} · {} · {}", self.oracle, self.host, self.detail)
+    }
+
+    pub fn host_in_subtitle(&self) -> std::ops::Range<usize> {
+        let start = format!("{} · ", self.oracle).len();
+        start..start + self.host.len()
     }
 }
 
@@ -63,6 +69,7 @@ pub fn row(oracle: &str, codespace: &Codespace, sessions: &[SessionInfo]) -> Cod
     CodespaceRow {
         title: format!("{} · {}", codespace.workspace, codespace.branch),
         oracle: oracle.to_owned(),
+        host: codespace.host.clone(),
         detail: format!(
             "{} · {} · {count} session{}",
             codespace.preset.as_deref().unwrap_or("no preset"),
@@ -165,19 +172,23 @@ mod tests {
     }
 
     #[test]
-    fn a_row_names_the_workspace_branch_oracle_and_sessions() {
+    fn a_row_names_the_workspace_branch_oracle_host_and_sessions() {
         let sessions = [
             session("a", SessionState::Thinking, false),
             session("b", SessionState::Idle, true),
         ];
         let ready = row("home", &codespace(CodespaceState::Ready), &sessions);
         assert_eq!(ready.title, "acme · loom/k3x9");
-        assert_eq!(ready.subtitle(), "home · dev · ready · 1 session");
+        assert_eq!(ready.subtitle(), "home · box · dev · ready · 1 session");
+        assert_eq!(&ready.subtitle()[ready.host_in_subtitle()], "box");
         assert_eq!(ready.sessions, 1);
         assert_eq!(ready.activity, Some(Activity::Working));
 
         let stopped = row("home", &codespace(CodespaceState::Stopped), &[]);
-        assert_eq!(stopped.subtitle(), "home · dev · stopped · 0 sessions");
+        assert_eq!(
+            stopped.subtitle(),
+            "home · box · dev · stopped · 0 sessions"
+        );
         assert_eq!(stopped.activity, None);
     }
 

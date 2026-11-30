@@ -29,8 +29,9 @@ pub use highlight::{CodeLine, Highlight, Span};
 pub use hosts::{CLIENT_NAME, Loom};
 pub use oracle::{
     BaseBranch, Codespace, CodespaceSession, CodespaceStatus, CreatedCodespace, NewCodespaceForm,
-    NewCodespaceRequest, OracleConnection, OracleLists, OracleModel, OracleModels, OraclePreset,
-    OracleRepository, OracleWorkspace, PullRequestOutcome, RepositoryState, close_plan,
+    NewCodespaceRequest, OracleConnection, OracleHost, OracleLists, OracleModel, OracleModels,
+    OraclePreset, OracleRepository, OracleWorkspace, PullRequestOutcome, RepositoryState,
+    close_plan,
 };
 pub use ports::{Forward, HostPort};
 pub use records::*;

@@ -94,10 +94,11 @@ pub struct AppearanceConfig {
     /// can still toggle wrapping on its own.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub wrap_lines: bool,
-    /// The color that marks each host's sessions, as `#rrggbb`, by the
-    /// host's name. Hosts without one have no mark.
+    /// The color that marks each host's codespaces, as `#rrggbb`, by the
+    /// oracle's name and then the host's name. Hosts without one have no
+    /// mark.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub host_colors: BTreeMap<String, String>,
+    pub host_colors: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 impl Default for AppearanceConfig {
@@ -134,7 +135,7 @@ impl ClientConfig {
     }
 
     pub fn parse(text: &str, origin: &str) -> Result<Self, ConfigError> {
-        let (text, removed_hosts) = remove_classic_hosts(text, origin)?;
+        let (text, removed_hosts) = migrate(text, origin)?;
         let mut config: Self = parse_yaml(&text, origin)?;
         config.validate(origin)?;
         config.removed_hosts = removed_hosts;
@@ -188,12 +189,14 @@ impl ClientConfig {
                 ));
             }
         }
-        for (host, color) in &self.appearance.host_colors {
-            if !is_hex_color(color) {
-                return Err(invalid(
-                    format!("appearance.host_colors.{host}"),
-                    "expected a color such as #3b82f6",
-                ));
+        for (oracle, hosts) in &self.appearance.host_colors {
+            for (host, color) in hosts {
+                if !is_hex_color(color) {
+                    return Err(invalid(
+                        format!("appearance.host_colors.{oracle}.{host}"),
+                        "expected a color such as #3b82f6",
+                    ));
+                }
             }
         }
         Ok(())
@@ -213,30 +216,39 @@ impl ClientConfig {
     }
 }
 
-fn remove_classic_hosts(text: &str, origin: &str) -> Result<(String, Vec<String>), ConfigError> {
+fn migrate(text: &str, origin: &str) -> Result<(String, Vec<String>), ConfigError> {
     let parse_error = |message: String| ConfigError::Parse {
         origin: origin.to_string(),
         message,
     };
     let mut document: serde_json::Value =
         serde_saphyr::from_str(text).map_err(|err| parse_error(err.to_string()))?;
-    let Some(hosts) = document
+    let mut removed = Vec::new();
+    if let Some(hosts) = document
         .get_mut("hosts")
         .and_then(serde_json::Value::as_array_mut)
-    else {
-        return Ok((text.to_owned(), Vec::new()));
-    };
-    let mut removed = Vec::new();
-    hosts.retain(|host| {
-        let kind = host.get("kind").and_then(serde_json::Value::as_str);
-        if !kind.is_some_and(|kind| REMOVED_HOST_KINDS.contains(&kind)) {
-            return true;
-        }
-        let name = host.get("name").and_then(serde_json::Value::as_str);
-        removed.push(name.unwrap_or_default().to_owned());
-        false
-    });
-    if removed.is_empty() {
+    {
+        hosts.retain(|host| {
+            let kind = host.get("kind").and_then(serde_json::Value::as_str);
+            if !kind.is_some_and(|kind| REMOVED_HOST_KINDS.contains(&kind)) {
+                return true;
+            }
+            let name = host.get("name").and_then(serde_json::Value::as_str);
+            removed.push(name.unwrap_or_default().to_owned());
+            false
+        });
+    }
+    let mut changed = !removed.is_empty();
+    if let Some(colors) = document
+        .get_mut("appearance")
+        .and_then(|appearance| appearance.get_mut("host_colors"))
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        let before = colors.len();
+        colors.retain(|_, hosts| !hosts.is_string());
+        changed |= colors.len() != before;
+    }
+    if !changed {
         return Ok((text.to_owned(), removed));
     }
     let yaml = serde_saphyr::to_string(&document).map_err(|err| parse_error(err.to_string()))?;
@@ -331,7 +343,7 @@ mod tests {
     #[test]
     fn parses_host_colors() {
         let config = ClientConfig::parse(
-            "appearance:\n  host_colors:\n    local: '#3b82f6'\n",
+            "appearance:\n  host_colors:\n    lab:\n      box-1: '#3b82f6'\n",
             "client.yaml",
         )
         .unwrap();
@@ -339,7 +351,8 @@ mod tests {
             config
                 .appearance
                 .host_colors
-                .get("local")
+                .get("lab")
+                .and_then(|hosts| hosts.get("box-1"))
                 .map(String::as_str),
             Some("#3b82f6")
         );
@@ -347,11 +360,22 @@ mod tests {
         assert_eq!(again, config);
         assert!(!ClientConfig::default().to_yaml().contains("host_colors"));
         for bad in ["blue", "'#3b82f'", "'3b82f6'"] {
-            let text = format!("appearance:\n  host_colors:\n    local: {bad}\n");
+            let text = format!("appearance:\n  host_colors:\n    lab:\n      box-1: {bad}\n");
             assert!(ClientConfig::parse(&text, "client.yaml").is_err(), "{bad}");
         }
         assert!(is_hex_color("#ABCdef"));
         assert!(!is_hex_color("#abcdeg"));
+    }
+
+    #[test]
+    fn drops_the_colors_of_whole_oracles() {
+        let config = ClientConfig::parse(
+            "appearance:\n  host_colors:\n    old: '#22c55e'\n    lab:\n      box-1: '#3b82f6'\n",
+            "client.yaml",
+        )
+        .unwrap();
+        let oracles: Vec<&String> = config.appearance.host_colors.keys().collect();
+        assert_eq!(oracles, ["lab"]);
     }
 
     #[test]

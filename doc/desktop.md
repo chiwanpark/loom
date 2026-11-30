@@ -9,7 +9,7 @@ The client reads `~/.config/loom/client.yaml`. It has these sections:
 | Section | Contents |
 | --- | --- |
 | `hosts` | The oracles that the client paired with. See [Add an oracle](#add-an-oracle). |
-| `appearance` | The theme, the UI and monospace fonts and sizes, and fallback fonts. A fallback font shows the glyphs that the monospace font does not have, for example Hangul in terminals. `wrap_lines` tells if file and diff views wrap long lines when they open. It is off by default. `host_colors` sets the color of each oracle by its name, for example `devbox: '#3b82f6'`. See [Host colors](#host-colors). |
+| `appearance` | The theme, the UI and monospace fonts and sizes, and fallback fonts. A fallback font shows the glyphs that the monospace font does not have, for example Hangul in terminals. `wrap_lines` tells if file and diff views wrap long lines when they open. It is off by default. `host_colors` sets the color of each host by the name of its oracle and the name of the host. See [Host colors](#host-colors). |
 | `keymap` | Changes to the default key bindings. |
 | `check_for_updates` | Tells if the client looks for a newer release when it starts and one time each day. It is on by default. See [Updates](install.md#updates). |
 
@@ -46,29 +46,33 @@ The actions `loom::ToggleSessions`, `loom::ShowSessions`, and `loom::CloseSessio
 The Codespaces panel shows one row for each codespace of the paired oracles. A closed codespace does not show. Each row shows:
 
 - The workspace and the branch.
-- The oracle, the preset, the status, and the number of open sessions.
+- The oracle, the host, the preset, the status, and the number of open sessions.
 - An icon for what the sessions do, in this order: **needs approval**, **working**, **completed**. Without one of these, the icon shows the status of the codespace.
 
 Click a codespace to show its tabs. The row of the codespace with the tabs that show is highlighted. See [Tabs of a codespace](#tabs-of-a-codespace).
 
-Under **Oracles**, the panel shows each oracle and its status. See [Codespaces](#codespaces).
+Under **Oracles**, the panel shows each oracle and its status. Under each oracle, it shows the hosts of the oracle, and if each host is connected. See [Codespaces](#codespaces).
 
 ### Host colors
 
-You can give each oracle a color. The color helps you to identify the codespaces of each oracle.
+You can give each host a color. The color helps you to identify the codespaces of each host.
 
-1. Under **Oracles**, click the palette button of the oracle.
+1. Under **Oracles**, click the palette button of the host.
 2. Select a color.
 
-The panel then shows the name of the oracle in this color. The name shows in each codespace of the oracle and under **Oracles**. The client keeps the colors in `appearance.host_colors` of `client.yaml`.
+The panel then shows the name of the host in this color. The name shows in each codespace of the host and under **Oracles**. The client keeps the colors in `appearance.host_colors` of `client.yaml`, by the name of the oracle and then the name of the host.
 
 ```yaml
 appearance:
   host_colors:
-    devbox: '#3b82f6'
+    devbox:
+      box-1: '#3b82f6'
+      box-2: '#22c55e'
 ```
 
-Each color must have the format `#rrggbb`. An oracle without a color has no mark.
+Each color must have the format `#rrggbb`. A host without a color has no mark. When you remove an oracle, the client removes the colors of its hosts.
+
+Earlier versions gave the color to the oracle, for example `devbox: '#3b82f6'`. The client ignores a color of an oracle and removes it when it saves `client.yaml`.
 
 ### Tabs of a codespace
 

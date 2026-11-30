@@ -2664,28 +2664,42 @@ impl Workspace {
         }
     }
 
-    /// The color that marks the sessions of the host named `host`.
-    fn host_color(&self, host: &str) -> Option<gpui::Hsla> {
-        let color = self.config.appearance.host_colors.get(host)?;
+    /// The color that marks the codespaces of the host named `host` of the
+    /// oracle named `oracle`.
+    fn host_color(&self, oracle: &str, host: &str) -> Option<gpui::Hsla> {
+        let color = self.config.appearance.host_colors.get(oracle)?.get(host)?;
         host_colors::parse(color).map(|rgb| gpui::rgb(rgb).into())
     }
 
     fn set_host_color(
         &mut self,
         ix: usize,
+        host: &str,
         color: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(host) = self.hosts.get(ix) else {
+        let Some(oracle) = self.hosts.get(ix) else {
             return;
         };
-        let name = host.entry.name().to_owned();
+        let oracle = oracle.entry.name().to_owned();
         let colors = &mut self.config.appearance.host_colors;
         match color {
-            Some(color) => colors.insert(name, color),
-            None => colors.remove(&name),
-        };
+            Some(color) => {
+                colors
+                    .entry(oracle)
+                    .or_default()
+                    .insert(host.to_owned(), color);
+            }
+            None => {
+                if let Some(hosts) = colors.get_mut(&oracle) {
+                    hosts.remove(host);
+                    if hosts.is_empty() {
+                        colors.remove(&oracle);
+                    }
+                }
+            }
+        }
         self.save_config(window, cx);
         cx.notify();
     }
@@ -3772,26 +3786,34 @@ impl Workspace {
         self.pair_dialog(window, cx);
     }
 
-    /// The button that picks the color that marks a host's sessions.
-    fn render_host_color_menu(&self, hix: usize, cx: &mut Context<Self>) -> AnyElement {
+    /// The button that picks the color that marks a host's codespaces.
+    fn render_host_color_menu(
+        &self,
+        (hix, host_ix): (usize, usize),
+        host: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let workspace = cx.entity().downgrade();
         let current = self
             .hosts
             .get(hix)
             .and_then(|h| self.config.appearance.host_colors.get(h.entry.name()))
+            .and_then(|hosts| hosts.get(host))
             .and_then(|c| host_colors::parse(c));
-        Button::new(("host-color", hix))
+        let host = host.to_owned();
+        Button::new(SharedString::from(format!("host-color-{hix}-{host_ix}")))
             .ghost()
             .xsmall()
             .icon(gpui_kit_assets::IconName::Palette)
-            .tooltip("Color of this host's sessions")
+            .tooltip("Color of this host's codespaces")
             .dropdown_menu(move |mut menu, _, _| {
                 let pick = |color: Option<&str>| {
                     let workspace = workspace.clone();
                     let color = color.map(str::to_owned);
+                    let host = host.clone();
                     move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
                         let _ = workspace.update(cx, |ws, cx| {
-                            ws.set_host_color(hix, color.clone(), window, cx)
+                            ws.set_host_color(hix, &host, color.clone(), window, cx)
                         });
                     }
                 };
@@ -4767,11 +4789,13 @@ mod tests {
         let ws: Entity<Workspace> = slot.borrow_mut().take().unwrap();
         wait(cx, |cx| {
             ws.read(cx).hosts[0].oracle.as_ref().is_some_and(|link| {
-                !link.read(cx).workspaces.is_empty() && !link.read(cx).presets.is_empty()
+                let link = link.read(cx);
+                !link.workspaces.is_empty() && !link.presets.is_empty() && !link.hosts.is_empty()
             })
         });
         cx.run_until_parked();
         assert!(cx.debug_bounds("oracle-0").is_some());
+        assert!(cx.debug_bounds("oracle-0-host-0").is_some());
         assert!(cx.debug_bounds("codespace-0").is_none());
         assert!(!has_dialog(cx));
 
@@ -5721,7 +5745,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn host_colors_are_saved_and_go_with_their_host(cx: &mut TestAppContext) {
+    fn host_colors_are_saved_by_oracle_and_host_and_go_with_their_oracle(cx: &mut TestAppContext) {
         let agent = TestAgent::start();
         let (ws, conn, cx) = connected(&agent, cx);
         let entry = conn.read_with(cx, |conn, _| conn.host.clone());
@@ -5739,16 +5763,30 @@ mod tests {
             ClientConfig::load(&path).unwrap().appearance.host_colors
         };
         ws.update_in(cx, |ws, window, cx| {
-            ws.set_host_color(0, Some("#3b82f6".into()), window, cx);
-            assert_eq!(ws.host_color("local"), Some(gpui::rgb(0x3b82f6).into()));
-            assert_eq!(ws.host_color("other"), None);
+            ws.set_host_color(0, "box-1", Some("#3b82f6".into()), window, cx);
+            ws.set_host_color(0, "box-2", Some("#22c55e".into()), window, cx);
+            assert_eq!(
+                ws.host_color("local", "box-1"),
+                Some(gpui::rgb(0x3b82f6).into())
+            );
+            assert_eq!(
+                ws.host_color("local", "box-2"),
+                Some(gpui::rgb(0x22c55e).into())
+            );
+            assert_eq!(ws.host_color("local", "box-3"), None);
+            assert_eq!(ws.host_color("other", "box-1"), None);
         });
-        assert_eq!(saved(cx).get("local").map(String::as_str), Some("#3b82f6"));
+        let colors = saved(cx);
+        assert_eq!(colors["local"]["box-1"], "#3b82f6");
+        assert_eq!(colors["local"]["box-2"], "#22c55e");
         ws.update_in(cx, |ws, window, cx| {
-            ws.set_host_color(0, None, window, cx);
-            ws.set_host_color(0, Some("#22c55e".into()), window, cx);
+            ws.set_host_color(0, "box-1", None, window, cx);
+            assert_eq!(ws.host_color("local", "box-1"), None);
+        });
+        assert_eq!(saved(cx)["local"].len(), 1);
+        ws.update_in(cx, |ws, window, cx| {
             ws.remove_host(0, window, cx);
-            assert_eq!(ws.host_color("local"), None);
+            assert_eq!(ws.host_color("local", "box-2"), None);
         });
         assert!(saved(cx).is_empty());
     }
