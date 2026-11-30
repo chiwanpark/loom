@@ -7,6 +7,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use loom_proto::{Command, ListeningPort, MAX_TUNNEL_DATA, Payload, TUNNEL_WINDOW, TunnelId};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -22,6 +23,9 @@ const ACK_EVERY: u32 = TUNNEL_WINDOW / 4;
 
 /// Data requests a tunnel keeps unanswered at once.
 const UNANSWERED: usize = 8;
+
+const BIND_TRIES: u32 = 40;
+const BIND_WAIT: Duration = Duration::from_millis(50);
 
 type Reply = Pin<Box<dyn Future<Output = Result<Payload>> + Send>>;
 
@@ -179,6 +183,8 @@ impl PortForward {
     /// gives when it comes, so it goes on after a reconnect. Without
     /// `local`, it listens on `port` when that is free and on any free port
     /// otherwise.
+    /// A dropped forward closes its port a moment later, so when `local` is
+    /// in use, it tries again for up to two seconds.
     pub async fn start(
         local: Option<u16>,
         host: String,
@@ -186,7 +192,7 @@ impl PortForward {
         client: impl Fn() -> Option<Client> + Send + Sync + 'static,
     ) -> Result<Self> {
         let listener = match local {
-            Some(local) => TcpListener::bind((Ipv4Addr::LOCALHOST, local)).await?,
+            Some(local) => bind_again(local).await?,
             None => match TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await {
                 Ok(listener) => listener,
                 Err(_) => TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?,
@@ -244,5 +250,46 @@ impl Drop for PortForward {
     fn drop(&mut self) {
         // Aborting the task drops its JoinSet, which aborts every pipe.
         self.task.abort();
+    }
+}
+
+async fn bind_again(port: u16) -> std::io::Result<TcpListener> {
+    let mut tries = 1;
+    loop {
+        match TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await {
+            Err(err) if err.kind() == std::io::ErrorKind::AddrInUse && tries < BIND_TRIES => {
+                tries += 1;
+                tokio::time::sleep(BIND_WAIT).await;
+            }
+            result => return result,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_forward_waits_for_its_local_port_to_close() {
+        let old = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let port = old.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            drop(old);
+        });
+        let forward = PortForward::start(Some(port), "127.0.0.1".into(), 80, || None)
+            .await
+            .unwrap();
+        assert_eq!(forward.local_addr().port(), port);
+
+        let err = PortForward::start(Some(port), "127.0.0.1".into(), 80, || None)
+            .await
+            .err()
+            .unwrap();
+        assert!(
+            matches!(err, ClientError::Io(ref err) if err.kind() == std::io::ErrorKind::AddrInUse),
+            "{err}"
+        );
     }
 }
