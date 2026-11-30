@@ -157,7 +157,6 @@ impl Oracle {
 
     pub(super) fn resolve_volumes(
         &self,
-        workspace: &str,
         repositories: &[Repository],
         inputs: &[WorkspaceVolume],
     ) -> Result<Vec<WorkspaceVolume>, OracleError> {
@@ -170,7 +169,7 @@ impl Oracle {
             .iter()
             .filter_map(|r| r.directory.clone())
             .collect();
-        let clones = clone_paths(workspace, &directories);
+        let clones = clone_paths(&directories);
         let mut resolved: Vec<WorkspaceVolume> = Vec::new();
         for input in inputs {
             if self.volume_row(&input.volume)?.deleting {

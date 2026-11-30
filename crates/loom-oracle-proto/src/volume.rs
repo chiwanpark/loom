@@ -117,14 +117,11 @@ pub fn nested(a: &str, b: &str) -> bool {
     within(a, b) || within(b, a)
 }
 
-pub fn clone_paths(workspace: &str, directories: &[String]) -> Vec<String> {
-    match directories {
-        [one] => vec![format!("{WORKSPACES_ROOT}/{one}")],
-        many => many
-            .iter()
-            .map(|directory| format!("{WORKSPACES_ROOT}/{workspace}/{directory}"))
-            .collect(),
-    }
+pub fn clone_paths(directories: &[String]) -> Vec<String> {
+    directories
+        .iter()
+        .map(|directory| format!("{WORKSPACES_ROOT}/{directory}"))
+        .collect()
 }
 
 pub fn valid_absolute_path(path: &str) -> bool {
@@ -165,14 +162,15 @@ mod tests {
 
     #[test]
     fn mount_paths_keep_away_from_the_system_and_the_clones() {
-        let one = clone_paths("acme", &["server".into()]);
+        let one = clone_paths(&["server".into()]);
         assert_eq!(one, vec!["/workspaces/server".to_owned()]);
-        let two = clone_paths("acme", &["server".into(), "client".into()]);
-        assert_eq!(two[1], "/workspaces/acme/client");
+        let two = clone_paths(&["server".into(), "client".into()]);
+        assert_eq!(two[1], "/workspaces/client");
         for good in [
             "/cache/build",
             "/workspaces/data",
             "/workspaces/acme/data",
+            "/workspaces/acme",
             "/home/dev/.cache",
             "/mnt/x",
             "/opt/tools",
@@ -182,9 +180,8 @@ mod tests {
         for bad in [
             "/",
             "/workspaces",
-            "/workspaces/acme",
-            "/workspaces/acme/client",
-            "/workspaces/acme/client/target",
+            "/workspaces/client",
+            "/workspaces/client/target",
             "/usr/local",
             "/var",
             "/home",
