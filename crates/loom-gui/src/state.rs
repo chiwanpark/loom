@@ -134,6 +134,7 @@ pub struct AgentConnection {
     pub backend: Backend,
     pub status: LinkStatus,
     pub sessions: Vec<SessionInfo>,
+    pub sessions_loaded: bool,
     conversations: HashMap<SessionId, Entity<Conversation>>,
     /// Sessions whose older events are being fetched.
     loading_history: HashSet<SessionId>,
@@ -213,6 +214,7 @@ impl AgentConnection {
             backend,
             status: LinkStatus::Connected,
             sessions: Vec::new(),
+            sessions_loaded: false,
             conversations: HashMap::new(),
             loading_history: HashSet::new(),
             loading_all_history: HashSet::new(),
@@ -406,6 +408,7 @@ impl AgentConnection {
                 sessions.sort_by_key(|s| std::cmp::Reverse(s.created_at));
                 let _ = this.update(cx, |this, cx| {
                     this.sessions = sessions;
+                    this.sessions_loaded = true;
                     cx.emit(ConnectionEvent::SessionsLoaded);
                     cx.notify();
                 });

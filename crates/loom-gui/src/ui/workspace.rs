@@ -4906,6 +4906,54 @@ mod tests {
         assert_eq!(infos[0].title.as_deref(), Some("Fix the build"));
     }
 
+    fn connected_with_unloaded_sessions<'a>(
+        agent: &TestAgent,
+        cx: &'a mut TestAppContext,
+    ) -> (
+        Entity<Workspace>,
+        Entity<AgentConnection>,
+        &'a mut VisualTestContext,
+    ) {
+        let (ws, conn, cx) = connected(agent, cx);
+        wait_until(cx, |cx| conn.read(cx).sessions_loaded);
+        conn.update(cx, |conn, _| {
+            conn.sessions.clear();
+            conn.sessions_loaded = false;
+        });
+        (ws, conn, cx)
+    }
+
+    #[gpui::test]
+    fn opening_a_codespace_before_its_sessions_load_keeps_the_open_session(
+        cx: &mut TestAppContext,
+    ) {
+        let agent = TestAgent::start();
+        let (phone, _phone_notes) = agent.client("loom-android");
+        let list = phone.clone();
+        agent.block_on(async move { phone.create_session(None).await.unwrap() });
+        let (ws, conn, cx) = connected_with_unloaded_sessions(&agent, cx);
+        ws.update_in(cx, |ws, window, cx| {
+            ws.show_codespace(conn.clone(), window, cx)
+        });
+        for _ in 0..50 {
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let sessions = agent.block_on(async move { list.list_sessions().await.unwrap() });
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(ws.read_with(cx, |ws, _| ws.groups.len()), 1);
+    }
+
+    #[gpui::test]
+    fn opening_a_codespace_without_sessions_starts_one(cx: &mut TestAppContext) {
+        let agent = TestAgent::start();
+        let (ws, conn, cx) = connected_with_unloaded_sessions(&agent, cx);
+        ws.update_in(cx, |ws, window, cx| {
+            ws.show_codespace(conn.clone(), window, cx)
+        });
+        wait_until(cx, |cx| ws.read(cx).groups[0].chats().count() == 1);
+    }
+
     #[test]
     fn keymaps_naming_the_old_panel_actions_still_work() {
         assert_eq!(ToggleCodespaces.name(), "loom::ToggleCodespaces");

@@ -594,16 +594,39 @@ impl Workspace {
         self.with_codespace_agent(
             &link,
             id,
-            Box::new(|ws, conn, window, cx| {
-                let open = conn.read(cx).sessions.iter().any(|s| !s.archived);
-                ws.show_group(conn.clone(), window, cx);
-                if !open {
-                    ws.new_session(conn, window, cx);
-                }
-            }),
+            Box::new(|ws, conn, window, cx| ws.show_codespace(conn, window, cx)),
             window,
             cx,
         );
+    }
+
+    pub(super) fn show_codespace(
+        &mut self,
+        conn: Entity<AgentConnection>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_group(conn.clone(), window, cx);
+        let read = conn.read(cx);
+        if read.sessions_loaded {
+            if !read.sessions.iter().any(|s| !s.archived) {
+                self.new_session(conn, window, cx);
+            }
+            return;
+        }
+        let client = read.client.clone();
+        let task = read
+            .backend
+            .run(async move { client.list_sessions().await });
+        cx.spawn_in(window, async move |this, cx: &mut AsyncWindowContext| {
+            let Some(Ok(sessions)) = task.await else {
+                return;
+            };
+            if !sessions.iter().any(|s| !s.archived) {
+                let _ = this.update_in(cx, |ws, window, cx| ws.new_session(conn, window, cx));
+            }
+        })
+        .detach();
     }
 
     fn codespace_new_session(
