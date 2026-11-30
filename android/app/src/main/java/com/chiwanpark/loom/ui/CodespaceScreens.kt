@@ -159,7 +159,7 @@ fun LazyListScope.codespaceItems(
     app: LoomApplication,
     loom: Loom,
     oracles: List<OracleLink>,
-    hostColors: Map<String, Color?>,
+    hostColors: Map<String, Map<String, Color?>>,
     scope: CoroutineScope,
     snackbar: SnackbarHostState,
     onPullRequest: (OracleLink, Codespace) -> Unit,
@@ -172,7 +172,7 @@ fun LazyListScope.codespaceItems(
                 CodespaceRow(
                     codespace,
                     oracle = oracle.host,
-                    oracleColor = hostColors[oracle.host],
+                    hostColor = hostColors[oracle.host]?.get(codespace.host),
                     onOpen = {
                         when {
                             codespace.status == CodespaceStatus.READY && codespace.step == null ->
@@ -198,7 +198,7 @@ fun LazyListScope.codespaceItems(
 private fun CodespaceRow(
     codespace: Codespace,
     oracle: String,
-    oracleColor: Color?,
+    hostColor: Color?,
     onOpen: () -> Unit,
     onNewSession: () -> Unit,
     onProgress: () -> Unit,
@@ -235,8 +235,10 @@ private fun CodespaceRow(
             val now = System.currentTimeMillis() / 1000
             val deletion = codespace.deleteAt?.let { " · deleted ${inTime(now.toULong(), it)}" }.orEmpty()
             val text = buildAnnotatedString {
-                append(oracle)
-                if (oracleColor != null) addStyle(SpanStyle(color = oracleColor), 0, oracle.length)
+                append("$oracle · ")
+                val start = length
+                append(codespace.host)
+                if (hostColor != null) addStyle(SpanStyle(color = hostColor), start, length)
                 append(" · ${codespace.detail}")
                 if (stopped(codespace)) append(deletion)
             }

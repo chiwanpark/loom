@@ -182,6 +182,13 @@ impl From<&oracle::Preset> for OraclePreset {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct OracleHost {
+    pub name: String,
+    pub connected: bool,
+    pub codespaces: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct OracleLists {
     pub connected: bool,
     pub error: Option<String>,
@@ -189,6 +196,7 @@ pub struct OracleLists {
     pub codespaces: Vec<Codespace>,
     pub sessions: Vec<CodespaceSession>,
     pub presets: Vec<OraclePreset>,
+    pub hosts: Vec<OracleHost>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -595,6 +603,16 @@ impl Shared {
             .collect();
         let mut presets: Vec<OraclePreset> = lists.presets.iter().map(OraclePreset::from).collect();
         presets.sort_by(|a, b| a.name.cmp(&b.name));
+        let mut hosts: Vec<OracleHost> = lists
+            .hosts
+            .iter()
+            .map(|h| OracleHost {
+                name: h.name.clone(),
+                connected: h.connected,
+                codespaces: h.codespaces,
+            })
+            .collect();
+        hosts.sort_by(|a, b| a.name.cmp(&b.name));
         OracleLists {
             connected: state.client.as_ref().is_some_and(|c| !c.is_closed()),
             error: state.error.clone(),
@@ -602,6 +620,7 @@ impl Shared {
             codespaces,
             sessions,
             presets,
+            hosts,
         }
     }
 }

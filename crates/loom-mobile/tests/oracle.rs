@@ -128,6 +128,13 @@ async fn the_app_pairs_with_an_oracle_and_follows_its_lists() {
         .collect();
     assert_eq!(directories, ["server", "client"]);
     assert_eq!(lists.presets[0].name, "dev");
+    let hosts: Vec<(&str, bool)> = lists
+        .hosts
+        .iter()
+        .map(|h| (h.name.as_str(), h.connected))
+        .collect();
+    assert_eq!(hosts, [("box", false)]);
+    assert_eq!(lists.hosts[0].codespaces, 0);
     assert!(lists.codespaces.is_empty());
 
     let form = connection.new_codespace_form("acme".into()).unwrap();

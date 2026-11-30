@@ -51,6 +51,7 @@ gpui_kit_assets::icon_assets!(
         Save,
         ScrollText,
         SendHorizontal,
+        Server,
         ShieldCheck,
         TextWrap,
         Trash,

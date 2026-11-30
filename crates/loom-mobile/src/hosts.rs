@@ -76,12 +76,12 @@ impl Loom {
             relay_url: endpoint.url.clone(),
             host_id: endpoint.host.to_string(),
             host_key: endpoint.host_key_text(),
-            color: None,
+            host_colors: Default::default(),
         };
         let mut hosts = self.lock();
         if let Some(known) = hosts.iter_mut().find(|h| h.host_id == host.host_id) {
             host.name = known.name.clone();
-            host.color = known.color.clone();
+            host.host_colors = known.host_colors.clone();
             *known = host.clone();
         } else {
             host.name = unique_name(&hosts, &host.name, &host.host_id);
@@ -119,9 +119,14 @@ impl Loom {
             .collect()
     }
 
-    /// Sets the color that marks a host's sessions, as `#rrggbb`; `None`
-    /// takes it away.
-    pub fn set_host_color(&self, name: String, color: Option<String>) -> Result<()> {
+    /// Sets the color that marks the codespaces of the host `host` of the
+    /// oracle `oracle`, as `#rrggbb`; `None` takes it away.
+    pub fn set_host_color(
+        &self,
+        oracle: String,
+        host: String,
+        color: Option<String>,
+    ) -> Result<()> {
         let color = color.map(|c| c.trim().to_ascii_lowercase());
         if let Some(color) = &color
             && host_colors::parse(color).is_none()
@@ -130,8 +135,15 @@ impl Loom {
                 "{color} is not a #rrggbb color"
             )));
         }
+        if host.trim().is_empty() {
+            return Err(LoomError::invalid("a host needs a name"));
+        }
         let mut hosts = self.lock();
-        host_mut(&mut hosts, &name)?.color = color;
+        let colors = &mut host_mut(&mut hosts, &oracle)?.host_colors;
+        match color {
+            Some(color) => colors.insert(host, color),
+            None => colors.remove(&host),
+        };
         save_hosts(&self.dir, &hosts)
     }
 
@@ -332,7 +344,7 @@ mod tests {
             relay_url: "wss://relay".into(),
             host_id: id.into(),
             host_key: "k".into(),
-            color: None,
+            host_colors: Default::default(),
         }
     }
 
@@ -423,30 +435,43 @@ mod tests {
     fn host_colors_are_kept() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().to_string_lossy().into_owned();
-        // Hosts saved before hosts had colors, and a relay host of the
-        // classic modes, which the app drops.
+        // An oracle saved with a color of its own, which the app drops now
+        // that colors are by host, and a relay host of the classic modes.
         std::fs::write(
             dir.path().join(HOSTS_FILE),
-            r#"[{"name":"box","relay_url":"wss://relay","host_id":"a","host_key":"k","instance":"oracle","oracle":true},{"name":"old","relay_url":"wss://relay","host_id":"b","host_key":"k","instance":null}]"#,
+            r##"[{"name":"box","relay_url":"wss://relay","host_id":"a","host_key":"k","instance":"oracle","oracle":true,"color":"#22c55e"},{"name":"old","relay_url":"wss://relay","host_id":"b","host_key":"k","instance":null}]"##,
         )
         .unwrap();
         let loom = Loom::new(path.clone()).unwrap();
         assert_eq!(loom.hosts(), [host("box", "a")]);
         assert!(
-            loom.set_host_color("box".into(), Some("blue".into()))
+            loom.set_host_color("box".into(), "m1".into(), Some("blue".into()))
                 .is_err()
         );
         assert!(
-            loom.set_host_color("nope".into(), Some("#3b82f6".into()))
+            loom.set_host_color("nope".into(), "m1".into(), Some("#3b82f6".into()))
                 .is_err()
         );
-        loom.set_host_color("box".into(), Some("#3B82F6".into()))
+        assert!(
+            loom.set_host_color("box".into(), " ".into(), Some("#3b82f6".into()))
+                .is_err()
+        );
+        loom.set_host_color("box".into(), "m1".into(), Some("#3B82F6".into()))
+            .unwrap();
+        loom.set_host_color("box".into(), "m2".into(), Some("#22c55e".into()))
             .unwrap();
         let again = Loom::new(path).unwrap();
-        assert_eq!(again.hosts()[0].color.as_deref(), Some("#3b82f6"));
+        let colors = again.hosts()[0].host_colors.clone();
+        assert_eq!(colors.len(), 2);
+        assert_eq!(colors["m1"], "#3b82f6");
         again.rename_host("box".into(), "lab".into()).unwrap();
-        assert_eq!(again.hosts()[0].color.as_deref(), Some("#3b82f6"));
-        again.set_host_color("lab".into(), None).unwrap();
+        assert_eq!(again.hosts()[0].host_colors, colors);
+        again
+            .set_host_color("lab".into(), "m1".into(), None)
+            .unwrap();
+        again
+            .set_host_color("lab".into(), "m2".into(), None)
+            .unwrap();
         assert_eq!(again.hosts(), [host("lab", "a")]);
         assert_eq!(again.host_palette().len(), host_colors::PALETTE.len());
     }

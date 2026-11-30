@@ -60,7 +60,9 @@ fun HomeScreen(app: LoomApplication, loom: Loom) {
     oracles.forEach { oracle ->
         LaunchedEffect(oracle) { oracle.notices.collect { snackbar.showSnackbar(it) } }
     }
-    val hostColors = directory.hosts.associate { it.name to hostColor(it.color) }
+    val hostColors = directory.hosts.associate { oracle ->
+        oracle.name to oracle.hostColors.mapValues { hostColor(it.value) }
+    }
     val empty = oracles.all { it.lists?.codespaces.isNullOrEmpty() }
 
     Scaffold(

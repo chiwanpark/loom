@@ -1,6 +1,8 @@
 //! The plain data that crosses into Kotlin, and its conversions from the
 //! protocol and view-model types.
 
+use std::collections::HashMap;
+
 use loom_client::proto::{
     self, AgentInfo, ModelInfo, NotesContent, ReasoningEffort, SessionInfo, SessionState,
     TaskChange, TaskStatus,
@@ -23,9 +25,10 @@ pub struct Host {
     pub relay_url: String,
     pub host_id: String,
     pub host_key: String,
-    /// The color that marks the host's sessions, as `#rrggbb`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub color: Option<String>,
+    /// The color that marks the codespaces of each host of the oracle, as
+    /// `#rrggbb`, by the host's name.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub host_colors: HashMap<String, String>,
 }
 
 /// A color that the app offers for hosts.
