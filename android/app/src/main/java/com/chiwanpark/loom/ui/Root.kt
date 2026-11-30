@@ -56,22 +56,17 @@ fun LoomRoot(app: LoomApplication) {
             is Screen.Pair -> PairScreen(app, loom, screen.link)
             is Screen.Codespace -> CodespaceScreen(
                 app,
+                loom,
                 app.links.get(loom, screen.host, screen.instance),
                 screen.session,
                 screen.terminal,
             )
-            is Screen.Notes -> NotesScreen(app, app.links.get(loom, screen.host, screen.instance))
-            is Screen.Tasks -> TasksScreen(app, app.links.get(loom, screen.host, screen.instance), screen.session)
             is Screen.SystemPrompt -> SystemPromptScreen(
                 app, app.links.get(loom, screen.host, screen.instance), screen.session,
-            )
-            is Screen.Files -> FilesScreen(
-                app, app.links.get(loom, screen.host, screen.instance), screen.path,
             )
             is Screen.File -> FileScreen(
                 app, app.links.get(loom, screen.host, screen.instance), screen.path,
             )
-            is Screen.Changes -> ChangesScreen(app, app.links.get(loom, screen.host, screen.instance), screen.session)
             is Screen.Diff -> DiffScreen(
                 app,
                 app.links.get(loom, screen.host, screen.instance),
@@ -79,7 +74,6 @@ fun LoomRoot(app: LoomApplication) {
                 screen.oldPath,
                 screen.session,
             )
-            is Screen.Ports -> PortsScreen(app, app.links.get(loom, screen.host, screen.instance))
             is Screen.NewCodespace -> NewCodespaceScreen(app, app.oracles.get(loom, screen.host), screen.workspace)
             is Screen.CodespaceProgress -> CodespaceProgressScreen(
                 app, loom, app.oracles.get(loom, screen.host), screen.codespace,

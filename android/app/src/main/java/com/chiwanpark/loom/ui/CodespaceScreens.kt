@@ -165,39 +165,76 @@ fun LazyListScope.codespaceItems(
     onPullRequest: (OracleLink, Codespace) -> Unit,
     onClose: (OracleLink, Codespace) -> Unit,
 ) {
-    for (oracle in oracles) {
-        val lists = oracle.lists ?: continue
-        for (codespace in lists.codespaces) {
-            item(key = "codespace/${oracle.host}/${codespace.id}") {
-                CodespaceRow(
-                    codespace,
-                    oracle = oracle.host,
-                    hostColor = hostColors[oracle.host]?.get(codespace.host),
-                    onOpen = {
-                        when {
-                            codespace.status == CodespaceStatus.READY && codespace.step == null ->
-                                openCodespace(app, loom, oracle, codespace, scope, snackbar)
-                            stopped(codespace) -> resume(app, oracle, codespace, scope, snackbar)
-                            else -> app.navigator.push(Screen.CodespaceProgress(oracle.host, codespace.id))
-                        }
-                    },
-                    onNewSession = { openCodespace(app, loom, oracle, codespace, scope, snackbar, fresh = true) },
-                    onProgress = { app.navigator.push(Screen.CodespaceProgress(oracle.host, codespace.id)) },
-                    onPullRequest = { onPullRequest(oracle, codespace) },
-                    onStop = { scope.attempt(snackbar) { oracle.connection().stopCodespace(codespace.id) } },
-                    onResume = { resume(app, oracle, codespace, scope, snackbar) },
-                    onClose = { onClose(oracle, codespace) },
-                )
-                HorizontalDivider()
-            }
+    val manyOracles = oracles.size > 1
+    val all = oracles.flatMap { oracle -> oracle.lists?.codespaces.orEmpty().map { oracle to it } }
+    val (waiting, others) = all.partition { it.second.activity == CodespaceActivity.NEEDS_APPROVAL }
+
+    fun LazyListScope.row(key: String, oracle: OracleLink, codespace: Codespace, title: String, showOracle: Boolean) {
+        item(key = key) {
+            CodespaceRow(
+                codespace,
+                title = title,
+                oracle = oracle.host.takeIf { showOracle },
+                hostColor = hostColors[oracle.host]?.get(codespace.host),
+                onOpen = {
+                    when {
+                        codespace.status == CodespaceStatus.READY && codespace.step == null ->
+                            openCodespace(app, loom, oracle, codespace, scope, snackbar)
+                        stopped(codespace) -> resume(app, oracle, codespace, scope, snackbar)
+                        else -> app.navigator.push(Screen.CodespaceProgress(oracle.host, codespace.id))
+                    }
+                },
+                onNewSession = { openCodespace(app, loom, oracle, codespace, scope, snackbar, fresh = true) },
+                onProgress = { app.navigator.push(Screen.CodespaceProgress(oracle.host, codespace.id)) },
+                onPullRequest = { onPullRequest(oracle, codespace) },
+                onStop = { scope.attempt(snackbar) { oracle.connection().stopCodespace(codespace.id) } },
+                onResume = { resume(app, oracle, codespace, scope, snackbar) },
+                onClose = { onClose(oracle, codespace) },
+            )
+            HorizontalDivider()
         }
+    }
+
+    if (waiting.isNotEmpty()) {
+        item(key = "group/approval") { GroupHeader("Needs approval", warning = true) }
+        for ((oracle, codespace) in waiting) {
+            row("approval/${oracle.host}/${codespace.id}", oracle, codespace, codespaceTitle(codespace), manyOracles)
+        }
+    }
+    for ((group, entries) in others.groupBy { (oracle, codespace) -> oracle.host to codespace.workspace }) {
+        val (host, workspace) = group
+        item(key = "group/$host/$workspace") {
+            GroupHeader(if (manyOracles) "$workspace · $host" else workspace)
+        }
+        for ((oracle, codespace) in entries) {
+            row("codespace/${oracle.host}/${codespace.id}", oracle, codespace, codespace.branch, showOracle = false)
+        }
+    }
+}
+
+@Composable
+private fun GroupHeader(text: String, warning: Boolean = false) {
+    Row(
+        Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 14.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (warning) LoomIcon(LoomIcons.TriangleAlert, null, size = 16.dp, tint = LoomColors.warning)
+        Text(
+            text,
+            style = MaterialTheme.typography.titleSmall,
+            color = if (warning) LoomColors.warning else MaterialTheme.colorScheme.primary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
 @Composable
 private fun CodespaceRow(
     codespace: Codespace,
-    oracle: String,
+    title: String,
+    oracle: String?,
     hostColor: Color?,
     onOpen: () -> Unit,
     onNewSession: () -> Unit,
@@ -230,12 +267,12 @@ private fun CodespaceRow(
                 else -> LoomIcon(LoomIcons.Container, codespace.state, size = 20.dp, tint = MaterialTheme.colorScheme.outline)
             }
         },
-        headlineContent = { Text(codespace.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        headlineContent = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         supportingContent = {
             val now = System.currentTimeMillis() / 1000
             val deletion = codespace.deleteAt?.let { " · deleted ${inTime(now.toULong(), it)}" }.orEmpty()
             val text = buildAnnotatedString {
-                append("$oracle · ")
+                if (oracle != null) append("$oracle · ")
                 val start = length
                 append(codespace.host)
                 if (hostColor != null) addStyle(SpanStyle(color = hostColor), start, length)
@@ -267,17 +304,19 @@ private fun CodespaceRow(
         },
     )
     if (confirmStop) {
-        ConfirmDialog(
-            title = "Stop codespace?",
-            text = "Its sessions and terminals end. The files stay, and you can resume the codespace later.",
-            confirm = "Stop",
-            onConfirm = {
-                confirmStop = false
-                onStop()
-            },
-            onDismiss = { confirmStop = false },
-        )
+        StopCodespaceDialog(onStop = onStop, onDismiss = { confirmStop = false })
     }
+}
+
+@Composable
+fun StopCodespaceDialog(onStop: () -> Unit, onDismiss: () -> Unit) {
+    ConfirmDialog(
+        title = "Stop codespace?",
+        text = "Its sessions and terminals end. The files stay, and you can resume the codespace later.",
+        confirm = "Stop",
+        onConfirm = onStop,
+        onDismiss = onDismiss,
+    )
 }
 
 @Composable
@@ -290,6 +329,7 @@ fun CodespaceActions(
     onPullRequestDone: () -> Unit,
     closing: Pair<OracleLink, Codespace>?,
     onClosingDone: () -> Unit,
+    onClosed: () -> Unit = {},
 ) {
     val uri = LocalUriHandler.current
     pullRequest?.let { (oracle, codespace) ->
@@ -336,6 +376,7 @@ fun CodespaceActions(
                 onConfirm = {
                     scope.attempt(snackbar) {
                         oracle.connection().closeCodespace(codespace.id)
+                        onClosed()
                     }
                 },
                 onDismiss = onClosingDone,
@@ -374,6 +415,7 @@ fun CodespaceActions(
                         }
                     }
                     oracle.connection().closeCodespace(codespace.id)
+                    onClosed()
                 }
             },
             onDismiss = onClosingDone,

@@ -17,7 +17,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -38,7 +37,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.chiwanpark.loom.AgentLink
 import com.chiwanpark.loom.LinkState
-import com.chiwanpark.loom.LoomApplication
 import com.chiwanpark.loom.PortForwardState
 import com.chiwanpark.loom.core.HostPort
 import com.chiwanpark.loom.userMessage
@@ -61,11 +59,11 @@ fun parseForwardTarget(text: String): Pair<String, Int>? {
  * The ports that programs listen on, on the agent's host, and the phone's
  * ports forwarded to them: a forwarded port listens on the phone's loopback
  * address, so its browser and other apps reach the server through the agent.
+ * Errors show in `snackbar`.
  */
 @Composable
-fun PortsScreen(app: LoomApplication, link: AgentLink) {
+fun PortsPanel(link: AgentLink, snackbar: SnackbarHostState) {
     val context = LocalContext.current
-    val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     var reload by remember { mutableIntStateOf(0) }
     var ports by remember(link) { mutableStateOf<Loaded<List<HostPort>>>(Loaded.Loading) }
@@ -112,75 +110,63 @@ fun PortsScreen(app: LoomApplication, link: AgentLink) {
             ?.setPrimaryClip(ClipData.newPlainText("Address", "localhost:$local"))
     }
 
-    Scaffold(
-        topBar = {
-            LoomTopBar(
-                "Ports",
-                subtitle = workspaceSubtitle(link, manyHosts = app.directory.hosts.size > 1),
-                subtitleIsPath = true,
-                onBack = { app.navigator.pop() },
-            ) {
-                IconButton(onClick = { reload++ }) { LoomIcon(LoomIcons.Refresh, "Reload") }
+    Column(Modifier.fillMaxSize()) {
+        PanelHeader(link.workspace, isPath = true) {
+            IconButton(onClick = { reload++ }) { LoomIcon(LoomIcons.Refresh, "Reload") }
+        }
+        LazyColumn(Modifier.fillMaxSize()) {
+            item(key = "add") {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    CompactTextField(
+                        value = typed,
+                        onValueChange = { typed = it },
+                        placeholder = "Port or host:port",
+                        maxLines = 1,
+                        modifier = Modifier.weight(1f),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
+                        keyboardActions = KeyboardActions(onGo = { forwardTyped() }),
+                    )
+                    FilledTonalButton(onClick = ::forwardTyped, enabled = connected) { Text("Forward") }
+                }
             }
-        },
-        snackbarHost = { LoomSnackbarHost(snackbar) },
-    ) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding)) {
-            LinkBanner(link.state, onRetry = link::retryNow)
-            LazyColumn(Modifier.fillMaxSize()) {
-                item(key = "add") {
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        CompactTextField(
-                            value = typed,
-                            onValueChange = { typed = it },
-                            placeholder = "Port or host:port",
-                            maxLines = 1,
-                            modifier = Modifier.weight(1f),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
-                            keyboardActions = KeyboardActions(onGo = { forwardTyped() }),
-                        )
-                        FilledTonalButton(onClick = ::forwardTyped, enabled = connected) { Text("Forward") }
+            item(key = "h/forwarded") { PortsSectionTitle("Forwarded") }
+            if (link.forwards.isEmpty()) {
+                item(key = "none") { PortsNote("No port of the phone is forwarded to this agent's host yet.") }
+            }
+            items(link.forwards.toList(), key = { "f/${it.host}:${it.port}" }) { forward ->
+                ForwardRow(
+                    forward,
+                    onOpen = { open(forward) },
+                    onCopy = { copy(forward) },
+                    onStop = { link.stopForward(forward) },
+                )
+            }
+            item(key = "h/listening") { PortsSectionTitle("Listening on the agent's host") }
+            when (val loaded = ports) {
+                Loaded.Loading -> item(key = "loading") { PortsNote("Reading the ports…") }
+                is Loaded.Failed -> item(key = "failed") { PortsNote("Could not list the ports: ${loaded.message}") }
+                is Loaded.Ready -> {
+                    if (loaded.value.isEmpty()) {
+                        item(key = "empty") { PortsNote("No program of the agent's user listens on a TCP port.") }
+                    }
+                    items(loaded.value, key = { "p/${it.port}" }) { port ->
+                        val forwarded = link.forwards.firstOrNull { f ->
+                            f.port == port.port.toInt() && (f.host == port.host || f.host == "localhost")
+                        }
+                        PortRow(port, forwarded, enabled = connected) { forward(port.host, port.port.toInt()) }
                     }
                 }
-                item(key = "h/forwarded") { PortsSectionTitle("Forwarded") }
-                if (link.forwards.isEmpty()) {
-                    item(key = "none") { PortsNote("No port of the phone is forwarded to this agent's host yet.") }
-                }
-                items(link.forwards.toList(), key = { "f/${it.host}:${it.port}" }) { forward ->
-                    ForwardRow(
-                        forward,
-                        onOpen = { open(forward) },
-                        onCopy = { copy(forward) },
-                        onStop = { link.stopForward(forward) },
-                    )
-                }
-                item(key = "h/listening") { PortsSectionTitle("Listening on the agent's host") }
-                when (val loaded = ports) {
-                    Loaded.Loading -> item(key = "loading") { PortsNote("Reading the ports…") }
-                    is Loaded.Failed -> item(key = "failed") { PortsNote("Could not list the ports: ${loaded.message}") }
-                    is Loaded.Ready -> {
-                        if (loaded.value.isEmpty()) {
-                            item(key = "empty") { PortsNote("No program of the agent's user listens on a TCP port.") }
-                        }
-                        items(loaded.value, key = { "p/${it.port}" }) { port ->
-                            val forwarded = link.forwards.firstOrNull { f ->
-                                f.port == port.port.toInt() && (f.host == port.host || f.host == "localhost")
-                            }
-                            PortRow(port, forwarded, enabled = connected) { forward(port.host, port.port.toInt()) }
-                        }
-                    }
-                }
-                item(key = "note") {
-                    PortsNote(
-                        "A forwarded port listens on the phone's loopback address, so the browser and other apps " +
-                            "reach it as localhost. Forwarding goes on while Loom is not on screen, until you stop it " +
-                            "here or in its notification.",
-                    )
-                }
+            }
+            item(key = "note") {
+                PortsNote(
+                    "A forwarded port listens on the phone's loopback address, so the browser and other apps " +
+                        "reach it as localhost. Forwarding goes on while Loom is not on screen, until you stop it " +
+                        "here or in its notification.",
+                )
             }
         }
     }

@@ -35,29 +35,12 @@ sealed interface Screen {
             this.host == host && terminal == null && this.session == session
     }
 
-    /** The agent's notes, which its sessions share. */
-    data class Notes(override val host: String, override val instance: String) : Screen, AgentScreen
-
-    data class Tasks(override val host: String, override val instance: String, val session: String) :
-        Screen, AgentScreen
-
     /** The system prompt and the tools of the session's next model call. */
     data class SystemPrompt(override val host: String, override val instance: String, val session: String) :
         Screen, AgentScreen
 
-    /** A directory of the agent's workspace; an empty `path` is the top folder. */
-    data class Files(
-        override val host: String,
-        override val instance: String,
-        val path: String = "",
-    ) : Screen, AgentScreen
-
     /** A file of the agent's workspace, highlighted for its language. */
     data class File(override val host: String, override val instance: String, val path: String) :
-        Screen, AgentScreen
-
-    /** The uncommitted changes of the workspace, and the files `session` changed. */
-    data class Changes(override val host: String, override val instance: String, val session: String) :
         Screen, AgentScreen
 
     /**
@@ -72,9 +55,6 @@ sealed interface Screen {
         val oldPath: String? = null,
         val session: String? = null,
     ) : Screen, AgentScreen
-
-    /** The ports programs listen on, on the agent's host, and the phone's ports forwarded to them. */
-    data class Ports(override val host: String, override val instance: String) : Screen, AgentScreen
 
     /** The text size and the fonts of text and code. */
     data object Font : Screen
