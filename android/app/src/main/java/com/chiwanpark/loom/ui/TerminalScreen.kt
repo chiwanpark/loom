@@ -1,7 +1,5 @@
 package com.chiwanpark.loom.ui
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.graphics.Typeface
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -14,18 +12,15 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -42,7 +37,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFontFamilyResolver
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -50,7 +44,6 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.chiwanpark.loom.AgentLink
 import com.chiwanpark.loom.LinkState
 import com.chiwanpark.loom.LoomApplication
-import com.chiwanpark.loom.Screen
 import com.chiwanpark.loom.TerminalTab
 import com.chiwanpark.loom.core.KeyModifiers
 import com.chiwanpark.loom.core.TerminalKey
@@ -65,20 +58,19 @@ private val NO_MODIFIERS = KeyModifiers(ctrl = false, alt = false, shift = false
  * workspace, with a row of keys the phone's keyboard lacks. `number` is the
  * terminal's number on the agent, also for one that another client (as the
  * desktop app) holds, which the app can take over; 0 opens a new terminal.
+ * It is the content of a terminal tab; the codespace screen has its top bar.
  */
 @Composable
 fun TerminalScreen(
     app: LoomApplication,
     link: AgentLink,
     number: Int,
+    snackbar: SnackbarHostState,
     onShow: (Int) -> Unit,
     onClosed: () -> Unit,
 ) {
-    val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
-    val context = LocalContext.current
     val connected = link.state == LinkState.Connected
-    var menu by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf<String?>(null) }
     var attempt by remember { mutableStateOf(0) }
     var taking by remember { mutableStateOf(false) }
@@ -101,7 +93,6 @@ fun TerminalScreen(
     fun show(target: Int) = onShow(target)
     fun newTerminal() = show(0)
     fun closed() = onClosed()
-    val clipboard = remember(context) { context.getSystemService(ClipboardManager::class.java) }
 
     // Moves a terminal here from the client that holds it, or from none, with the button over it.
     fun take(target: Int) {
@@ -123,89 +114,41 @@ fun TerminalScreen(
         }
     }
 
-    Scaffold(
-        topBar = {
-            LoomTopBar(
-                tab?.frame?.title?.takeIf { it.isNotBlank() } ?: if (number == 0) "Terminal" else "Terminal $number",
-                subtitle = workspaceSubtitle(link, manyHosts = app.directory.hosts.size > 1),
-                subtitleIsPath = true,
-                onBack = { app.navigator.pop() },
-            ) {
-                IconButton(onClick = { menu = true }) { LoomIcon(LoomIcons.More, "More") }
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    val close = { menu = false }
-                    MenuEntry("New terminal", LoomIcons.Plus, close, ::newTerminal)
-                    for (other in link.terminalNumbers) {
-                        if (other == number) continue
-                        val title = link.terminal(other)?.frame?.title?.takeIf { it.isNotBlank() }
-                        val where = when (val at = link.place(other)) {
-                            is TerminalPlace.Elsewhere -> "on ${at.client}"
-                            TerminalPlace.Nowhere -> "detached"
-                            else -> null
-                        }
-                        MenuEntry(
-                            listOfNotNull("Terminal $other", title).joinToString(": ") +
-                                (where?.let { " ($it)" } ?: ""),
-                            LoomIcons.Terminal,
-                            close,
-                        ) { show(other) }
-                    }
-                    if (tab != null) {
-                        MenuEntry("Paste", LoomIcons.ClipboardPaste, close) {
-                            val text = clipboard?.primaryClip?.takeIf { it.itemCount > 0 }
-                                ?.getItemAt(0)?.coerceToText(context)?.toString()
-                            if (!text.isNullOrEmpty()) tab.terminal.paste(text)
-                        }
-                        MenuEntry("Copy the screen", LoomIcons.Copy, close) {
-                            clipboard?.setPrimaryClip(ClipData.newPlainText("Terminal", tab.terminal.text()))
-                        }
-                        MenuEntry("Close the terminal", LoomIcons.X, close) {
-                            link.closeTerminal(tab)
-                            closed()
-                        }
+    Column(Modifier.fillMaxSize()) {
+        when {
+            number == 0 -> failed?.let { message ->
+                CenteredMessage("Could not open a terminal: $message", error = true) {
+                    TextButton(onClick = {
+                        attempt++
+                        if (!connected) link.retryNow()
+                    }) { Text("Retry") }
+                }
+            } ?: Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }
+            tab == null && place != null -> CenteredMessage(awayMessage(place)) {
+                if (taking) {
+                    CircularProgressIndicator()
+                } else {
+                    Button(onClick = { take(number) }, enabled = connected, modifier = Modifier.padding(top = 12.dp)) {
+                        Text(awayAction(place))
                     }
                 }
             }
-        },
-        snackbarHost = { LoomSnackbarHost(snackbar) },
-    ) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding).imePadding()) {
-            LinkBanner(link.state, onRetry = link::retryNow)
-            when {
-                number == 0 -> failed?.let { message ->
-                    CenteredMessage("Could not open a terminal: $message", error = true) {
-                        TextButton(onClick = {
-                            attempt++
-                            if (!connected) link.retryNow()
-                        }) { Text("Retry") }
-                    }
-                } ?: Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }
-                tab == null && place != null -> CenteredMessage(awayMessage(place)) {
-                    if (taking) {
-                        CircularProgressIndicator()
-                    } else {
-                        Button(onClick = { take(number) }, enabled = connected, modifier = Modifier.padding(top = 12.dp)) {
-                            Text(awayAction(place))
-                        }
-                    }
-                }
-                tab == null -> CenteredMessage("This terminal is closed.") {
-                    Button(onClick = ::newTerminal) { Text("New terminal") }
-                }
-                else -> key(tab.number) {
-                    TerminalBody(
-                        app,
-                        tab,
-                        away = place?.takeIf { it != TerminalPlace.Here && !tab.ended },
-                        taking = taking,
-                        onTake = { take(number) },
-                        onNew = ::newTerminal,
-                        onClose = {
-                            link.closeTerminal(tab)
-                            closed()
-                        },
-                    )
-                }
+            tab == null -> CenteredMessage("This terminal is closed.") {
+                Button(onClick = ::newTerminal) { Text("New terminal") }
+            }
+            else -> key(tab.number) {
+                TerminalBody(
+                    app,
+                    tab,
+                    away = place?.takeIf { it != TerminalPlace.Here && !tab.ended },
+                    taking = taking,
+                    onTake = { take(number) },
+                    onNew = ::newTerminal,
+                    onClose = {
+                        link.closeTerminal(tab)
+                        closed()
+                    },
+                )
             }
         }
     }

@@ -55,7 +55,7 @@ The oracle also needs a key of the same Firebase project. See [Notifications for
 ## Pair with an oracle
 
 1. Get a pairing link. Click **Add device…** on the **Devices** page of the oracle settings in the desktop client. For the first device, run `loom-oracle pair` on the oracle machine.
-2. In the app, use **Pair with an oracle**. Scan the QR code or paste the link.
+2. In the app, open **Oracles** in the menu of the start screen and press **+**. Before the first pairing, the start screen also has a **Pair with an oracle** button. Scan the QR code or paste the link.
 
 To scan the QR code, the phone needs Google Play services. To paste the link, it does not.
 
@@ -65,7 +65,17 @@ The app removes the hosts that it paired with before Loom-Next, because Loom no 
 
 An oracle keeps workspaces, presets, and codespaces. Each session runs in a codespace. See [Oracle](oracle.md) and [Hosts and codespaces](host.md).
 
-The start screen shows the codespaces of the paired oracles. A closed codespace does not show. For each codespace, it shows the workspace and the branch, the oracle, the host, the preset, the status, and the number of open sessions. Its icon shows what the sessions do: needs approval, working, or completed. The app connects to the agent of a codespace only when you open the codespace.
+The start screen shows the codespaces of the paired oracles. A closed codespace does not show.
+
+- Codespaces that need approval come first, under **Needs approval**.
+- The other codespaces show under the name of their workspace. If you paired with more than one oracle, the name of the oracle follows the name of the workspace.
+- For each codespace, the screen shows the branch, the host, the preset, the status, and the number of open sessions. Its icon shows what the sessions do: needs approval, working, or completed.
+- If the app cannot connect to an oracle, a line at the top shows the oracle and the error, with **Retry**.
+- Pull the list down to refresh it.
+
+The app connects to the agent of a codespace only when you open the codespace.
+
+The menu of the start screen has **Oracles** and **Font**.
 
 ### New codespace
 
@@ -81,12 +91,16 @@ A progress screen shows the steps of the start. When the codespace is ready, pre
 
 ### Codespace menu
 
+The menu of a codespace row on the start screen has these items:
+
 - **New session** adds a session in the codespace.
 - **Open pull request** asks for a title, a body, and the draft mark. For each repository with commits, the agent pushes the branch and opens a pull request. The app then opens the first pull request in the browser.
 - **Start progress** shows the steps of a codespace that starts or that failed.
 - **Stop codespace** stops the codespace. Its sessions and terminals end, and its files stay.
 - **Resume codespace** starts a stopped codespace again and shows the start progress. A tap on a stopped codespace also does this. A stopped codespace shows when the oracle deletes it.
 - **Close codespace** shows the close guard. For each repository with unsaved work, select **Push** or **Discard**. A push of changed files needs a commit message. If a push fails, the codespace stays open.
+
+In an open codespace, the menu of the top bar also has **Open pull request**, **Stop codespace**, and **Close codespace**. After you stop or close the codespace, the app goes back to the start screen.
 
 In a codespace with more than one repository, **Changes** shows the files under the name of their repository.
 
@@ -96,20 +110,28 @@ The app tells the oracle where to send notifications. The oracle gives this to t
 
 ## Sessions
 
-Tap a codespace to open it. A row of tabs at the top shows the open sessions and the terminals of the codespace. Swipe the row to see more tabs. The icon of a session tab shows what the session does. A completed session becomes idle when you open it in the app.
+Tap a codespace to open it. The top bar shows the workspace and the branch of the codespace, and the oracle and the host below them. A row of tabs below the top bar shows the open sessions and the terminals of the codespace. Swipe the row to see more tabs. The icon of a session tab shows what the session does. A completed session becomes idle when you open it in the app.
 
-- Press **+** at the end of the row to start a new session or a new terminal.
+- Press **+** at the end of the row to start a new session or a new terminal, or to resume a session.
 - Press **×** on the tab of a session to archive the session. An empty session is deleted instead.
 - A session that starts on a different client gets a tab too.
 
 If the codespace has no open session, the app starts a new session when you open the codespace.
 
+The menu of the top bar has three groups:
+
+1. The items of the tab that shows.
+   - For a session: **System prompt**, **Compact the context**, **Clear the conversation**, **Rename the session**, and **Archive the session**.
+   - For a terminal: **Paste**, **Copy the screen**, and **Close the terminal**.
+2. The panels: **Changes**, **Files**, **Ports**, **Notes**, and **Tasks**. See [Panels](#panels).
+3. The items of the codespace. See [Codespace menu](#codespace-menu).
+
 ### Resume a session
 
-1. In the menu of a session, choose **Resume a session**.
+1. Press **+** at the end of the row of tabs, and choose **Resume a session**.
 2. Select a session. You can type to find a session by its title.
 
-The list shows the archived sessions of the codespace, and the sessions of the closed codespaces of the same workspace, newest first. See [Session archive](oracle.md#session-archive).
+The list shows the archived sessions of the codespace, and the sessions of the closed codespaces of the same workspace, newest first. The session opens in a new tab. See [Session archive](oracle.md#session-archive).
 
 ### In a session
 
@@ -146,9 +168,18 @@ Each row of the start screen then shows the name of the host in this color. The 
 
 The **Oracles** screen also shows if the app is connected to each oracle. To connect again at once, choose **Refresh** in the menu of the oracle. Under each oracle, the screen shows the hosts of the oracle, and if each host is connected.
 
-## Changes and files
+## Panels
 
-In the menu of a session:
+The panels show in a sheet at the bottom of the screen. The sheet covers the lower half of the screen, so you can see the tab above it.
+
+- To open a panel, choose it in the menu of the top bar of a codespace.
+- To change to a different panel, tap its tab at the top of the sheet.
+- Drag the sheet up to make it taller. Drag it down, tap above it, or go back to close it.
+- When the keyboard opens, the sheet goes to the full height.
+
+**Changes** and **Tasks** show the session of the tab that shows. If a terminal shows, they show the session that you selected last.
+
+### Changes and files
 
 - **Changes** shows the changes in the workspace of the agent, as the Changes panel of the desktop client does.
   - The first tab shows the uncommitted changes in git. A robot mark shows the files that the session also changed.
@@ -156,7 +187,10 @@ In the menu of a session:
   - Tap a file to open its diff, with the line numbers of the old file and the new file.
 - **Files** shows the workspace of the agent.
   - Directories come first. Files that git ignores are dimmed.
+  - Tap a directory to open it. To go to the parent directory, press the arrow before the path.
   - Tap a file to open it with line numbers. The file viewer is read-only. It shows a maximum of the first 2 MiB of a file.
+
+A diff or a file opens on the full screen. When you go back, the sheet opens again.
 
 Images (PNG, JPEG, WebP, GIF, BMP, HEIF, and AVIF) and PDF files up to 64 MiB open in a viewer. The viewer copies the file to the cache of the app while the file is open.
 
@@ -167,15 +201,20 @@ Images (PNG, JPEG, WebP, GIF, BMP, HEIF, and AVIF) and PDF files up to 64 MiB op
 
 Files and diffs have syntax highlights from the grammars of [bat](https://github.com/sharkdp/bat). The wrap button of the file viewer and the diff viewer wraps long lines, or lets you scroll them to the side.
 
+### Notes and tasks
+
+- **Notes** shows the notes of the agent, which all its sessions share. Edit them and press **Save**. If you close the sheet before you save, the app keeps your edit until you leave the codespace. If the agent changes the notes while you edit them, press **Load theirs** to get its version.
+- **Tasks** shows the task list of the session. Tap the circle of a task to change its status. Use the menu of a task to edit or remove it, and the field at the bottom to add a task.
+
 ## Terminal
 
-**Terminal** in the menu of a session, or **New terminal** in the **+** menu of the tab row, opens a terminal tab on the agent host. The terminal runs your shell in the workspace of the agent.
+**New terminal** in the **+** menu of the tab row opens a terminal tab on the agent host. The terminal runs your shell in the workspace of the agent.
 
 A row above the keyboard has the keys that a phone keyboard does not have: Esc, Tab, arrows, Home, End, Page Up, Page Down, some symbols, Ctrl, and Alt. Ctrl and Alt apply to the next key. A hardware keyboard also works.
 
 - Drag to scroll back.
 - Pinch to change the text size.
-- Use the menu to paste, copy the screen, change to a different terminal, or open a new terminal.
+- Use the menu of the top bar to paste, copy the screen, or close the terminal.
 
 The terminal changes its size when the keyboard opens or closes and when the phone turns.
 
@@ -184,11 +223,11 @@ The terminal continues to run when the connection stops. The app gets it back wh
 - The agent closed the terminal after `terminal.detached_timeout`.
 - A different client took the terminal.
 
-The menu also shows the terminals that are open on other clients, such as the desktop client. To move a terminal to the phone with its recent output, select it and press **Take over**.
+The terminals that are open on other clients, such as the desktop client, also have tabs. To move a terminal to the phone with its recent output, select its tab and press **Take over**.
 
 ## Ports
 
-**Ports** in the menu of a session shows the TCP ports on the agent host where programs of the agent user listen. An example is a development server.
+The **Ports** panel shows the TCP ports on the agent host where programs of the agent user listen. An example is a development server.
 
 To forward a port of the phone to a port of the agent host, press **Forward** on a port, or type a port or `host:port`.
 
@@ -217,7 +256,7 @@ When the app connects to a paired oracle, it tells the oracle where to send noti
 
 ## Fonts
 
-**Font** in the menu of the start screen or of a session opens a font screen with a preview. You can set these items:
+**Font** in the menu of the start screen opens a font screen with a preview. You can set these items:
 
 - The text size, from 80% to 130% of the system size.
 - The size of the text in blocks, from 70% to 130% of the app text. Blocks are the arguments and output of tool calls, and the reasoning of answers.

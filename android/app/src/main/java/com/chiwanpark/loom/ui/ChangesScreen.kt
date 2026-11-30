@@ -12,9 +12,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SecondaryTabRow
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -41,40 +41,33 @@ import com.chiwanpark.loom.core.DiffView
 /**
  * What changed in the agent's workspace: its uncommitted changes in git, with
  * the files this session changed marked, and the files this session changed
- * with its tool calls, as the desktop's Changes panel shows them.
+ * with its tool calls, as the desktop's Changes panel shows them. Without a
+ * session, only the uncommitted changes show.
  */
 @Composable
-fun ChangesScreen(app: LoomApplication, link: AgentLink, session: String) {
-    val snackbar = remember { SnackbarHostState() }
+fun ChangesPanel(app: LoomApplication, link: AgentLink, session: String?) {
     var reload by remember { mutableIntStateOf(0) }
     val git = rememberLoaded(link, reload) { link.connection().gitChanges() }
-    val touched = rememberLoaded(link, reload, session) { link.connection().sessionChanges(session) }
+    val touched = rememberLoaded(link, reload, session) {
+        session?.let { link.connection().sessionChanges(it) }.orEmpty()
+    }
     // Until the user picks a tab, a workspace without git opens on the session's changes.
     var picked by rememberSaveable { mutableIntStateOf(-1) }
     val gitChanges = (git as? Loaded.Ready)?.value
     val sessionChanges = (touched as? Loaded.Ready)?.value
     val tab = when {
+        session == null -> 0
         picked >= 0 -> picked
         gitChanges?.repository == false -> 1
         else -> 0
     }
 
-    Scaffold(
-        topBar = {
-            LoomTopBar(
-                "Changes",
-                subtitle = gitChanges?.branch?.let { "On $it" } ?: workspaceSubtitle(link, app.directory.hosts.size > 1),
-                subtitleIsPath = gitChanges?.branch == null,
-                onBack = { app.navigator.pop() },
-            ) {
-                IconButton(onClick = { reload++ }) { LoomIcon(LoomIcons.Refresh, "Refresh") }
-            }
-        },
-        snackbarHost = { LoomSnackbarHost(snackbar) },
-    ) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding)) {
-            LinkBanner(link.state, onRetry = link::retryNow)
-            PrimaryTabRow(selectedTabIndex = tab) {
+    Column(Modifier.fillMaxSize()) {
+        PanelHeader(gitChanges?.branch?.let { "On $it" } ?: link.workspace, isPath = gitChanges?.branch == null) {
+            IconButton(onClick = { reload++ }) { LoomIcon(LoomIcons.Refresh, "Refresh") }
+        }
+        if (session != null) {
+            SecondaryTabRow(selectedTabIndex = tab) {
                 Tab(
                     selected = tab == 0,
                     onClick = { picked = 0 },
@@ -86,26 +79,27 @@ fun ChangesScreen(app: LoomApplication, link: AgentLink, session: String) {
                     text = { Text(sessionChanges?.size?.let { "This session ($it)" } ?: "This session") },
                 )
             }
-            if (tab == 0) {
-                LoadedContent(git, onRetry = { reload++ }) { changes ->
-                    val mine = sessionChanges.orEmpty().map { it.displayPath }.toSet()
-                    when {
-                        !changes.repository -> CenteredMessage("The workspace is not a git repository.")
-                        changes.files.isEmpty() -> CenteredMessage("No uncommitted changes.")
-                        else -> LazyColumn(Modifier.fillMaxSize()) {
-                            changes.files.forEachIndexed { index, change ->
-                                val repository = change.repository
-                                if (repository != null && repository != changes.files.getOrNull(index - 1)?.repository) {
-                                    item(key = "repository/$repository") {
-                                        Text(
-                                            repository,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 2.dp),
-                                        )
-                                    }
+        }
+        if (tab == 0) {
+            LoadedContent(git, onRetry = { reload++ }) { changes ->
+                val mine = sessionChanges.orEmpty().map { it.displayPath }.toSet()
+                when {
+                    !changes.repository -> CenteredMessage("The workspace is not a git repository.")
+                    changes.files.isEmpty() -> CenteredMessage("No uncommitted changes.")
+                    else -> LazyColumn(Modifier.fillMaxSize()) {
+                        changes.files.forEachIndexed { index, change ->
+                            val repository = change.repository
+                            if (repository != null && repository != changes.files.getOrNull(index - 1)?.repository) {
+                                item(key = "repository/$repository") {
+                                    Text(
+                                        repository,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 2.dp),
+                                    )
                                 }
-                                item(key = change.path) {
+                            }
+                            item(key = change.path) {
                                 ChangeRow(
                                     path = change.path,
                                     detail = change.oldPath?.let { "← $it" },
@@ -120,37 +114,36 @@ fun ChangesScreen(app: LoomApplication, link: AgentLink, session: String) {
                                     )
                                 }
                                 HorizontalDivider()
-                                }
                             }
-                            if (changes.truncated) {
-                                item(key = "truncated") { Truncated("Showing the first ${changes.files.size} files.") }
-                            }
+                        }
+                        if (changes.truncated) {
+                            item(key = "truncated") { Truncated("Showing the first ${changes.files.size} files.") }
                         }
                     }
                 }
-            } else {
-                LoadedContent(touched, onRetry = { reload++ }) { changes ->
-                    if (changes.isEmpty()) {
-                        CenteredMessage("This session has not changed any files yet.")
-                        return@LoadedContent
-                    }
-                    LazyColumn(Modifier.fillMaxSize()) {
-                        items(changes, key = { it.path }) { change ->
-                            ChangeRow(
-                                path = change.displayPath,
-                                detail = null,
-                                kind = if (change.created) ChangeKind.ADDED else ChangeKind.MODIFIED,
-                                added = change.added,
-                                removed = change.removed,
-                                binary = false,
-                                bySession = false,
-                            ) {
-                                app.navigator.push(
-                                    Screen.Diff(link.host, link.instance, change.path, session = session),
-                                )
-                            }
-                            HorizontalDivider()
+            }
+        } else {
+            LoadedContent(touched, onRetry = { reload++ }) { changes ->
+                if (changes.isEmpty()) {
+                    CenteredMessage("This session has not changed any files yet.")
+                    return@LoadedContent
+                }
+                LazyColumn(Modifier.fillMaxSize()) {
+                    items(changes, key = { it.path }) { change ->
+                        ChangeRow(
+                            path = change.displayPath,
+                            detail = null,
+                            kind = if (change.created) ChangeKind.ADDED else ChangeKind.MODIFIED,
+                            added = change.added,
+                            removed = change.removed,
+                            binary = false,
+                            bySession = false,
+                        ) {
+                            app.navigator.push(
+                                Screen.Diff(link.host, link.instance, change.path, session = session),
+                            )
                         }
+                        HorizontalDivider()
                     }
                 }
             }

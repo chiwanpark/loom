@@ -9,12 +9,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -22,6 +24,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -32,16 +35,22 @@ import com.chiwanpark.loom.Screen
 import com.chiwanpark.loom.core.Codespace
 import com.chiwanpark.loom.core.Loom
 import com.chiwanpark.loom.core.SessionStatus
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
-/** The codespaces of the paired oracles, with what their sessions are doing. */
+/** The codespaces of the paired oracles, with what their sessions are doing. Pull down to refresh. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(app: LoomApplication, loom: Loom) {
     val directory = app.directory
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     var menu by remember { mutableStateOf(false) }
+    var refreshing by remember { mutableStateOf(false) }
     var choosingWorkspace by remember { mutableStateOf(false) }
     var pullRequest by remember { mutableStateOf<Pair<OracleLink, Codespace>?>(null) }
     var closing by remember { mutableStateOf<Pair<OracleLink, Codespace>?>(null) }
@@ -65,15 +74,25 @@ fun HomeScreen(app: LoomApplication, loom: Loom) {
     }
     val empty = oracles.all { it.lists?.codespaces.isNullOrEmpty() }
 
+    fun refresh() {
+        refreshing = true
+        directory.refresh(loom)
+        scope.launch {
+            delay(600)
+            withTimeoutOrNull(10_000) {
+                snapshotFlow { app.oracles.all.any { it.state == LinkState.Connecting } }.first { !it }
+            }
+            refreshing = false
+        }
+    }
+
     Scaffold(
         topBar = {
             LoomTopBar("Loom") {
-                IconButton(onClick = { directory.refresh(loom) }) { LoomIcon(LoomIcons.Refresh, "Refresh") }
                 IconButton(onClick = { menu = true }) { LoomIcon(LoomIcons.More, "More") }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     val close = { menu = false }
                     MenuEntry("Oracles", LoomIcons.Server, close) { app.navigator.push(Screen.Hosts) }
-                    MenuEntry("Pair with an oracle", LoomIcons.QrCode, close) { app.navigator.push(Screen.Pair()) }
                     MenuEntry("Font", LoomIcons.ALargeSmall, close) { app.navigator.push(Screen.Font) }
                 }
             }
@@ -85,7 +104,11 @@ fun HomeScreen(app: LoomApplication, loom: Loom) {
             }
         },
     ) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding)) {
+        PullToRefreshBox(
+            isRefreshing = refreshing,
+            onRefresh = ::refresh,
+            modifier = Modifier.fillMaxSize().padding(padding),
+        ) {
             when {
                 directory.hosts.isEmpty() -> Message(
                     "Pair with an oracle to see its codespaces here. Make a link " +
@@ -102,6 +125,13 @@ fun HomeScreen(app: LoomApplication, loom: Loom) {
                     Button(onClick = { choosingWorkspace = true }) { Text("New codespace") }
                 }
                 else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 88.dp)) {
+                    for (oracle in oracles) {
+                        val state = oracle.state
+                        if (state !is LinkState.Down) continue
+                        item(key = "down/${oracle.host}") {
+                            LinkBanner(state.copy(message = "${oracle.host}: ${state.message}"), onRetry = oracle::retryNow)
+                        }
+                    }
                     codespaceItems(
                         app,
                         loom,
@@ -141,10 +171,14 @@ fun HomeScreen(app: LoomApplication, loom: Loom) {
 
 @Composable
 private fun Message(text: String, action: @Composable () -> Unit = {}) {
-    Box(Modifier.fillMaxSize().padding(32.dp), Alignment.Center) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            Text(text, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            action()
+    LazyColumn(Modifier.fillMaxSize()) {
+        item {
+            Box(Modifier.fillParentMaxSize().padding(32.dp), Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Text(text, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    action()
+                }
+            }
         }
     }
 }

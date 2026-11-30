@@ -110,55 +110,48 @@ internal fun pathSubtitle(link: AgentLink, path: String): String? {
     return if (path.isEmpty()) workspace else "${workspace.trimEnd('/')}/$path"
 }
 
-/** A directory of the agent's workspace: its directories, then its files. */
+/**
+ * A directory of the agent's workspace: its directories, then its files. An
+ * empty `path` is the top directory; `onPath` opens another directory.
+ */
 @Composable
-fun FilesScreen(app: LoomApplication, link: AgentLink, path: String) {
-    val snackbar = remember { SnackbarHostState() }
+fun FilesPanel(app: LoomApplication, link: AgentLink, path: String, onPath: (String) -> Unit) {
     var reload by remember { mutableIntStateOf(0) }
     val listing = rememberLoaded(link, reload, path) { link.connection().listDirectory(path) }
 
-    Scaffold(
-        topBar = {
-            LoomTopBar(
-                path.substringAfterLast('/').ifEmpty { shortWorkspace(link.workspace) ?: "Files" },
-                subtitle = pathSubtitle(link, path),
-                subtitleIsPath = true,
-                onBack = { app.navigator.pop() },
-            ) {
-                IconButton(onClick = { reload++ }) { LoomIcon(LoomIcons.Refresh, "Refresh") }
+    Column(Modifier.fillMaxSize()) {
+        PanelHeader(pathSubtitle(link, path), isPath = true, leading = if (path.isEmpty()) {
+            null
+        } else {
+            { IconButton(onClick = { onPath(path.substringBeforeLast('/', "")) }) { LoomIcon(LoomIcons.Back, "Up") } }
+        }) {
+            IconButton(onClick = { reload++ }) { LoomIcon(LoomIcons.Refresh, "Refresh") }
+        }
+        LoadedContent(listing, onRetry = { reload++ }) { directory ->
+            if (directory.entries.isEmpty()) {
+                CenteredMessage("This directory is empty.")
+                return@LoadedContent
             }
-        },
-        snackbarHost = { LoomSnackbarHost(snackbar) },
-    ) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding)) {
-            LinkBanner(link.state, onRetry = link::retryNow)
-            LoadedContent(listing, onRetry = { reload++ }) { directory ->
-                if (directory.entries.isEmpty()) {
-                    CenteredMessage("This directory is empty.")
-                    return@LoadedContent
-                }
-                LazyColumn(Modifier.fillMaxSize()) {
-                    items(directory.entries, key = { it.name }) { entry ->
-                        EntryRow(entry) {
-                            when (entry.kind) {
-                                EntryKind.DIRECTORY ->
-                                    app.navigator.push(Screen.Files(link.host, link.instance, entry.path))
-                                EntryKind.FILE ->
-                                    app.navigator.push(Screen.File(link.host, link.instance, entry.path))
-                                EntryKind.OTHER -> {}
-                            }
+            LazyColumn(Modifier.fillMaxSize()) {
+                items(directory.entries, key = { it.name }) { entry ->
+                    EntryRow(entry) {
+                        when (entry.kind) {
+                            EntryKind.DIRECTORY -> onPath(entry.path)
+                            EntryKind.FILE ->
+                                app.navigator.push(Screen.File(link.host, link.instance, entry.path))
+                            EntryKind.OTHER -> {}
                         }
-                        HorizontalDivider()
                     }
-                    if (directory.truncated) {
-                        item(key = "truncated") {
-                            Text(
-                                "Showing the first ${directory.entries.size} entries.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(12.dp),
-                            )
-                        }
+                    HorizontalDivider()
+                }
+                if (directory.truncated) {
+                    item(key = "truncated") {
+                        Text(
+                            "Showing the first ${directory.entries.size} entries.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(12.dp),
+                        )
                     }
                 }
             }

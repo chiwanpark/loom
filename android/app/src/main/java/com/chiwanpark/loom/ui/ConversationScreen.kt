@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -47,7 +46,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -94,7 +92,6 @@ import com.chiwanpark.loom.AgentLink
 import com.chiwanpark.loom.ConversationState
 import com.chiwanpark.loom.LinkState
 import com.chiwanpark.loom.LoomApplication
-import com.chiwanpark.loom.Screen
 import com.chiwanpark.loom.core.Activity
 import com.chiwanpark.loom.core.ApprovalDecision
 import com.chiwanpark.loom.core.Delivery
@@ -126,26 +123,23 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
 import org.intellij.markdown.ast.getTextInNode
 
-/** A session's conversation: what the agent does, and what the user asks of it. */
+/**
+ * A session's conversation: what the agent does, and what the user asks of it.
+ * It is the content of a session tab; the codespace screen has its top bar.
+ */
 @Composable
 fun ConversationScreen(
     app: LoomApplication,
     link: AgentLink,
     session: String,
-    onTerminal: () -> Unit,
-    onSession: (String) -> Unit,
+    snackbar: SnackbarHostState,
 ) {
     val conversation = link.conversation(session)
-    val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
-    var menu by remember { mutableStateOf(false) }
     var pickModel by remember { mutableStateOf(false) }
     var pickReasoning by remember { mutableStateOf(false) }
     var pickPolicy by remember { mutableStateOf(false) }
     var pickCommentGuard by remember { mutableStateOf(false) }
-    var clearing by remember { mutableStateOf(false) }
-    var renaming by remember { mutableStateOf(false) }
-    var resuming by remember { mutableStateOf(false) }
     var rewinding by remember { mutableStateOf<Long?>(null) }
     var draft by rememberSaveable { mutableStateOf("") }
 
@@ -168,9 +162,6 @@ fun ConversationScreen(
             if (!stillThere) app.scope.launch { link.closeSession(session) }
         }
     }
-    LaunchedEffect(link) {
-        link.notices.collect { snackbar.showSnackbar(it.message) }
-    }
     // Its notification has been seen.
     LaunchedEffect(link.host, session) {
         app.push.clear(link.host, session)
@@ -188,96 +179,51 @@ fun ConversationScreen(
         }
     }
 
-    Scaffold(
-        topBar = {
-            // The model, reasoning effort, and context sit above the prompt box, where they have room.
-            LoomTopBar(
-                conversation.title.ifEmpty { "Session" },
-                subtitle = workspaceSubtitle(link, manyHosts = app.directory.hosts.size > 1),
-                subtitleIsPath = true,
-                onBack = { app.navigator.pop() },
-            ) {
-                IconButton(onClick = { app.navigator.push(Screen.Tasks(link.host, link.instance, session)) }) {
-                    LoomIcon(LoomIcons.Tasks, "Tasks")
-                }
-                IconButton(onClick = { app.navigator.push(Screen.Notes(link.host, link.instance)) }) {
-                    LoomIcon(LoomIcons.Notes, "Notes")
-                }
-                IconButton(onClick = { menu = true }) { LoomIcon(LoomIcons.More, "More") }
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    val close = { menu = false }
-                    MenuEntry("Changes", LoomIcons.GitCompare, close) {
-                        app.navigator.push(Screen.Changes(link.host, link.instance, session))
-                    }
-                    MenuEntry("Files", LoomIcons.Folder, close) {
-                        app.navigator.push(Screen.Files(link.host, link.instance))
-                    }
-                    MenuEntry("Terminal", LoomIcons.Terminal, close, onTerminal)
-                    MenuEntry("Ports", LoomIcons.Plug, close) {
-                        app.navigator.push(Screen.Ports(link.host, link.instance))
-                    }
-                    MenuEntry("System prompt", LoomIcons.ScrollText, close) {
-                        app.navigator.push(Screen.SystemPrompt(link.host, link.instance, session))
-                    }
-                    MenuEntry("Font", LoomIcons.ALargeSmall, close) { app.navigator.push(Screen.Font) }
-                    MenuEntry("Compact the context", LoomIcons.FoldVertical, close) {
-                        scope.attempt(snackbar) { link.connection().compactSession(session) }
-                    }
-                    MenuEntry("Clear the conversation", LoomIcons.Eraser, close) { clearing = true }
-                    MenuEntry("Rename the session", LoomIcons.Pencil, close) { renaming = true }
-                    MenuEntry("Resume a session", LoomIcons.ArchiveRestore, close) { resuming = true }
-                }
+    Column(Modifier.fillMaxSize()) {
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            if (!conversation.loaded) {
+                CircularProgressIndicator(Modifier.align(Alignment.Center))
+            } else {
+                Messages(
+                    conversation,
+                    onLoadEarlier = { app.scope.launch { link.loadEarlier(session) } },
+                    onDecide = { callId, decision ->
+                        scope.attempt(snackbar) { link.connection().resolveApproval(session, callId, decision) }
+                    },
+                    onRewind = { key -> rewinding = key },
+                )
             }
-        },
-        snackbarHost = { LoomSnackbarHost(snackbar) },
-    ) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding).imePadding()) {
-            LinkBanner(link.state, onRetry = link::retryNow)
-            Box(Modifier.weight(1f).fillMaxWidth()) {
-                if (!conversation.loaded) {
-                    CircularProgressIndicator(Modifier.align(Alignment.Center))
-                } else {
-                    Messages(
-                        conversation,
-                        onLoadEarlier = { app.scope.launch { link.loadEarlier(session) } },
-                        onDecide = { callId, decision ->
-                            scope.attempt(snackbar) { link.connection().resolveApproval(session, callId, decision) }
-                        },
-                        onRewind = { key -> rewinding = key },
-                    )
-                }
-            }
-            Waiting(conversation.waiting, enabled = connected, onTakeBack = { id ->
-                scope.attempt(snackbar) {
-                    val taken = link.connection().takeBack(session, id)
-                    draft = listOf(draft.trimEnd(), taken.text).filter { it.isNotEmpty() }.joinToString("\n\n")
-                }
-            })
-            Composer(
-                text = draft,
-                onTextChange = { draft = it },
-                busy = conversation.status != SessionStatus.IDLE && !completed,
-                enabled = connected,
-                info = {
-                    SessionInfo(
-                        model = conversation.model,
-                        reasoning = conversation.reasoning,
-                        policy = conversation.policy,
-                        commentGuard = conversation.commentGuard,
-                        contextTokens = conversation.contextTokens,
-                        enabled = connected,
-                        onModel = { pickModel = true },
-                        onReasoning = { pickReasoning = true },
-                        onPolicy = { pickPolicy = true },
-                        onCommentGuard = { pickCommentGuard = true },
-                    )
-                },
-                onSend = { text, delivery ->
-                    scope.attempt(snackbar) { link.connection().sendPrompt(session, text, emptyList(), delivery) }
-                },
-                onStop = { scope.attempt(snackbar) { link.connection().interrupt(session) } },
-            )
         }
+        Waiting(conversation.waiting, enabled = connected, onTakeBack = { id ->
+            scope.attempt(snackbar) {
+                val taken = link.connection().takeBack(session, id)
+                draft = listOf(draft.trimEnd(), taken.text).filter { it.isNotEmpty() }.joinToString("\n\n")
+            }
+        })
+        Composer(
+            text = draft,
+            onTextChange = { draft = it },
+            busy = conversation.status != SessionStatus.IDLE && !completed,
+            enabled = connected,
+            info = {
+                SessionInfo(
+                    model = conversation.model,
+                    reasoning = conversation.reasoning,
+                    policy = conversation.policy,
+                    commentGuard = conversation.commentGuard,
+                    contextTokens = conversation.contextTokens,
+                    enabled = connected,
+                    onModel = { pickModel = true },
+                    onReasoning = { pickReasoning = true },
+                    onPolicy = { pickPolicy = true },
+                    onCommentGuard = { pickCommentGuard = true },
+                )
+            },
+            onSend = { text, delivery ->
+                scope.attempt(snackbar) { link.connection().sendPrompt(session, text, emptyList(), delivery) }
+            },
+            onStop = { scope.attempt(snackbar) { link.connection().interrupt(session) } },
+        )
     }
 
     if (pickModel) {
@@ -299,36 +245,6 @@ fun ConversationScreen(
         CommentGuardDialog(current = conversation.commentGuard, onPick = { enabled ->
             scope.attempt(snackbar) { link.connection().setCommentGuard(session, enabled) }
         }, onDismiss = { pickCommentGuard = false })
-    }
-    if (clearing) {
-        ConfirmDialog(
-            title = "Clear the conversation?",
-            text = "The agent forgets the conversation. The session's tasks and the agent's notes stay.",
-            confirm = "Clear",
-            onConfirm = { scope.attempt(snackbar) { link.connection().clearSession(session) } },
-            onDismiss = { clearing = false },
-        )
-    }
-    if (renaming) {
-        TextInputDialog(
-            title = "Rename session",
-            initial = link.sessions.firstOrNull { it.id == session }?.title.orEmpty(),
-            label = "Title (empty for the first message)",
-            confirm = "Rename",
-            onConfirm = { title ->
-                scope.attempt(snackbar) {
-                    link.connection().renameSession(session, title.trim().ifEmpty { null })
-                }
-            },
-            onDismiss = { renaming = false },
-        )
-    }
-    if (resuming) {
-        ResumeDialog(
-            link,
-            onResumed = { resumed -> onSession(resumed.id) },
-            onDismiss = { resuming = false },
-        )
     }
     rewinding?.let { key ->
         ConfirmDialog(

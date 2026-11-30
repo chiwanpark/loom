@@ -51,7 +51,6 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.chiwanpark.loom.AgentLink
 import com.chiwanpark.loom.LinkState
 import com.chiwanpark.loom.R
 import com.chiwanpark.loom.userMessage
@@ -349,13 +348,3 @@ fun LinkBanner(state: LinkState, onRetry: () -> Unit) {
         if (error) TextButton(onClick = onRetry) { Text("Retry") }
     }
 }
-
-/** The last part of a path, as a short name for a workspace. */
-fun shortWorkspace(path: String?): String? = path?.trimEnd('/')?.substringAfterLast('/')?.ifEmpty { path }
-
-/**
- * The agent's workspace directory, for a top bar's subtitle, with its host
- * in front when several hosts are paired.
- */
-fun workspaceSubtitle(link: AgentLink, manyHosts: Boolean): String? =
-    link.workspace?.let { if (manyHosts) "${link.host}: $it" else it }
