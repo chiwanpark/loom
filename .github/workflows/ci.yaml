@@ -18,8 +18,56 @@ env:
   GUI_PACKAGES: pkg-config libfontconfig-dev libfreetype-dev libxkbcommon-dev libwayland-dev
 
 jobs:
+  changes:
+    name: Find changed files
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    outputs:
+      rust: ${{ github.event_name != 'pull_request' || steps.filter.outputs.rust == 'true' }}
+      deny: ${{ github.event_name != 'pull_request' || steps.filter.outputs.deny == 'true' }}
+      scripts: ${{ github.event_name != 'pull_request' || steps.filter.outputs.scripts == 'true' }}
+      android: ${{ github.event_name != 'pull_request' || steps.filter.outputs.android == 'true' }}
+      build: ${{ github.event_name != 'pull_request' || steps.filter.outputs.build == 'true' }}
+    steps:
+    - uses: dorny/paths-filter@v4
+      id: filter
+      if: github.event_name == 'pull_request'
+      with:
+        filters: |
+          rust:
+          - .github/workflows/ci.yaml
+          - Cargo.toml
+          - Cargo.lock
+          - crates/**
+          - assets/**
+          deny:
+          - .github/workflows/ci.yaml
+          - Cargo.toml
+          - Cargo.lock
+          - crates/*/Cargo.toml
+          - deny.toml
+          scripts:
+          - .github/workflows/ci.yaml
+          - scripts/*.sh
+          android:
+          - .github/workflows/ci.yaml
+          - Cargo.toml
+          - Cargo.lock
+          - crates/loom-mobile/**
+          - android/**
+          build:
+          - .github/workflows/ci.yaml
+          - .github/workflows/build.yaml
+          - Cargo.toml
+          - Cargo.lock
+          - scripts/package-release.sh
+          - contrib/**
+
   lint:
     name: Format and lint
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-24.04
     steps:
     - uses: actions/checkout@v7
@@ -37,6 +85,8 @@ jobs:
 
   test:
     name: Test
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-24.04
     steps:
     - uses: actions/checkout@v7
@@ -51,6 +101,8 @@ jobs:
 
   deny:
     name: Check licenses and sources
+    needs: changes
+    if: needs.changes.outputs.deny == 'true'
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v7
@@ -62,6 +114,8 @@ jobs:
 
   scripts:
     name: Scripts
+    needs: changes
+    if: needs.changes.outputs.scripts == 'true'
     runs-on: ubuntu-24.04
     steps:
     - uses: actions/checkout@v7
@@ -72,6 +126,8 @@ jobs:
 
   android:
     name: Android app
+    needs: changes
+    if: needs.changes.outputs.android == 'true'
     runs-on: ubuntu-24.04
     env:
       NDK_VERSION: 30.0.16248370
@@ -111,4 +167,6 @@ jobs:
 
   build:
     name: Release build
+    needs: changes
+    if: needs.changes.outputs.build == 'true'
     uses: ./.github/workflows/build.yaml

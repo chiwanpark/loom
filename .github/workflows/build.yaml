@@ -1,7 +1,8 @@
 name: Build
 
-# Builds the release archives. CI runs it on every change, and the Release
-# workflow attaches its archives to a draft GitHub release.
+# Builds the release archives. CI runs it on pushes to main and on pull
+# requests that change dependencies or packaging, and the Release workflow
+# attaches its archives to a draft GitHub release.
 
 on:
   workflow_call:
