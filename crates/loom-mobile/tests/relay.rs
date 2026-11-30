@@ -1022,6 +1022,22 @@ async fn phone(host: &Host) -> (tempfile::TempDir, Arc<Loom>, Arc<AgentConnectio
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_phone_lists_the_sessions_that_the_agent_has_now() {
+    let host = Host::start(Vec::new()).await;
+    let (_dir, _loom, conn) = phone(&host).await;
+    assert!(conn.clone().list_sessions().await.unwrap().is_empty());
+
+    let local = host.local_client().await;
+    let session = local.create_session(None).await.unwrap().id;
+    let sessions = conn.clone().list_sessions().await.unwrap();
+    assert_eq!(
+        sessions.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+        [session.0.as_str()]
+    );
+    assert!(!sessions[0].archived);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_phone_browses_the_workspace_and_reads_highlighted_files() {
     let host = Host::start(Vec::new()).await;
     let ws = host.root.join("ws");

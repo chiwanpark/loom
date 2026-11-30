@@ -12,6 +12,10 @@ All notable changes to Loom are listed here, newest first. Versions follow [Sema
 
 - **Clone directories of a workspace with more than one repository.** Each clone is now in `/workspaces/<directory>`, not in `/workspaces/<workspace>/<directory>`. The root directory of the agent is `/workspaces`. Codespaces of an earlier version keep their clones where they are. See [Codespace agents](doc/host.md#codespace-agents).
 
+### Fixes
+
+- **Opening a codespace makes no extra session.** The desktop client and the Android app sometimes made a new session when you opened a codespace that had an open session. The desktop client did this when it was not connected to the agent yet. The Android app did this when the session list of the oracle did not show the open session. Now the clients ask the agent, and make a new session only when the codespace has no open session.
+
 ## 0.8.0
 
 ### Upgrade notes

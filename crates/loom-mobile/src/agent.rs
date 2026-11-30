@@ -620,6 +620,18 @@ impl AgentConnection {
         run(async move { shared.refresh_sessions().await }).await
     }
 
+    pub async fn list_sessions(self: Arc<Self>) -> Result<Vec<SessionSummary>> {
+        let shared = self.shared.clone();
+        run(async move { shared.refresh_sessions().await }).await?;
+        Ok(self
+            .shared
+            .lock()
+            .sessions
+            .iter()
+            .map(SessionSummary::from)
+            .collect())
+    }
+
     /// Starts a session, with the agent's default model unless `model` names
     /// one.
     pub async fn create_session(self: Arc<Self>, model: Option<String>) -> Result<SessionSummary> {

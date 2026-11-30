@@ -103,10 +103,13 @@ fun openCodespace(
     val instance = codespace.instance ?: throw LoomException.Offline("The codespace has no agent yet.")
     val open = oracle.lists?.sessions.orEmpty()
         .any { it.codespace == codespace.id && !it.session.archived }
-    val session = if (!open || fresh) {
+    val session = if (fresh) {
         codespaceConnection(app, loom, oracle, codespace).createSession(null).id
-    } else {
+    } else if (open) {
         null
+    } else {
+        val agent = codespaceConnection(app, loom, oracle, codespace)
+        if (agent.listSessions().none { !it.archived }) agent.createSession(null).id else null
     }
     val screen = Screen.Codespace(oracle.host, instance, session)
     if (replace) {
