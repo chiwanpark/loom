@@ -497,7 +497,7 @@ impl Oracle {
             return Err(conflict(format!("a workspace has the name {name} already")));
         }
         let repositories = self.resolve_repositories(repositories)?;
-        let volumes = self.resolve_volumes(name, &repositories, volumes)?;
+        let volumes = self.resolve_volumes(&repositories, volumes)?;
         let host = self.host_by_name(host)?;
         self.check_host(&host, &repositories, &volumes, false)
             .await?;
@@ -531,7 +531,7 @@ impl Oracle {
         };
         let checked = repositories.as_ref().unwrap_or(&current.repositories);
         let mounts = volumes.unwrap_or(&current.volumes);
-        let mounts = self.resolve_volumes(name, checked, mounts)?;
+        let mounts = self.resolve_volumes(checked, mounts)?;
         let host = match host {
             Some(host) => self.host_by_name(host)?,
             None => self

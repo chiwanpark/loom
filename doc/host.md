@@ -270,7 +270,9 @@ In a codespace, `loom-agent serve --managed` runs the agent:
 | Workspace | Directory of each clone | Root directory of the agent |
 | --- | --- | --- |
 | One repository | `/workspaces/<directory>` | The clone. |
-| More than one repository | `/workspaces/<workspace>/<directory>` | `/workspaces/<workspace>` |
+| More than one repository | `/workspaces/<directory>` | `/workspaces` |
+
+A codespace of an earlier version keeps its clones in `/workspaces/<workspace>/<directory>`.
 
 The Git setup of a codespace is in the data directory of the agent (`~/.local/share/loom/git`). The global Git configuration of the user includes the file `git/config`:
 

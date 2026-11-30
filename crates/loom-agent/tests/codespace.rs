@@ -622,13 +622,10 @@ async fn a_codespace_pushes_and_opens_pull_requests_with_the_credentials_of_its_
     let instance_dir = env.codespaces.join(&ready.instance);
     let home = instance_dir.join("home");
     let agent = connect_agent(&env.url, &ready, &env.laptop).await.unwrap();
-    assert_eq!(
-        agent.agent().workspace,
-        instance_dir.join("workspaces/acme")
-    );
-    let app = instance_dir.join("workspaces/acme/app");
-    let lib = instance_dir.join("workspaces/acme/lib");
-    let tools = instance_dir.join("workspaces/acme/tools");
+    assert_eq!(agent.agent().workspace, instance_dir.join("workspaces"));
+    let app = instance_dir.join("workspaces/app");
+    let lib = instance_dir.join("workspaces/lib");
+    let tools = instance_dir.join("workspaces/tools");
     assert!(app.join("app.txt").exists());
     assert!(lib.join("lib.txt").exists());
     for clone in [&app, &lib, &tools] {

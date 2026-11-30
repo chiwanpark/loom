@@ -261,14 +261,7 @@ pub fn layout(workspaces_root: &Path, bundle: &Bundle) -> anyhow::Result<Layout>
     if bundle.repositories.is_empty() {
         bail!("the workspace has no repository");
     }
-    let root = if bundle.repositories.len() == 1 {
-        None
-    } else if valid_directory(&bundle.workspace) {
-        Some(workspaces_root.join(&bundle.workspace))
-    } else {
-        bail!("{:?} is not a valid directory name", bundle.workspace);
-    };
-    let mut clones: Vec<PlannedClone> = Vec::new();
+    let mut directories: Vec<String> = Vec::new();
     for repository in &bundle.repositories {
         let directory = repository
             .directory
@@ -276,20 +269,36 @@ pub fn layout(workspaces_root: &Path, bundle: &Bundle) -> anyhow::Result<Layout>
             .or_else(|| repository_directory(&repository.url))
             .filter(|directory| valid_directory(directory))
             .with_context(|| format!("{} has no valid directory name", repository.url))?;
-        let path = root.as_deref().unwrap_or(workspaces_root).join(&directory);
-        if clones.iter().any(|c| c.clone.path == path) {
+        if directories.contains(&directory) {
             bail!("two repositories have the directory {directory}");
         }
-        clones.push(PlannedClone {
+        directories.push(directory);
+    }
+    let nested = Some(workspaces_root.join(&bundle.workspace)).filter(|nested| {
+        directories.len() > 1
+            && valid_directory(&bundle.workspace)
+            && directories
+                .iter()
+                .any(|d| nested.join(d).join(".git").exists())
+    });
+    let parent = nested.as_deref().unwrap_or(workspaces_root);
+    let clones: Vec<PlannedClone> = bundle
+        .repositories
+        .iter()
+        .zip(&directories)
+        .map(|(repository, directory)| PlannedClone {
             clone: ManagedClone {
-                path,
+                path: parent.join(directory),
                 provider: repository.provider.clone(),
             },
             url: repository.url.clone(),
             base_branch: repository.base_branch.clone(),
-        });
-    }
-    let root = root.unwrap_or_else(|| clones[0].clone.path.clone());
+        })
+        .collect();
+    let root = match clones.as_slice() {
+        [one] => one.clone.path.clone(),
+        _ => parent.to_path_buf(),
+    };
     Ok(Layout { root, clones })
 }
 
@@ -809,25 +818,38 @@ mod tests {
         second.provider = Some("ghe".into());
         bundle.repositories.push(second);
         let double = layout(&root, &bundle).unwrap();
-        assert_eq!(double.root, root.join("acme"));
+        assert_eq!(double.root, root);
         assert_eq!(
             double.managed(),
             vec![
                 ManagedClone {
-                    path: root.join("acme/server"),
+                    path: root.join("server"),
                     provider: None,
                 },
                 ManagedClone {
-                    path: root.join("acme/client"),
+                    path: root.join("client"),
                     provider: Some("ghe".into()),
                 },
             ]
         );
         prepare_clones(&double, &bundle.branch).await.unwrap();
-        assert!(root.join("acme/client/README.md").exists());
+        assert!(root.join("client/README.md").exists());
+        let mut named = bundle.clone();
+        named.workspace = "server".into();
+        assert_eq!(layout(&root, &named).unwrap(), double);
         let mut same = bundle.clone();
         same.repositories[1].directory = Some("server".into());
         assert!(layout(&root, &same).is_err());
+
+        let old = dir.path().join("old");
+        std::fs::create_dir_all(old.join("acme/client/.git")).unwrap();
+        let nested = layout(&old, &bundle).unwrap();
+        assert_eq!(nested.root, old.join("acme"));
+        assert_eq!(
+            nested.clones[0].clone.path,
+            old.join("acme/server"),
+            "the clones of an earlier version stay in the directory of the workspace"
+        );
 
         let mut missing = bundle.clone();
         missing.repositories.truncate(1);
