@@ -142,6 +142,8 @@ pub struct Preset {
     pub model_accounts: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub secrets: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub secret_files: BTreeMap<String, String>,
     pub created_at: u64,
     pub updated_at: u64,
 }

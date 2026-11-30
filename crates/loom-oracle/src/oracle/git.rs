@@ -144,6 +144,11 @@ pub(super) fn preset(row: &PresetRow) -> Preset {
             .iter()
             .map(|(variable, _, name)| (variable.clone(), name.clone()))
             .collect(),
+        secret_files: row
+            .secret_files
+            .iter()
+            .map(|(path, _, name)| (path.clone(), name.clone()))
+            .collect(),
         created_at: row.created_at,
         updated_at: row.updated_at,
     }

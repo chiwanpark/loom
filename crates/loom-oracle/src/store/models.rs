@@ -336,8 +336,10 @@ impl Store {
         };
         let presets = tx
             .prepare(
-                "SELECT DISTINCT p.name FROM preset_secrets s
-                 JOIN presets p ON p.id = s.preset WHERE s.secret = ?1 ORDER BY p.name",
+                "SELECT DISTINCT p.name FROM presets p WHERE p.id IN (
+                     SELECT preset FROM preset_secrets WHERE secret = ?1
+                     UNION SELECT preset FROM preset_secret_files WHERE secret = ?1
+                 ) ORDER BY p.name",
             )?
             .query_map([id], |r| r.get::<_, String>(0))?
             .collect::<Result<Vec<_>, _>>()?;
@@ -356,8 +358,10 @@ impl Store {
         let names = self
             .conn()
             .prepare(
-                "SELECT DISTINCT p.name FROM preset_secrets s
-                 JOIN presets p ON p.id = s.preset WHERE s.secret = ?1 ORDER BY p.name",
+                "SELECT DISTINCT p.name FROM presets p WHERE p.id IN (
+                     SELECT preset FROM preset_secrets WHERE secret = ?1
+                     UNION SELECT preset FROM preset_secret_files WHERE secret = ?1
+                 ) ORDER BY p.name",
             )?
             .query_map([to_i64(secret)], |r| r.get(0))?
             .collect::<Result<Vec<String>, _>>()?;

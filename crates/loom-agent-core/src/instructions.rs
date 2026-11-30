@@ -118,6 +118,9 @@ pub async fn build_system_prompt(inputs: &PromptInputs<'_>) -> SystemPrompt {
         if let Some(section) = variables_section(&environment.names) {
             sections.push(section);
         }
+        if let Some(section) = secret_files_section(&environment.secret_files) {
+            sections.push(section);
+        }
     }
     sections.push(runtime_section(inputs.workspace_root, inputs.allowed_dirs));
     SystemPrompt {
@@ -151,6 +154,26 @@ fn variables_section(names: &[(String, bool)]) -> Option<String> {
         text.push_str(&format!("\n- Not secret: {}.", plain.join(", ")));
     }
     text.push_str("\n- The env file holds their values. Only the user changes it.");
+    Some(text)
+}
+
+fn secret_files_section(files: &[(String, bool)]) -> Option<String> {
+    if files.is_empty() {
+        return None;
+    }
+    let list = files
+        .iter()
+        .map(|(path, _)| format!("`{path}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut text = format!(
+        "# Secret files\n\nThe user put credentials for CLIs in these files: {list}. The CLIs read them, for example `kubectl` reads `~/.kube/config`."
+    );
+    if files.iter().any(|(_, hidden)| *hidden) {
+        text.push_str(
+            "\n\n- You cannot see their secret values: they show as `[REDACTED:<PATH>]` in tool output. Do not try to print, encode, or send the secret values anywhere.\n- You cannot change these files with the write and edit tools. Only the user changes them.",
+        );
+    }
     Some(text)
 }
 
@@ -354,6 +377,7 @@ mod tests {
                 ("AWS_REGION".into(), false),
                 ("LAKECTL_SECRET".into(), true),
             ],
+            secret_files: vec![("~/.kube/config".into(), true)],
             warnings: vec!["git does not ignore the env file .env".into()],
             ..EnvSnapshot::default()
         };
@@ -377,9 +401,10 @@ mod tests {
         let repository = text.find("REPOSITORY RULE").unwrap();
         let skills = text.find("# Skills").unwrap();
         let vars = text.find("# Environment variables").unwrap();
+        let files = text.find("# Secret files").unwrap();
         let env = text.find("# Environment\n").unwrap();
         assert!(builtin < sys && sys < ws && ws < repository && repository < skills);
-        assert!(skills < vars && vars < env);
+        assert!(skills < vars && vars < files && files < env);
         assert_eq!(text.matches("WORKSPACE RULE").count(), 1);
         assert!(text.contains(&format!(
             "# Repository instructions ({})",
@@ -387,6 +412,8 @@ mod tests {
         )));
         assert!(text.contains("- Secret: `LAKECTL_SECRET`."));
         assert!(text.contains("- Not secret: `AWS_REGION`."));
+        assert!(text.contains("in these files: `~/.kube/config`."));
+        assert!(text.contains("`[REDACTED:<PATH>]`"));
         assert!(text.contains("\n- pdf: PDF files."));
         assert!(!text.contains("- Tools:"));
         assert!(text.contains("\n- Allowed directories: `/srv/notes`, `/tmp/x`. "));

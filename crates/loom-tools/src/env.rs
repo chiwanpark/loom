@@ -16,6 +16,18 @@ use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 /// the output.
 pub const MIN_SECRET_LEN: usize = 8;
 
+pub const SECRET_KEY_WORDS: &[&str] = &[
+    "KEY",
+    "SECRET",
+    "TOKEN",
+    "PASSWORD",
+    "PASSWD",
+    "AUTH",
+    "CREDENTIAL",
+];
+
+const MIN_TOKEN_LEN: usize = 16;
+
 /// What URL encoding escapes: all but the unreserved characters.
 const URL_ESCAPED: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'-')
@@ -36,15 +48,24 @@ pub struct CommandEnv {
     pub protected: Vec<PathBuf>,
     /// Names of variables whose values the read tool shows in protected files.
     pub shown: HashSet<String>,
+    pub secret_files: Vec<PathBuf>,
 }
 
 impl CommandEnv {
     /// Whether `path`, an absolute path, is one of the protected files.
     pub fn is_protected(&self, path: &Path) -> bool {
+        Self::contains(&self.protected, path)
+    }
+
+    pub fn is_read_only(&self, path: &Path) -> bool {
+        self.is_protected(path) || Self::contains(&self.secret_files, path)
+    }
+
+    fn contains(paths: &[PathBuf], path: &Path) -> bool {
         let canonical = std::fs::canonicalize(path).ok();
-        self.protected
+        paths
             .iter()
-            .any(|protected| protected == path || Some(protected) == canonical.as_ref())
+            .any(|listed| listed == path || Some(listed) == canonical.as_ref())
     }
 }
 
@@ -219,6 +240,71 @@ fn forms(value: &str) -> Vec<Vec<u8>> {
     forms
 }
 
+pub fn secret_file_values(text: &str) -> Vec<String> {
+    let mut values: Vec<String> = Vec::new();
+    let mut push = |value: &str| {
+        let value = value
+            .trim()
+            .trim_end_matches([',', '}', ']', ';'])
+            .trim()
+            .trim_matches(['"', '\''])
+            .trim();
+        if value.len() >= MIN_SECRET_LEN
+            && !value.starts_with(['{', '['])
+            && !values.iter().any(|v| v == value)
+        {
+            values.push(value.to_owned());
+        }
+    };
+    for line in text.lines() {
+        let line = line.trim().trim_start_matches("- ");
+        if let Some(split) = line.find([':', '='])
+            && is_secret_key(&line[..split])
+        {
+            push(&line[split + 1..]);
+        }
+        let words: Vec<&str> = line.split_whitespace().collect();
+        for pair in words.windows(2) {
+            if is_secret_key(pair[0]) {
+                push(pair[1]);
+            }
+        }
+        for word in line.split(|c: char| {
+            !(c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=' | '_' | '-'))
+        }) {
+            if looks_random(word) {
+                push(word);
+            }
+        }
+    }
+    values
+}
+
+fn is_secret_key(key: &str) -> bool {
+    let key = key
+        .trim()
+        .trim_matches(['"', '\'', ':', '=', '{', '[', ','])
+        .to_uppercase();
+    !key.is_empty()
+        && key
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        && SECRET_KEY_WORDS.iter().any(|word| key.contains(word))
+}
+
+fn looks_random(word: &str) -> bool {
+    let word = word.trim_matches(['/', '=']);
+    if word.len() < MIN_TOKEN_LEN {
+        return false;
+    }
+    let kinds = [
+        word.chars().any(|c| c.is_ascii_lowercase()),
+        word.chars().any(|c| c.is_ascii_uppercase()),
+        word.chars().any(|c| c.is_ascii_digit()),
+    ];
+    kinds.into_iter().filter(|kind| *kind).count() >= 2
+}
+
 /// Parses a dotenv file. On an error, tells which line it is at, without the
 /// line's text, which may hold a secret.
 pub fn parse_dotenv(text: &str) -> Result<Vec<(String, String)>, String> {
@@ -373,6 +459,94 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(other.content, "TOKEN=x\n");
+    }
+
+    #[tokio::test]
+    async fn file_tools_read_but_keep_the_secret_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let workspace = Arc::new(Workspace::new(&root).unwrap());
+        let kubeconfig = root.join("kubeconfig");
+        std::fs::write(&kubeconfig, "token: kube-token-1\n").unwrap();
+        let ctx = ToolContext::new(workspace).with_env(Arc::new(CommandEnv {
+            secret_files: vec![kubeconfig.clone()],
+            ..Default::default()
+        }));
+        let read = ReadTool::default()
+            .call(&ctx, json!({"path": "kubeconfig"}))
+            .await
+            .unwrap();
+        assert_eq!(read.content, "token: kube-token-1\n");
+        let write = WriteTool::default()
+            .call(&ctx, json!({"path": "kubeconfig", "content": "x\n"}))
+            .await
+            .unwrap_err();
+        assert!(write.to_string().contains("Ask the user"), "{write}");
+        let patch = "--- a/kubeconfig\n+++ b/kubeconfig\n@@ -1 +1 @@\n-token: kube-token-1\n+x\n";
+        let edit = EditTool::default()
+            .call(&ctx, json!({"patch": patch}))
+            .await
+            .unwrap_err();
+        assert!(edit.to_string().contains("Ask the user"), "{edit}");
+        assert_eq!(
+            std::fs::read_to_string(&kubeconfig).unwrap(),
+            "token: kube-token-1\n"
+        );
+    }
+
+    #[test]
+    fn secret_files_hide_their_secret_values_but_not_their_structure() {
+        let kubeconfig = "apiVersion: v1\n\
+            clusters:\n\
+            - cluster:\n    certificate-authority-data: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUM=\n    server: https://k8s.example.com:6443\n  name: kubernetes\n\
+            users:\n\
+            - name: kubernetes-admin\n  user:\n    token: kube-secret-token\n    password: \"correct horse\"\n";
+        let values = secret_file_values(kubeconfig);
+        assert!(
+            values.contains(&"kube-secret-token".to_owned()),
+            "{values:?}"
+        );
+        assert!(values.contains(&"correct horse".to_owned()), "{values:?}");
+        assert!(
+            values.contains(&"LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUM=".to_owned()),
+            "{values:?}"
+        );
+        let redactor = Redactor::new(values.iter().map(|v| ("~/.kube/config", v.as_str())));
+        let shown = redactor.redact(kubeconfig);
+        for kept in [
+            "apiVersion: v1",
+            "server: https://k8s.example.com:6443",
+            "name: kubernetes-admin",
+            "    token: [REDACTED:~/.kube/config]",
+        ] {
+            assert!(shown.contains(kept), "{kept} in {shown}");
+        }
+        assert!(!shown.contains("kube-secret-token"));
+
+        let lakectl = "credentials:\n  access_key_id: AKIAJLAKEFSEXAMPLE7\n  secret_access_key: wJalrXUtnFEMIK7MDENGbPxRfiCYEXAMPLEKEY\nserver:\n  endpoint_url: https://lakefs.example.com/api/v1\n";
+        assert_eq!(
+            secret_file_values(lakectl),
+            [
+                "AKIAJLAKEFSEXAMPLE7",
+                "wJalrXUtnFEMIK7MDENGbPxRfiCYEXAMPLEKEY"
+            ]
+        );
+        let ini = "[default]\naws_access_key_id = AKIAIOSFODNN7EXAMPLE\naws_secret_access_key=abcdefghijklmnop\nregion = eu-west-1\n";
+        assert_eq!(
+            secret_file_values(ini),
+            ["AKIAIOSFODNN7EXAMPLE", "abcdefghijklmnop"]
+        );
+        assert_eq!(
+            secret_file_values("machine example.com login me password hunter2hunter2\n"),
+            ["hunter2hunter2"]
+        );
+        assert_eq!(
+            secret_file_values(
+                "{\"auths\": {\"ghcr.io\": {\"auth\": \"bWU6c2VjcmV0LXZhbHVl\"}}}\n"
+            ),
+            ["bWU6c2VjcmV0LXZhbHVl"]
+        );
+        assert!(secret_file_values("name: kubernetes-admin-user\npassword: short\n").is_empty());
     }
 
     fn redactor() -> Redactor {

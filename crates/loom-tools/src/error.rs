@@ -46,7 +46,7 @@ impl ToolError {
     /// The error for a change to a file with the environment's secrets.
     pub fn protected(display: &str) -> Self {
         Self::Failed(format!(
-            "{display} holds the secret values of the environment, so you cannot change it. \
+            "{display} holds secret values, so you cannot change it. \
              Ask the user to change it."
         ))
     }

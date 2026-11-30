@@ -135,6 +135,15 @@ impl Oracle {
             })?;
             secrets.push((variable.clone(), row.id));
         }
+        let mut secret_files = Vec::new();
+        for (path, secret) in &config.environment.secret_files {
+            let row = self.store.secret_by_name(secret)?.ok_or_else(|| {
+                bad_request(format!(
+                    "preset {name}: environment.secret_files names {secret:?}, but the oracle has no such secret"
+                ))
+            })?;
+            secret_files.push((path.clone(), row.id));
+        }
         if agents_md.is_some_and(|text| text.len() > MAX_AGENTS_MD || text.contains('\0')) {
             return Err(bad_request(format!(
                 "AGENTS.md of a preset is a text of up to {MAX_AGENTS_MD} bytes"
@@ -149,6 +158,7 @@ impl Oracle {
             credentials: &credentials,
             accounts: &accounts,
             secrets: &secrets,
+            secret_files: &secret_files,
         })?;
         self.audit(by, "preset_set", &format!("preset {name}"));
         let preset = preset(&row);
@@ -195,12 +205,18 @@ impl Oracle {
             let value = self.store.secret_value(*id)?;
             secrets.insert(variable.clone(), Secret::new(value.as_str()));
         }
+        let mut secret_files = BTreeMap::new();
+        for (path, id, _) in &row.secret_files {
+            let value = self.store.secret_value(*id)?;
+            secret_files.insert(path.clone(), Secret::new(value.as_str()));
+        }
         Ok(PresetBundle {
             name: row.name.clone(),
             yaml: row.yaml.clone(),
             agents_md: row.agents_md.clone(),
             files,
             secrets,
+            secret_files,
             accounts: row
                 .accounts
                 .iter()
@@ -238,9 +254,9 @@ impl Oracle {
             )));
         }
         let value = value.expose();
-        if value.is_empty() || value.len() > MAX_SECRET || value.contains(['\0', '\n', '\r']) {
+        if value.is_empty() || value.len() > MAX_SECRET || value.contains('\0') {
             return Err(bad_request(format!(
-                "a secret is one line of 1 to {MAX_SECRET} bytes"
+                "a secret is a text of 1 to {MAX_SECRET} bytes"
             )));
         }
         let row = self.store.put_secret(name, value)?;

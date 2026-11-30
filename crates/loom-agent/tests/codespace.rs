@@ -943,9 +943,13 @@ async fn a_codespace_starts_its_first_turn_with_the_model_account_of_its_preset(
     assert_eq!(work.organization.as_deref(), Some("org-work"));
     sign_in(device, "personal", "personal-code").await;
     device.set_secret("npm-work", "npm-token-1").await.unwrap();
+    device
+        .set_secret("kube", "users:\n- user:\n    token: kube-token-1\n")
+        .await
+        .unwrap();
     let preset = |account: &str| {
         format!(
-            "llm:\n  default_model: anthropic/claude-test\n  accounts:\n    anthropic: {account}\n  providers:\n    anthropic:\n      base_url: {}\nenvironment:\n  secrets:\n    NPM_TOKEN: npm-work\n",
+            "llm:\n  default_model: anthropic/claude-test\n  accounts:\n    anthropic: {account}\n  providers:\n    anthropic:\n      base_url: {}\nenvironment:\n  secrets:\n    NPM_TOKEN: npm-work\n  secret_files:\n    ~/.kube/config: kube\n",
             llm.uri()
         )
     };
@@ -1011,6 +1015,8 @@ async fn a_codespace_starts_its_first_turn_with_the_model_account_of_its_preset(
     assert!(body.contains("review: Review the work."), "{body}");
     assert!(body.contains("`NPM_TOKEN`"), "{body}");
     assert!(!body.contains("npm-token-1"), "{body}");
+    assert!(body.contains("`~/.kube/config`"), "{body}");
+    assert!(!body.contains("kube-token-1"), "{body}");
     let taken = wait_codespace(device, &created.id, |c| !c.first_message).await;
     assert_eq!(taken.state, CodespaceState::Ready);
 
@@ -1032,6 +1038,16 @@ async fn a_codespace_starts_its_first_turn_with_the_model_account_of_its_preset(
         "NPM_TOKEN='npm-token-1'\n"
     );
     assert!(home.join(".config/loom/skills/review/SKILL.md").is_file());
+    let kubeconfig = home.join(".kube/config");
+    assert_eq!(
+        std::fs::read_to_string(&kubeconfig).unwrap(),
+        "users:\n- user:\n    token: kube-token-1\n"
+    );
+    let mode = std::fs::metadata(&kubeconfig).unwrap().permissions();
+    assert_eq!(
+        std::os::unix::fs::PermissionsExt::mode(&mode) & 0o777,
+        0o600
+    );
 
     let agent = connect_agent(url, &ready, laptop).await.unwrap();
     let sessions = agent.list_sessions().await.unwrap();
@@ -1070,6 +1086,18 @@ async fn a_codespace_starts_its_first_turn_with_the_model_account_of_its_preset(
         std::fs::read_to_string(&env_file)
             .unwrap()
             .contains("npm-token-2")
+            .then_some(())
+    })
+    .await;
+
+    device
+        .set_secret("kube", "users:\n- user:\n    token: kube-token-2\n")
+        .await
+        .unwrap();
+    wait_for("the agent did not write the new secret file", async || {
+        std::fs::read_to_string(&kubeconfig)
+            .unwrap()
+            .contains("kube-token-2")
             .then_some(())
     })
     .await;

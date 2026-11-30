@@ -22,6 +22,7 @@ use loom_proto::{
 use tokio::sync::{Notify, broadcast, watch};
 
 pub const SECRETS_FILE: &str = "secrets.env";
+pub const SECRET_FILES_LIST: &str = "secret-files";
 const RECENT_FETCH: Duration = Duration::from_secs(10);
 const RETRY: Duration = Duration::from_secs(30);
 const NO_EXPIRY_WAIT: Duration = Duration::from_secs(3600);
@@ -35,6 +36,8 @@ pub struct PresetPaths {
     pub agents_md: PathBuf,
     pub skills: PathBuf,
     pub env_file: PathBuf,
+    pub secret_files: PathBuf,
+    pub home: PathBuf,
 }
 
 fn write_private(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
@@ -131,7 +134,51 @@ pub fn env_file_text(secrets: &BTreeMap<String, Secret>) -> String {
         .collect()
 }
 
+fn list_text(paths: &[PathBuf]) -> String {
+    paths
+        .iter()
+        .map(|path| format!("{}\n", path.display()))
+        .collect()
+}
+
+fn write_secret_files(paths: &PresetPaths, files: &BTreeMap<String, Secret>) -> anyhow::Result<()> {
+    let reserved: Vec<&Path> = [&paths.config, &paths.env_file]
+        .iter()
+        .filter_map(|path| path.parent())
+        .collect();
+    let mut targets = Vec::new();
+    for path in files.keys() {
+        anyhow::ensure!(
+            loom_config::valid_secret_file_path(path),
+            "{path:?} is not a path of a secret file"
+        );
+        let target = loom_config::secret_file_path(path, &paths.home);
+        anyhow::ensure!(
+            !reserved.iter().any(|dir| target.starts_with(dir)),
+            "the secret file {path} is in a directory of the agent"
+        );
+        targets.push(target);
+    }
+    let old = std::fs::read_to_string(&paths.secret_files).unwrap_or_default();
+    let old: Vec<PathBuf> = old
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(PathBuf::from)
+        .collect();
+    let mut all = old.clone();
+    all.extend(targets.iter().filter(|t| !old.contains(t)).cloned());
+    write_if_changed(&paths.secret_files, &list_text(&all))?;
+    for (target, value) in targets.iter().zip(files.values()) {
+        write_if_changed(target, value.expose())?;
+    }
+    for path in old.iter().filter(|path| !targets.contains(path)) {
+        remove_file(path)?;
+    }
+    write_if_changed(&paths.secret_files, &list_text(&targets))
+}
+
 pub fn write_preset(paths: &PresetPaths, bundle: &PresetBundle) -> anyhow::Result<()> {
+    write_secret_files(paths, &bundle.secret_files)?;
     write_if_changed(&paths.env_file, &env_file_text(&bundle.secrets))?;
     if bundle.agents_md.is_empty() {
         remove_file(&paths.agents_md)?;
@@ -592,6 +639,8 @@ mod tests {
             ("PLAIN", "abc123"),
             ("QUOTE", "it's \"x\" $HOME \\n"),
             ("SPACES", "a b  c"),
+            ("LINES", "-----BEGIN KEY-----\nabc\n-----END KEY-----\n"),
+            ("QUOTED_LINES", "it's\nmore\n"),
         ]
         .into_iter()
         .map(|(k, v)| (k.to_owned(), Secret::new(v)))
@@ -611,6 +660,8 @@ mod tests {
             agents_md: dir.path().join("config/AGENTS.md"),
             skills: dir.path().join("config/skills"),
             env_file: dir.path().join("data/secrets.env"),
+            secret_files: dir.path().join("data/secret-files"),
+            home: dir.path().join("home"),
         };
         let mut bundle = PresetBundle {
             name: "work".into(),
@@ -629,6 +680,13 @@ mod tests {
             secrets: [("TOKEN".to_owned(), Secret::new("t"))]
                 .into_iter()
                 .collect(),
+            secret_files: [
+                ("~/.kube/config", "apiVersion: v1\n"),
+                ("~/.lakectl.yaml", "credentials: {}\n"),
+            ]
+            .into_iter()
+            .map(|(path, value)| (path.to_owned(), Secret::new(value)))
+            .collect(),
             accounts: BTreeMap::new(),
         };
         write_preset(&paths, &bundle).unwrap();
@@ -646,6 +704,17 @@ mod tests {
             std::os::unix::fs::PermissionsExt::mode(&mode) & 0o777,
             0o600
         );
+        let kubeconfig = paths.home.join(".kube/config");
+        assert_eq!(
+            std::fs::read_to_string(&kubeconfig).unwrap(),
+            "apiVersion: v1\n"
+        );
+        let mode = std::fs::metadata(&kubeconfig).unwrap().permissions();
+        assert_eq!(
+            std::os::unix::fs::PermissionsExt::mode(&mode) & 0o777,
+            0o600
+        );
+        assert!(paths.home.join(".lakectl.yaml").is_file());
 
         bundle.agents_md.clear();
         bundle.files.truncate(1);
@@ -654,10 +723,47 @@ mod tests {
         assert!(!paths.agents_md.exists());
         assert!(!paths.skills.join("review").exists());
         assert!(paths.skills.join("other/SKILL.md").is_file());
+        assert!(kubeconfig.is_file());
 
         bundle.files.clear();
+        bundle.secret_files.remove("~/.lakectl.yaml");
+        bundle
+            .secret_files
+            .insert("~/.kube/config".into(), Secret::new("apiVersion: v2\n"));
         write_preset(&paths, &bundle).unwrap();
         assert!(!paths.skills.exists());
+        assert!(!paths.home.join(".lakectl.yaml").exists());
+        assert_eq!(
+            std::fs::read_to_string(&kubeconfig).unwrap(),
+            "apiVersion: v2\n"
+        );
+
+        bundle.secret_files.clear();
+        write_preset(&paths, &bundle).unwrap();
+        assert!(!kubeconfig.exists());
+    }
+
+    #[test]
+    fn secret_files_stay_out_of_the_directories_of_the_agent() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("home/.config/loom/agent.yaml");
+        let paths = PresetPaths {
+            config: config.clone(),
+            agents_md: dir.path().join("home/.config/loom/AGENTS.md"),
+            skills: dir.path().join("home/.config/loom/skills"),
+            env_file: dir.path().join("home/.local/share/loom/secrets.env"),
+            secret_files: dir.path().join("home/.local/share/loom/secret-files"),
+            home: dir.path().join("home"),
+        };
+        for path in ["~/.config/loom/agent.yaml", "~/.local/share/loom/x"] {
+            let bundle = PresetBundle {
+                secret_files: [(path.to_owned(), Secret::new("x"))].into_iter().collect(),
+                ..PresetBundle::default()
+            };
+            let err = write_preset(&paths, &bundle).unwrap_err();
+            assert!(err.to_string().contains("directory of the agent"), "{err}");
+        }
+        assert!(!config.exists());
     }
 
     #[test]
