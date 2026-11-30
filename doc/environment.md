@@ -73,6 +73,45 @@ The redaction does not find all secrets. For example, a command can show a value
 - Give the agent credentials with the least privileges.
 - If commands do not need the network, set `sandbox.network: false`.
 
+## Secret files
+
+Some CLIs read their credentials from a file, for example `kubectl` reads `~/.kube/config` and `lakectl` reads `~/.lakectl.yaml`. A preset can give such files from the secrets of the oracle:
+
+```yaml
+environment:
+  secret_files:
+    ~/.kube/config: kubeconfig
+    ~/.lakectl.yaml: lakectl
+```
+
+Each key is the path of a file, and each value is the name of a secret. The path starts with `~/` (the home directory of the codespace) or `/`. It cannot have `.` or `..` in it.
+
+The agent writes the files in these conditions:
+
+- When the codespace starts, before the setup scripts of the repositories run. Thus the setup scripts can use the files.
+- When the preset or a secret of the preset changes.
+
+The agent writes each file with mode 0600, and makes the directories of the file. When you remove a file from the preset, the agent deletes the file. When the agent writes a file again, the changes in it are lost, for example a context that `kubectl config use-context` set.
+
+The agent does not write files in its own configuration and data directories, `~/.config/loom` and `~/.local/share/loom`. A preset with such a path makes the codespace fail.
+
+Commands can read the files. The agent protects them in these ways:
+
+- The system prompt shows the paths of the files, but not their content.
+- In tool output, the secret values of the files show as `[REDACTED:<path>]`, for example `[REDACTED:~/.kube/config]`. The rest of the file, such as the names of the keys and the server addresses, shows.
+- The `write` and `edit` tools cannot change the files.
+
+The agent finds these secret values in a file:
+
+- The values of keys whose names have `KEY`, `SECRET`, `TOKEN`, `PASSWORD`, `PASSWD`, `AUTH`, or `CREDENTIAL` in them, in any case. This applies to YAML (`token: abc`), INI and dotenv (`aws_secret_access_key = abc`), JSON (`"auth": "abc"`), and `.netrc` (`password abc`) lines.
+- Words of 16 or more characters that have two of these: lowercase letters, uppercase letters, and digits. For example access keys, tokens, and base64 data such as certificates.
+
+The agent cannot hide values that are shorter than 8 characters, or other values that do not agree with these rules. Before you use a file, make sure that its secrets agree with the rules.
+
+When a file changes, for example when a CLI writes it, the agent reads it again. To turn off the redaction and the protection of the files, set `redaction.enabled: false`.
+
 ## Environment in a codespace
 
 In a codespace, the systemd service of the agent loads `/etc/loom/environment`, which comes from the environment configuration of the host. The secrets of the preset go into `~/.local/share/loom/secrets.env`, which the agent reads as its env file. See [Presets](oracle.md#presets) and [The codespace image](host.md#the-codespace-image).
+
+The secret files of the preset go to their paths. See [Secret files](#secret-files).

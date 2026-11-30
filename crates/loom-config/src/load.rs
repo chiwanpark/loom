@@ -124,6 +124,10 @@ impl AgentConfig {
                 "environment.secrets",
                 !config.environment.secrets.is_empty(),
             ),
+            (
+                "environment.secret_files",
+                !config.environment.secret_files.is_empty(),
+            ),
         ] {
             if used {
                 return Err(ConfigError::invalid(
@@ -494,13 +498,17 @@ mod tests {
     #[test]
     fn presets_name_accounts_and_secrets_and_allow_by_default() {
         let config = AgentConfig::parse_preset(
-            "llm:\n  accounts:\n    anthropic: work\nenvironment:\n  secrets:\n    NPM_TOKEN: npm-work\n",
+            "llm:\n  accounts:\n    anthropic: work\nenvironment:\n  secrets:\n    NPM_TOKEN: npm-work\n  secret_files:\n    ~/.kube/config: kubeconfig\n",
             "preset work",
             &dirs(),
         )
         .unwrap();
         assert_eq!(config.llm.accounts["anthropic"], "work");
         assert_eq!(config.environment.secrets["NPM_TOKEN"], "npm-work");
+        assert_eq!(
+            config.environment.secret_files["~/.kube/config"],
+            "kubeconfig"
+        );
         assert_eq!(config.policy.default, PolicyAction::Allow);
 
         let asks = AgentConfig::parse_preset("policy:\n  default: ask\n", "p", &dirs()).unwrap();
@@ -516,6 +524,7 @@ mod tests {
         for text in [
             "llm:\n  accounts:\n    anthropic: work\n",
             "environment:\n  secrets:\n    NPM_TOKEN: npm\n",
+            "environment:\n  secret_files:\n    /etc/x: x\n",
         ] {
             assert!(
                 parse(text)
@@ -543,6 +552,22 @@ mod tests {
             (
                 "environment:\n  secrets:\n    'A B': x\n",
                 "environment.secrets.A B",
+            ),
+            (
+                "environment:\n  secret_files:\n    .kube/config: x\n",
+                "environment.secret_files..kube/config",
+            ),
+            (
+                "environment:\n  secret_files:\n    ~/../etc/passwd: x\n",
+                "environment.secret_files.~/../etc/passwd",
+            ),
+            (
+                "environment:\n  secret_files:\n    ~/.kube/: x\n",
+                "environment.secret_files.~/.kube/",
+            ),
+            (
+                "environment:\n  secret_files:\n    ~/.lakectl.yaml: ' '\n",
+                "environment.secret_files.~/.lakectl.yaml",
             ),
             (
                 "llm:\n  accounts:\n    anthropic: ''\n",

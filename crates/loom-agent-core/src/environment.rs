@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use loom_config::{EnvironmentConfig, InheritEnvironment};
-use loom_tools::env::{CommandEnv, MIN_SECRET_LEN, Redactor, parse_dotenv};
+use loom_tools::env::{CommandEnv, MIN_SECRET_LEN, Redactor, parse_dotenv, secret_file_values};
 
 /// Names of the agent's variables that commands do not get by default, and
 /// whose values the agent hides from the model.
@@ -34,6 +34,7 @@ pub struct EnvSnapshot {
     /// The names of the variables from the env file and `set`, sorted, each
     /// with whether the model may see its value.
     pub names: Vec<(String, bool)>,
+    pub secret_files: Vec<(String, bool)>,
     /// Problems for the user to fix, such as an env file that git does not
     /// ignore.
     pub warnings: Vec<String>,
@@ -51,11 +52,13 @@ pub struct Environment {
 struct State {
     file: FileCache,
     built: Option<Built>,
+    secret_files: Vec<SecretFile>,
 }
 
 struct Built {
     config: EnvironmentConfig,
     stamp: Option<Stamp>,
+    secret_stamps: Vec<Option<Stamp>>,
     snapshot: Arc<EnvSnapshot>,
     /// When git did not ignore the env file, as of this time.
     not_ignored: Option<Instant>,
@@ -69,6 +72,14 @@ struct FileCache {
     stamp: Option<Stamp>,
     vars: Vec<(String, String)>,
     error: Option<String>,
+}
+
+#[derive(Clone)]
+struct SecretFile {
+    key: String,
+    path: PathBuf,
+    stamp: Option<Stamp>,
+    values: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -108,10 +119,24 @@ impl Environment {
     pub fn snapshot(&self, config: &EnvironmentConfig) -> Arc<EnvSnapshot> {
         let path = config.env_file.as_ref().map(|file| self.root.join(file));
         let stamp = path.as_deref().and_then(stamp_of);
+        let home = self.home();
+        let secret_paths: Vec<(String, PathBuf)> = config
+            .secret_files
+            .keys()
+            .filter_map(|key| {
+                let path = loom_config::secret_file_path(key, home.as_deref()?);
+                Some((key.clone(), path))
+            })
+            .collect();
+        let secret_stamps: Vec<Option<Stamp>> = secret_paths
+            .iter()
+            .map(|(_, path)| stamp_of(path))
+            .collect();
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(built) = &state.built
             && built.config == *config
             && built.stamp == stamp
+            && built.secret_stamps == secret_stamps
             && built
                 .not_ignored
                 .is_none_or(|checked| checked.elapsed() < IGNORE_RECHECK)
@@ -127,15 +152,26 @@ impl Environment {
         if !state.file.read || state.file.stamp != stamp {
             self.read_file(&mut state.file, stamp.clone());
         }
-        let (snapshot, not_ignored) = self.build(config, &state.file, stamp.is_some());
+        state.secret_files = read_secret_files(&state.secret_files, secret_paths, &secret_stamps);
+        let (snapshot, not_ignored) =
+            self.build(config, &state.file, &state.secret_files, stamp.is_some());
         let snapshot = Arc::new(snapshot);
         state.built = Some(Built {
             config: config.clone(),
             stamp,
+            secret_stamps,
             snapshot: snapshot.clone(),
             not_ignored: not_ignored.then(Instant::now),
         });
         snapshot
+    }
+
+    fn home(&self) -> Option<PathBuf> {
+        self.agent
+            .iter()
+            .find(|(name, _)| name == "HOME")
+            .map(|(_, value)| PathBuf::from(value))
+            .filter(|home| home.is_absolute())
     }
 
     fn display(&self, path: &Path) -> String {
@@ -179,6 +215,7 @@ impl Environment {
         &self,
         config: &EnvironmentConfig,
         file: &FileCache,
+        secret_files: &[SecretFile],
         exists: bool,
     ) -> (EnvSnapshot, bool) {
         let vars = build_vars(&self.agent, config, &file.vars);
@@ -204,6 +241,16 @@ impl Environment {
                  cannot hide it from the model; add {name} to environment.redaction.allow if it \
                  is not secret"
             ));
+        }
+        let mut secret_paths = Vec::new();
+        if enabled {
+            for secret_file in secret_files {
+                for value in &secret_file.values {
+                    secrets.push((secret_file.key.clone(), value.clone()));
+                }
+                let path = &secret_file.path;
+                secret_paths.push(std::fs::canonicalize(path).unwrap_or_else(|_| path.clone()));
+            }
         }
         if enabled {
             for (name, value) in &self.agent {
@@ -237,12 +284,52 @@ impl Environment {
                 redactor,
                 protected,
                 shown: allow.iter().map(|name| (*name).to_owned()).collect(),
+                secret_files: secret_paths,
             }),
             names: names.into_iter().collect(),
+            secret_files: config
+                .secret_files
+                .keys()
+                .map(|key| (key.clone(), enabled))
+                .collect(),
             warnings,
         };
         (snapshot, not_ignored)
     }
+}
+
+fn read_secret_files(
+    cached: &[SecretFile],
+    paths: Vec<(String, PathBuf)>,
+    stamps: &[Option<Stamp>],
+) -> Vec<SecretFile> {
+    paths
+        .into_iter()
+        .zip(stamps)
+        .map(|((key, path), stamp)| {
+            if let Some(file) = cached
+                .iter()
+                .find(|file| file.path == path && file.stamp == *stamp && file.stamp.is_some())
+            {
+                return SecretFile { key, ..file.clone() };
+            }
+            let values = match stamp {
+                Some(_) => std::fs::read_to_string(&path)
+                    .map(|text| secret_file_values(&text))
+                    .unwrap_or_else(|err| {
+                        tracing::warn!(path = %path.display(), error = %err, "cannot read a secret file");
+                        Vec::new()
+                    }),
+                None => Vec::new(),
+            };
+            SecretFile {
+                key,
+                path,
+                stamp: stamp.clone(),
+                values,
+            }
+        })
+        .collect()
 }
 
 /// Whether git ignores `path`. A file outside a repository counts as ignored.
@@ -476,6 +563,47 @@ mod tests {
         assert!(off.command.redactor.is_empty());
         assert!(off.command.protected.is_empty());
         assert_eq!(off.names, [("TOKEN".to_owned(), false)]);
+    }
+
+    #[test]
+    fn secret_files_hide_their_values_and_are_read_again_when_they_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = std::fs::canonicalize(dir.path()).unwrap();
+        let root = home.join("workspace");
+        std::fs::create_dir_all(&root).unwrap();
+        let env = Environment::with_vars(&root, vars(&[("HOME", home.to_str().unwrap())]));
+        let mut config = EnvironmentConfig::default();
+        config
+            .secret_files
+            .insert("~/.kube/config".into(), "kube".into());
+        let missing = env.snapshot(&config);
+        assert_eq!(missing.secret_files, [("~/.kube/config".to_owned(), true)]);
+        assert!(missing.command.redactor.is_empty());
+
+        let kubeconfig = home.join(".kube/config");
+        std::fs::create_dir_all(kubeconfig.parent().unwrap()).unwrap();
+        std::fs::write(&kubeconfig, "users:\n- user:\n    token: kube-token-1\n").unwrap();
+        let first = env.snapshot(&config);
+        assert_eq!(
+            first.command.redactor.redact("token: kube-token-1"),
+            "token: [REDACTED:~/.kube/config]"
+        );
+        assert!(first.command.is_read_only(&kubeconfig));
+        assert!(!first.command.is_protected(&kubeconfig));
+        assert!(Arc::ptr_eq(&first, &env.snapshot(&config)));
+
+        std::fs::write(&kubeconfig, "users:\n- user:\n    token: kube-token-two\n").unwrap();
+        let second = env.snapshot(&config);
+        assert_eq!(
+            second.command.redactor.redact("kube-token-two"),
+            "[REDACTED:~/.kube/config]"
+        );
+
+        config.redaction.enabled = false;
+        let off = env.snapshot(&config);
+        assert!(off.command.redactor.is_empty());
+        assert!(!off.command.is_read_only(&kubeconfig));
+        assert_eq!(off.secret_files, [("~/.kube/config".to_owned(), false)]);
     }
 
     #[test]

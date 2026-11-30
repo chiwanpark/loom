@@ -236,11 +236,14 @@ git:
 environment:
   secrets:
     NPM_TOKEN: npm-work
+  secret_files:
+    ~/.kube/config: kubeconfig
 ```
 
 - `llm.accounts` gives the model account of each provider. A codespace can use only the providers that have an account. The account must be of the same provider.
 - `git.credentials` is a list of Git credential names.
 - `environment.secrets` gives the secret of each environment variable. Two variables can use the same secret.
+- `environment.secret_files` gives the secret of each file, for example the configuration file of a CLI. See [Secret files](environment.md#secret-files).
 
 All names must exist when you save the preset. The oracle refuses to delete a model account, a Git credential, or a secret while a preset uses it.
 
@@ -277,6 +280,7 @@ The agent of a codespace writes its preset to these files:
 - `agent.yaml` goes to `~/.config/loom/agent.yaml`, and `AGENTS.md` goes to `~/.config/loom/AGENTS.md`.
 - The skills go to `~/.config/loom/skills/`.
 - The secrets go to `~/.local/share/loom/secrets.env`, with mode 0600. The agent reads this file as its environment file. The model sees only the variable names.
+- The secret files go to their paths, with mode 0600. The agent hides their secret values from the model. See [Secret files](environment.md#secret-files).
 
 The agent also reads `AGENTS.md`, `.loom/skills/`, and `.agents/skills/` of each repository of the workspace.
 

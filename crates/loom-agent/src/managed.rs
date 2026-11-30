@@ -19,8 +19,8 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, oneshot, watch};
 
 use crate::codespace_agent::{
-    OracleArchive, OracleCredentials, PresetPaths, SECRETS_FILE, first_wait, report_activity,
-    report_notes, report_sessions, start_first_message, write_preset,
+    OracleArchive, OracleCredentials, PresetPaths, SECRET_FILES_LIST, SECRETS_FILE, first_wait,
+    report_activity, report_notes, report_sessions, start_first_message, write_preset,
 };
 use crate::codespace_git::{GitPaths, ManagedClone, apply_all, serve_credentials};
 use crate::codespace_repos::{CodespaceRepositories, RepositoryClone};
@@ -600,26 +600,29 @@ pub async fn serve_managed(options: ManagedOptions) -> anyhow::Result<i32> {
         helper.abort();
         return Ok(0);
     }
-    setup_repositories(&layout, &bundle, &data_dir, &client).await;
-    let workspace = layout.root.clone();
-    let _ = client.codespace_progress("agent").await;
-    std::fs::create_dir_all(&workspace)
-        .with_context(|| format!("cannot make {}", workspace.display()))?;
     let paths = PresetPaths {
         config: config_path.clone(),
         agents_md: dirs.system_agents_md(),
         skills: dirs.config_dir().join("skills"),
         env_file: data_dir.join(SECRETS_FILE),
+        secret_files: data_dir.join(SECRET_FILES_LIST),
+        home: dirs.home.clone(),
     };
+    let written = write_preset(&paths, &bundle.agent);
+    if written.is_ok() {
+        setup_repositories(&layout, &bundle, &data_dir, &client).await;
+    }
+    let workspace = layout.root.clone();
+    let _ = client.codespace_progress("agent").await;
+    std::fs::create_dir_all(&workspace)
+        .with_context(|| format!("cannot make {}", workspace.display()))?;
     let settings = ManagedSettings {
         relay_url: bundle.relay_url.clone(),
         allowed_roots: vec![state.workspaces_root.clone()],
         workspace: workspace.clone(),
         env_file: paths.env_file.clone(),
     };
-    let config = match write_preset(&paths, &bundle.agent)
-        .and_then(|()| Ok(managed_config(&config_path, &dirs, &settings)?))
-    {
+    let config = match written.and_then(|()| Ok(managed_config(&config_path, &dirs, &settings)?)) {
         Ok(config) => config,
         Err(err) => {
             let message = format!(

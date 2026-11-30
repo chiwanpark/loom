@@ -231,7 +231,7 @@ pub fn split_certificates(text: &str) -> Vec<String> {
 pub fn secret_uses(presets: &[Preset], secret: &str) -> Vec<(String, String)> {
     let mut uses = Vec::new();
     for preset in presets {
-        for (variable, name) in &preset.secrets {
+        for (variable, name) in preset.secrets.iter().chain(&preset.secret_files) {
             if name == secret {
                 uses.push((preset.name.clone(), variable.clone()));
             }
@@ -372,6 +372,7 @@ mod tests {
                 .iter()
                 .map(|(v, s)| ((*v).to_owned(), (*s).to_owned()))
                 .collect(),
+            secret_files: BTreeMap::new(),
             created_at: 0,
             updated_at: 0,
         }
@@ -434,7 +435,7 @@ mod tests {
 
     #[test]
     fn presets_show_where_credentials_and_secrets_go() {
-        let presets = vec![
+        let mut presets = vec![
             preset(
                 "work",
                 &["ghe"],
@@ -442,11 +443,15 @@ mod tests {
             ),
             preset("personal", &["github"], &[("NPM_TOKEN", "npm-mine")]),
         ];
+        presets[0]
+            .secret_files
+            .insert("~/.npmrc".to_owned(), "npm-work".to_owned());
         assert_eq!(
             secret_uses(&presets, "npm-work"),
             [
                 ("work".to_owned(), "NPM_TOKEN".to_owned()),
-                ("work".to_owned(), "X".to_owned())
+                ("work".to_owned(), "X".to_owned()),
+                ("work".to_owned(), "~/.npmrc".to_owned())
             ]
         );
         assert_eq!(credential_presets(&presets, "github"), ["personal"]);

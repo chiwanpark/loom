@@ -155,9 +155,9 @@ impl ToolContext {
     }
 
     /// Whether `path`, an absolute path, holds secrets that the model must
-    /// not see or change.
+    /// not change.
     pub fn is_protected(&self, path: &std::path::Path) -> bool {
-        self.env.as_ref().is_some_and(|env| env.is_protected(path))
+        self.env.as_ref().is_some_and(|env| env.is_read_only(path))
     }
 
     pub async fn lock_file(&self, path: &std::path::Path, access: FileAccess) -> FileGuard {

@@ -7,6 +7,7 @@ All notable changes to Loom are listed here, newest first. Versions follow [Sema
 ### New features
 
 - **Branch name of a new codespace.** The **New codespace** dialog of the desktop client and the **New codespace** screen of the Android app have a **Branch** field. The agent makes this branch in each repository instead of `loom/<codespace>`. The oracle refuses a branch that an open codespace of the same workspace uses. See [New codespace](doc/desktop.md#new-codespace) and [New codespace in the Android app](doc/android.md#new-codespace).
+- **Secret files.** A preset can give files from the secrets of the oracle with `environment.secret_files`, for example `~/.kube/config` for `kubectl` or `~/.lakectl.yaml` for `lakectl`. The agent writes each file with mode 0600, and hides the secret values of the files from the model. A secret can now have more than one line. On the **Secrets** page of the desktop client, **File content** and **Add from file…** set the content of a file as the value. The preset form has **Secret files**. Agents of an earlier version cannot read a preset with `environment.secret_files`, so update the agents before you use it. See [Secret files](doc/environment.md#secret-files).
 
 ### Changes
 

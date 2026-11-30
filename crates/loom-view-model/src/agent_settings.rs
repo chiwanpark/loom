@@ -22,6 +22,7 @@ pub enum Kind {
     Accounts,
     Credentials,
     Secrets,
+    SecretFiles,
     Rules,
 }
 
@@ -357,6 +358,12 @@ pub const SECTIONS: &[Section] = &[
                 "Secrets",
                 Kind::Secrets,
                 "The secret of the oracle for each variable. The model sees only the names.",
+            ),
+            field(
+                "environment.secret_files",
+                "Secret files",
+                Kind::SecretFiles,
+                "The secret of the oracle for each file, such as ~/.kube/config. The codespace writes the file with mode 0600. The model does not see the secret values in it.",
             ),
             field(
                 "environment.redaction.enabled",

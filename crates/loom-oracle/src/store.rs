@@ -263,6 +263,15 @@ CREATE TABLE resumed_sessions (
     PRIMARY KEY (codespace, session)
 );
 ",
+    "
+CREATE TABLE preset_secret_files (
+    preset INTEGER NOT NULL REFERENCES presets (id) ON DELETE CASCADE,
+    path TEXT NOT NULL,
+    secret INTEGER NOT NULL REFERENCES secrets (id),
+    PRIMARY KEY (preset, path)
+);
+CREATE INDEX preset_secret_files_secret ON preset_secret_files (secret);
+",
 ];
 
 const KEY_CHECK: &str = "master_key_check";

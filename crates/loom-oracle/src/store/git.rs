@@ -51,6 +51,7 @@ pub struct PresetRow {
     pub files: Vec<String>,
     pub accounts: Vec<(String, u64, String)>,
     pub secrets: Vec<(String, u64, String)>,
+    pub secret_files: Vec<(String, u64, String)>,
     pub created_at: u64,
     pub updated_at: u64,
 }
@@ -64,6 +65,7 @@ pub struct PresetInput<'a> {
     pub credentials: &'a [u64],
     pub accounts: &'a [(String, u64)],
     pub secrets: &'a [(String, u64)],
+    pub secret_files: &'a [(String, u64)],
 }
 
 const PROVIDER_SELECT: &str =
@@ -387,6 +389,7 @@ impl Store {
                     files: Vec::new(),
                     accounts: Vec::new(),
                     secrets: Vec::new(),
+                    secret_files: Vec::new(),
                     created_at: to_u64(r.get(3)?),
                     updated_at: to_u64(r.get(4)?),
                 })
@@ -420,6 +423,16 @@ impl Store {
                     "SELECT s.variable, x.id, x.name FROM preset_secrets s
                      JOIN secrets x ON x.id = s.secret
                      WHERE s.preset = ?1 ORDER BY s.variable",
+                )?
+                .query_map([to_i64(row.id)], |r| {
+                    Ok((r.get(0)?, to_u64(r.get(1)?), r.get(2)?))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            row.secret_files = conn
+                .prepare(
+                    "SELECT s.path, x.id, x.name FROM preset_secret_files s
+                     JOIN secrets x ON x.id = s.secret
+                     WHERE s.preset = ?1 ORDER BY s.path",
                 )?
                 .query_map([to_i64(row.id)], |r| {
                     Ok((r.get(0)?, to_u64(r.get(1)?), r.get(2)?))
@@ -483,6 +496,14 @@ impl Store {
                 tx.execute(
                     "INSERT INTO preset_secrets (preset, variable, secret) VALUES (?1, ?2, ?3)",
                     params![id, variable, to_i64(*secret)],
+                )?;
+            }
+            tx.execute("DELETE FROM preset_secret_files WHERE preset = ?1", [id])?;
+            for (path, secret) in input.secret_files {
+                tx.execute(
+                    "INSERT INTO preset_secret_files (preset, path, secret)
+                     VALUES (?1, ?2, ?3)",
+                    params![id, path, to_i64(*secret)],
                 )?;
             }
             if let Some(files) = input.files {
@@ -682,6 +703,7 @@ mod tests {
             })
             .unwrap();
         let secret = store.put_secret("npm", "token").unwrap();
+        let kubeconfig = store.put_secret("kube", "apiVersion: v1\n").unwrap();
         let files = vec![("skills/a/SKILL.md".to_owned(), "x".to_owned())];
         let preset = store
             .put_preset(&PresetInput {
@@ -692,6 +714,7 @@ mod tests {
                 credentials: &[all.id, work.id],
                 accounts: &[("anthropic".to_owned(), account.id)],
                 secrets: &[("NPM_TOKEN".to_owned(), secret.id)],
+                secret_files: &[("~/.kube/config".to_owned(), kubeconfig.id)],
             })
             .unwrap();
         assert_eq!(
@@ -708,14 +731,34 @@ mod tests {
             preset.secrets,
             vec![("NPM_TOKEN".to_owned(), secret.id, "npm".to_owned())]
         );
+        assert_eq!(
+            preset.secret_files,
+            vec![(
+                "~/.kube/config".to_owned(),
+                kubeconfig.id,
+                "kube".to_owned()
+            )]
+        );
         assert_eq!(store.presets_with_account(account.id).unwrap(), vec!["dev"]);
         assert_eq!(store.presets_with_secret(secret.id).unwrap(), vec!["dev"]);
+        assert_eq!(
+            store.presets_with_secret(kubeconfig.id).unwrap(),
+            vec!["dev"]
+        );
+        assert_eq!(
+            store.secret_value(kubeconfig.id).unwrap().as_str(),
+            "apiVersion: v1\n"
+        );
         assert!(matches!(
             store.delete_model_account("work"),
             Err(StoreError::Conflict(_))
         ));
         assert!(matches!(
             store.delete_secret("npm"),
+            Err(StoreError::Conflict(_))
+        ));
+        assert!(matches!(
+            store.delete_secret("kube"),
             Err(StoreError::Conflict(_))
         ));
         let ordered: Vec<String> = store
@@ -750,7 +793,9 @@ mod tests {
         assert_eq!(again.agents_md, "rules");
         assert_eq!(again.files, vec!["skills/a/SKILL.md".to_owned()]);
         assert!(again.accounts.is_empty());
+        assert!(again.secret_files.is_empty());
         assert!(store.delete_secret("npm").unwrap());
+        assert!(store.delete_secret("kube").unwrap());
         assert!(store.delete_credential("work").unwrap());
 
         let (host, _) = store.add_peer(Role::Host, "box", &[1; 32], None).unwrap();

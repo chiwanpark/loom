@@ -695,6 +695,25 @@ mod tests {
         assert!(cx.update(|window, cx| window.has_active_dialog(cx)));
         cx.update(|window, cx| window.close_dialog(cx));
         cx.run_until_parked();
+        let kubeconfig = root.join("kubeconfig");
+        std::fs::write(&kubeconfig, "apiVersion: v1\nusers: []\n").unwrap();
+        let value = models::read_secret_file(&kubeconfig).unwrap();
+        view.update_in(cx, |view, window, cx| {
+            view.save_secret_file(kubeconfig.clone(), value, window, cx)
+        });
+        cx.run_until_parked();
+        cx.simulate_input("kube");
+        click("form-submit", cx);
+        wait(cx, |cx| {
+            link.read(cx)
+                .config
+                .secrets
+                .iter()
+                .any(|s| s.name == "kube")
+        });
+        std::fs::write(&kubeconfig, b"\0binary").unwrap();
+        assert!(models::read_secret_file(&kubeconfig).is_err());
+        assert!(models::read_secret_file(&root.join("missing")).is_err());
 
         click("settings-page-workspaces", cx);
         test.oracle

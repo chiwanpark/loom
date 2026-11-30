@@ -23,7 +23,7 @@ loom-agent config schema   # show the JSON Schema
 | `tools` | The settings of the tools. See [Tools](#tools). |
 | `tools.comment_guard` | Stops the model when it adds comments to code. See [Comment guard](comment-guard.md). |
 | `policy` | Tells if the agent runs a tool call, refuses it, or asks for your approval. See [Policy and harmful tool calls](policy.md). |
-| `environment` | The environment variables of shell commands and terminals, and the env file with secrets. See [Environment variables and secrets](environment.md). In a preset, `secrets` gives the secret of the oracle for each variable. |
+| `environment` | The environment variables of shell commands and terminals, and the env file with secrets. See [Environment variables and secrets](environment.md). In a preset, `secrets` gives the secret of the oracle for each variable, and `secret_files` gives the secret of the oracle for each file. |
 | `git` | `credentials` names the Git credentials of the oracle that a codespace can use. See [Presets](oracle.md#presets). |
 | `sandbox` | Confines shell commands with `landlock` or `bubblewrap`. It is off by default. It can also block the network and add writable paths. Changes in the writable paths are not [harmful](policy.md#harmful-tool-calls), also when the sandbox is off. |
 | `context` | The limits of tool output, and when to compact a long conversation. |

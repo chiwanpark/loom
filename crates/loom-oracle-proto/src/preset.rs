@@ -204,6 +204,8 @@ pub struct PresetBundle {
     #[serde(default)]
     pub secrets: BTreeMap<String, Secret>,
     #[serde(default)]
+    pub secret_files: BTreeMap<String, Secret>,
+    #[serde(default)]
     pub accounts: BTreeMap<String, String>,
 }
 

@@ -1,14 +1,15 @@
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, ClipboardItem, Context, InteractiveElement, IntoElement, ParentElement,
-    SharedString, Styled, Window, div, prelude::FluentBuilder,
+    AnyElement, AsyncWindowContext, ClipboardItem, Context, InteractiveElement, IntoElement,
+    ParentElement, PathPromptOptions, SharedString, Styled, Window, div, prelude::FluentBuilder,
 };
 use gpui_component::button::ButtonVariants;
 use gpui_component::{ActiveTheme, h_flex, v_flex};
 use loom_client::BrowserCallback;
 use loom_client::oracle_proto::{
-    AccountKind, ModelAccount, ModelLogin, ModelLoginInput, ModelLoginMethod, ModelLoginPrompt,
+    AccountKind, MAX_SECRET, ModelAccount, ModelLogin, ModelLoginInput, ModelLoginMethod,
+    ModelLoginPrompt,
 };
 use loom_client::proto::RedirectSpec;
 use loom_view_model::settings::{
@@ -520,27 +521,100 @@ impl SettingsView {
         if name.is_none() {
             fields.push(Field::text("Name").placeholder("npm-work"));
         }
-        fields.push(
-            Field::secret("Value")
-                .help("You cannot read the value again. The oracle keeps it encrypted."),
-        );
+        fields.push(Field::secret("Value").help("One line, for example a token for a variable."));
+        fields.push(Field::lines("File content", 4).help(
+            "Or the content of a file, for example ~/.kube/config. You cannot read the value again. The oracle keeps it encrypted.",
+        ));
         let title = match &name {
             Some(name) => format!("Replace the value of {name}"),
             None => "Add secret".to_owned(),
         };
+        let first = usize::from(name.is_none());
         form::open(
             title,
             None,
             fields,
             "Save",
             move |values, done, window, cx| {
-                let (secret, value) = match &name {
-                    Some(name) => (name.clone(), values.raw(0)),
-                    None => (values.text(0), values.raw(1)),
+                let secret = match &name {
+                    Some(name) => name.clone(),
+                    None => values.text(0),
+                };
+                let (line, file) = (values.raw(first), values.raw(first + 1));
+                let value = match (line.is_empty(), file.trim().is_empty()) {
+                    (false, false) => {
+                        return done.fail(
+                            "Give the value or the file content, not both.",
+                            window,
+                            cx,
+                        );
+                    }
+                    (true, false) => file,
+                    _ => line,
                 };
                 if secret.is_empty() || value.is_empty() {
                     return done.fail("Give the name and the value.", window, cx);
                 }
+                let task = super::call(&link, cx, move |client| async move {
+                    client.set_secret(&secret, &value).await
+                });
+                done.wait(task, |_, _, _| {}, window, cx);
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn add_secret_from_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Load".into()),
+        });
+        cx.spawn_in(window, async move |this, cx: &mut AsyncWindowContext| {
+            let path = match paths.await {
+                Ok(Ok(Some(paths))) => match paths.into_iter().next() {
+                    Some(path) => path,
+                    None => return,
+                },
+                Ok(Err(err)) => {
+                    let _ = cx.update(|window, cx| notify::error(window, cx, err.to_string()));
+                    return;
+                }
+                _ => return,
+            };
+            let _ = this.update_in(cx, |this, window, cx| match read_secret_file(&path) {
+                Ok(value) => this.save_secret_file(path, value, window, cx),
+                Err(error) => notify::error(window, cx, error),
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn save_secret_file(
+        &mut self,
+        path: std::path::PathBuf,
+        value: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let link = self.link.clone();
+        form::open(
+            "Add secret from a file",
+            Some(format!(
+                "The value is the content of {} ({} bytes). You cannot read the value again. The oracle keeps it encrypted.",
+                path.display(),
+                value.len()
+            )),
+            vec![Field::text("Name").placeholder("kubeconfig")],
+            "Save",
+            move |values, done, window, cx| {
+                let secret = values.text(0);
+                if secret.is_empty() {
+                    return done.fail("Give the name.", window, cx);
+                }
+                let value = value.clone();
                 let task = super::call(&link, cx, move |client| async move {
                     client.set_secret(&secret, &value).await
                 });
@@ -576,10 +650,13 @@ impl SettingsView {
         let add = small_button("add-secret", "Add secret…")
             .on_click(cx.listener(|this, _, window, cx| this.edit_secret(None, window, cx)))
             .into_any_element();
+        let add_file = small_button("add-secret-file", "Add from file…")
+            .on_click(cx.listener(|this, _, window, cx| this.add_secret_from_file(window, cx)))
+            .into_any_element();
         let mut page = v_flex().gap_2().child(header(
             "Secrets",
-            "Values for the environment of codespaces, for example tokens of package registries. A preset gives the secret of each variable in environment.secrets.",
-            vec![add],
+            "Values for codespaces, for example tokens of package registries or the configuration files of CLIs. A preset gives the secret of each variable in environment.secrets and of each file in environment.secret_files.",
+            vec![add_file, add],
             cx,
         ));
         if secrets.is_empty() {
@@ -634,4 +711,19 @@ impl SettingsView {
         }
         page.into_any_element()
     }
+}
+
+pub(super) fn read_secret_file(path: &std::path::Path) -> Result<String, String> {
+    let display = path.display();
+    let size = std::fs::metadata(path)
+        .map_err(|err| format!("Cannot read {display}: {err}"))?
+        .len();
+    if size == 0 || size > MAX_SECRET as u64 {
+        return Err(format!("{display} must have 1 to {MAX_SECRET} bytes."));
+    }
+    let bytes = std::fs::read(path).map_err(|err| format!("Cannot read {display}: {err}"))?;
+    String::from_utf8(bytes)
+        .ok()
+        .filter(|text| !text.contains('\0'))
+        .ok_or_else(|| format!("{display} is not a text file."))
 }

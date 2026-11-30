@@ -435,6 +435,8 @@ pub struct EnvironmentConfig {
     pub redaction: RedactionConfig,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub secrets: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub secret_files: BTreeMap<String, String>,
 }
 
 impl Default for EnvironmentConfig {
@@ -448,6 +450,7 @@ impl Default for EnvironmentConfig {
             env_file: Some(PathBuf::from(".env")),
             redaction: RedactionConfig::default(),
             secrets: BTreeMap::new(),
+            secret_files: BTreeMap::new(),
         }
     }
 }
@@ -1048,6 +1051,22 @@ impl EnvironmentConfig {
                 ));
             }
         }
+        for (path, secret) in &self.secret_files {
+            if !valid_secret_file_path(path) {
+                return Err(invalid(
+                    format!("secret_files.{path}"),
+                    format!(
+                        "{path:?} is not a path of a file: start it with ~/ or /, and do not use . or .. in it"
+                    ),
+                ));
+            }
+            if secret.trim().is_empty() {
+                return Err(invalid(
+                    format!("secret_files.{path}"),
+                    "must name a secret".into(),
+                ));
+            }
+        }
         if self
             .env_file
             .as_ref()
@@ -1065,6 +1084,21 @@ impl EnvironmentConfig {
 /// Whether `name` can be the name of an environment variable.
 pub fn valid_variable_name(name: &str) -> bool {
     !name.is_empty() && !name.contains(['=', '\0']) && !name.chars().any(char::is_whitespace)
+}
+
+pub fn valid_secret_file_path(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix("~/").or_else(|| path.strip_prefix('/')) else {
+        return false;
+    };
+    path.len() <= 1024
+        && !path.chars().any(char::is_control)
+        && rest
+            .split('/')
+            .all(|part| !part.is_empty() && part != "." && part != "..")
+}
+
+pub fn secret_file_path(path: &str, home: &Path) -> PathBuf {
+    expand_home(Path::new(path), home)
 }
 
 impl CommentGuardConfig {

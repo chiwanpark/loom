@@ -908,7 +908,7 @@ async fn model_accounts_secrets_and_presets_reach_the_codespace() {
         .unwrap_err();
     assert_eq!(code(err), ErrorCode::BadRequest);
     assert_eq!(
-        code(laptop.set_secret("npm", "a\nb").await.unwrap_err()),
+        code(laptop.set_secret("npm", "a\0b").await.unwrap_err()),
         ErrorCode::BadRequest
     );
     assert_eq!(
@@ -916,6 +916,13 @@ async fn model_accounts_secrets_and_presets_reach_the_codespace() {
         ErrorCode::BadRequest
     );
     laptop.set_secret("npm", "npm-1").await.unwrap();
+    laptop
+        .set_secret(
+            "kube",
+            "apiVersion: v1\nusers:\n- user:\n    token: kube-token-1\n",
+        )
+        .await
+        .unwrap();
 
     for (yaml, expected) in [
         (
@@ -933,6 +940,14 @@ async fn model_accounts_secrets_and_presets_reach_the_codespace() {
         (
             "environment:\n  secrets:\n    NPM_TOKEN: missing\n",
             "no such secret",
+        ),
+        (
+            "environment:\n  secret_files:\n    ~/.kube/config: missing\n",
+            "no such secret",
+        ),
+        (
+            "environment:\n  secret_files:\n    .kube/config: kube\n",
+            "environment.secret_files",
         ),
         ("storage:\n  data_dir: /tmp\n", "storage"),
     ] {
@@ -953,7 +968,7 @@ async fn model_accounts_secrets_and_presets_reach_the_codespace() {
         ErrorCode::BadRequest
     );
 
-    let yaml = "llm:\n  default_model: openai/gpt-test\n  accounts:\n    openai: key\n    my-llm: mine\n  providers:\n    my-llm:\n      type: openai-compatible\n      base_url: http://127.0.0.1:1\nenvironment:\n  secrets:\n    NPM_TOKEN: npm\n    NODE_AUTH_TOKEN: npm\n";
+    let yaml = "llm:\n  default_model: openai/gpt-test\n  accounts:\n    openai: key\n    my-llm: mine\n  providers:\n    my-llm:\n      type: openai-compatible\n      base_url: http://127.0.0.1:1\nenvironment:\n  secrets:\n    NPM_TOKEN: npm\n    NODE_AUTH_TOKEN: npm\n  secret_files:\n    ~/.kube/config: kube\n";
     let skill = PresetFile {
         path: "skills/review/SKILL.md".into(),
         content: "---\nname: review\ndescription: Review.\n---\n".into(),
@@ -964,6 +979,7 @@ async fn model_accounts_secrets_and_presets_reach_the_codespace() {
         .unwrap();
     assert_eq!(preset.model_accounts["openai"], "key");
     assert_eq!(preset.secrets["NODE_AUTH_TOKEN"], "npm");
+    assert_eq!(preset.secret_files["~/.kube/config"], "kube");
     assert_eq!(preset.files, vec!["skills/review/SKILL.md".to_owned()]);
     let detail = laptop.preset("dev").await.unwrap();
     assert_eq!(detail.preset.agents_md, "RULES");
@@ -974,9 +990,15 @@ async fn model_accounts_secrets_and_presets_reach_the_codespace() {
     let accounts = laptop.model_accounts().await.unwrap();
     assert_eq!(accounts[0].presets, vec!["dev".to_owned()]);
     let secrets = laptop.secrets().await.unwrap();
+    assert_eq!(secrets[0].name, "kube");
     assert_eq!(secrets[0].presets, vec!["dev".to_owned()]);
+    assert_eq!(secrets[1].presets, vec!["dev".to_owned()]);
     assert_eq!(
         code(laptop.delete_secret("npm").await.unwrap_err()),
+        ErrorCode::Conflict
+    );
+    assert_eq!(
+        code(laptop.delete_secret("kube").await.unwrap_err()),
         ErrorCode::Conflict
     );
     assert_eq!(
@@ -1046,6 +1068,10 @@ async fn model_accounts_secrets_and_presets_reach_the_codespace() {
     assert_eq!(bundle.agent.secrets["NPM_TOKEN"].expose(), "npm-1");
     assert_eq!(bundle.agent.secrets["NODE_AUTH_TOKEN"].expose(), "npm-1");
     assert_eq!(bundle.agent.accounts["my-llm"], "mine");
+    assert_eq!(
+        bundle.agent.secret_files["~/.kube/config"].expose(),
+        "apiVersion: v1\nusers:\n- user:\n    token: kube-token-1\n"
+    );
 
     let lent = agent.model_credentials().await.unwrap();
     assert!(lent.errors.is_empty(), "{:?}", lent.errors);
@@ -1076,6 +1102,23 @@ async fn model_accounts_secrets_and_presets_reach_the_codespace() {
     );
     let bundle = agent.bundle().await.unwrap();
     assert_eq!(bundle.agent.secrets["NPM_TOKEN"].expose(), "npm-2");
+
+    laptop.set_secret("kube", "apiVersion: v1\n").await.unwrap();
+    let changed = next_event(&mut agent_events, |e| {
+        matches!(e, Event::ConfigChanged { .. })
+    })
+    .await;
+    assert_eq!(
+        changed,
+        Event::ConfigChanged {
+            presets: vec!["dev".into()]
+        }
+    );
+    let bundle = agent.bundle().await.unwrap();
+    assert_eq!(
+        bundle.agent.secret_files["~/.kube/config"].expose(),
+        "apiVersion: v1\n"
+    );
 
     agent.codespace_notes("CHANGED").await.unwrap();
     assert_eq!(
