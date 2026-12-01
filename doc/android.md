@@ -89,6 +89,20 @@ The menu of the start screen has **Oracles** and **Font**.
 
 A progress screen shows the steps of the start. When the codespace is ready, press **Open**.
 
+### New workspace
+
+1. Press **+** on the start screen and select **New workspace**. If you paired with more than one oracle, select **New workspace on** the oracle.
+2. Add a repository. Type a search, such as `owner/name`, and select a repository in the results. The search uses the Git credentials of the Git provider. If the oracle has more than one Git provider, select the provider first. You can also type the URL of a repository and press **Add**.
+3. Optional: add more repositories with **Add repository**. Tap a repository to set its directory in `/workspaces` and its base branch. Press **×** to remove a repository.
+4. Make sure that the name is correct. The app suggests a name from the first repository. A name has lowercase letters, digits, and dashes, and starts with a letter.
+5. Select the host. The codespaces of the workspace run on this host.
+6. Optional: press **Add volume** to mount a volume of the oracle at an absolute path in the codespace.
+7. Press **Create**.
+
+The app then opens the **New codespace** screen for the new workspace.
+
+To change or delete a workspace, use the **Workspaces** page of the oracle settings in the desktop client. To make a volume or a Git provider, also use the desktop client.
+
 ### Codespace menu
 
 The menu of a codespace row on the start screen has these items:

@@ -154,6 +154,10 @@ fun HomeScreen(app: LoomApplication, loom: Loom) {
                 choosingWorkspace = false
                 app.navigator.push(Screen.NewCodespace(oracle.host, workspace))
             },
+            onNewWorkspace = { oracle ->
+                choosingWorkspace = false
+                app.navigator.push(Screen.NewWorkspace(oracle.host))
+            },
             onDismiss = { choosingWorkspace = false },
         )
     }

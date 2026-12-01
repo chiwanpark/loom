@@ -3,7 +3,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use loom_client::oracle_proto::{
-    self as oracle, AgentAddress, CodespaceState, Event, FirstMessage, Repository,
+    self as oracle, AgentAddress, CodespaceState, Event, FirstMessage, Repository, WorkspaceVolume,
+    valid_name,
 };
 use loom_client::proto::{InstanceId, PushRepositories, RepositoryStatus};
 use loom_client::{
@@ -15,6 +16,7 @@ use loom_view_model::codespaces::{
     self, can_stop, directories, format_memory, new_codespace_defaults, parse_memory, session_info,
     state_label, work_text,
 };
+use loom_view_model::settings::suggest_name;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 
@@ -246,6 +248,81 @@ pub struct OracleModels {
 pub struct CreatedCodespace {
     pub codespace: Codespace,
     pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct NewWorkspaceForm {
+    pub hosts: Vec<OracleHost>,
+    pub host: Option<String>,
+    pub providers: Vec<String>,
+    pub volumes: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FoundRepository {
+    pub owner: String,
+    pub name: String,
+    pub url: String,
+    pub description: Option<String>,
+    pub is_private: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct RepositorySearchResult {
+    pub repositories: Vec<FoundRepository>,
+    pub more: bool,
+    pub errors: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct WorkspaceRepository {
+    pub url: String,
+    pub provider: Option<String>,
+    pub directory: Option<String>,
+    pub base_branch: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct WorkspaceMount {
+    pub volume: String,
+    pub path: String,
+    pub read_only: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct NewWorkspaceRequest {
+    pub name: String,
+    pub host: String,
+    pub repositories: Vec<WorkspaceRepository>,
+    pub volumes: Vec<WorkspaceMount>,
+}
+
+fn trimmed(text: Option<String>) -> Option<String> {
+    text.map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty())
+}
+
+impl From<WorkspaceRepository> for Repository {
+    fn from(repository: WorkspaceRepository) -> Self {
+        Self {
+            url: repository.url.trim().to_owned(),
+            provider: trimmed(repository.provider),
+            directory: trimmed(repository.directory),
+            base_branch: trimmed(repository.base_branch),
+        }
+    }
+}
+
+fn oracle_workspace(workspace: &oracle::Workspace) -> OracleWorkspace {
+    OracleWorkspace {
+        name: workspace.name.clone(),
+        host: workspace.host.clone(),
+        repositories: workspace
+            .repositories
+            .iter()
+            .map(OracleRepository::from)
+            .collect(),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -573,15 +650,8 @@ impl Shared {
             .map(|c| Codespace::of(c, &infos(&c.id)))
             .collect();
         codespaces.sort_by_key(|c| std::cmp::Reverse(c.created_at));
-        let mut workspaces: Vec<OracleWorkspace> = lists
-            .workspaces
-            .iter()
-            .map(|w| OracleWorkspace {
-                name: w.name.clone(),
-                host: w.host.clone(),
-                repositories: w.repositories.iter().map(OracleRepository::from).collect(),
-            })
-            .collect();
+        let mut workspaces: Vec<OracleWorkspace> =
+            lists.workspaces.iter().map(oracle_workspace).collect();
         workspaces.sort_by(|a, b| a.name.cmp(&b.name));
         let sessions = lists
             .sessions
@@ -925,6 +995,141 @@ impl OracleConnection {
         .await
     }
 
+    pub async fn new_workspace_form(self: Arc<Self>) -> Result<NewWorkspaceForm> {
+        let client = self.shared.client()?;
+        let hosts = self.shared.lists().hosts;
+        if hosts.is_empty() {
+            return Err(LoomError::invalid(
+                "The oracle has no hosts. Add a host in the oracle settings of the desktop client first.",
+            ));
+        }
+        let host = hosts
+            .iter()
+            .find(|h| h.connected)
+            .or(hosts.first())
+            .map(|h| h.name.clone());
+        run(async move {
+            let providers = client.git_providers().await.map_err(oracle_error)?;
+            let volumes = client.volumes().await.map_err(oracle_error)?;
+            Ok(NewWorkspaceForm {
+                hosts,
+                host,
+                providers: providers.into_iter().map(|p| p.name).collect(),
+                volumes: volumes
+                    .into_iter()
+                    .filter(|v| !v.deleting)
+                    .map(|v| v.name)
+                    .collect(),
+            })
+        })
+        .await
+    }
+
+    pub async fn search_repositories(
+        self: Arc<Self>,
+        provider: String,
+        query: String,
+    ) -> Result<RepositorySearchResult> {
+        let client = self.shared.client()?;
+        run(async move {
+            let found = client
+                .search_repositories(&provider, query.trim())
+                .await
+                .map_err(oracle_error)?;
+            Ok(RepositorySearchResult {
+                repositories: found
+                    .repositories
+                    .into_iter()
+                    .map(|r| FoundRepository {
+                        owner: r.owner,
+                        name: r.name,
+                        url: r.url,
+                        description: r.description,
+                        is_private: r.private,
+                    })
+                    .collect(),
+                more: found.more,
+                errors: found.errors,
+            })
+        })
+        .await
+    }
+
+    pub fn suggest_workspace_name(&self, url: String) -> String {
+        let taken: Vec<String> = self
+            .shared
+            .lock()
+            .lists
+            .workspaces
+            .iter()
+            .map(|w| w.name.clone())
+            .collect();
+        suggest_name(&repository_directory(url), &taken)
+    }
+
+    pub async fn create_workspace(
+        self: Arc<Self>,
+        request: NewWorkspaceRequest,
+    ) -> Result<OracleWorkspace> {
+        let name = request.name.trim().to_owned();
+        if !valid_name(&name) {
+            return Err(LoomError::invalid(
+                "Give the workspace a name of lowercase letters, digits, and dashes.",
+            ));
+        }
+        if self
+            .shared
+            .lock()
+            .lists
+            .workspaces
+            .iter()
+            .any(|w| w.name == name)
+        {
+            return Err(LoomError::invalid(format!(
+                "A workspace {name} is there already."
+            )));
+        }
+        let repositories: Vec<Repository> = request
+            .repositories
+            .into_iter()
+            .map(Repository::from)
+            .collect();
+        if repositories.is_empty() {
+            return Err(LoomError::invalid("Add a repository."));
+        }
+        let mut volumes = Vec::new();
+        for mount in request.volumes {
+            let path = mount.path.trim().to_owned();
+            if !path.starts_with('/') {
+                return Err(LoomError::invalid(format!(
+                    "{path:?} is not an absolute path."
+                )));
+            }
+            volumes.push(WorkspaceVolume {
+                volume: mount.volume,
+                path,
+                read_only: mount.read_only,
+            });
+        }
+        let client = self.shared.client()?;
+        let shared = self.shared.clone();
+        run(async move {
+            let workspace = client
+                .create_workspace_with_volumes(&name, &request.host, repositories, volumes)
+                .await
+                .map_err(oracle_error)?;
+            let mut state = shared.lock();
+            upsert(&mut state.lists.workspaces, workspace.clone(), |a, b| {
+                a.name == b.name
+            });
+            state.changed = true;
+            drop(state);
+            shared.wake.notify_one();
+            Ok(oracle_workspace(&workspace))
+        })
+        .await
+    }
+
     pub async fn close_codespace(self: Arc<Self>, id: String) -> Result<Codespace> {
         let client = self.shared.client()?;
         run(async move {
@@ -1048,6 +1253,25 @@ impl AgentConnection {
 #[uniffi::export]
 pub fn in_time(now: u64, then: u64) -> String {
     loom_view_model::settings::in_time(now, then)
+}
+
+#[uniffi::export]
+pub fn repository_url(text: String) -> Option<String> {
+    let text = text.trim();
+    ["https://", "git@", "ssh://"]
+        .iter()
+        .any(|prefix| text.starts_with(prefix))
+        .then(|| text.to_owned())
+}
+
+#[uniffi::export]
+pub fn repository_directory(url: String) -> String {
+    codespaces::directory(&Repository {
+        url,
+        provider: None,
+        directory: None,
+        base_branch: None,
+    })
 }
 
 #[uniffi::export]
