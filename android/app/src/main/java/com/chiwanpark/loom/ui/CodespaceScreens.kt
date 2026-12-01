@@ -123,6 +123,7 @@ fun openCodespace(
 fun NewCodespaceChooser(
     oracles: List<OracleLink>,
     onWorkspace: (OracleLink, String) -> Unit,
+    onNewWorkspace: (OracleLink) -> Unit,
     onDismiss: () -> Unit,
 ) {
     AlertDialog(
@@ -130,10 +131,8 @@ fun NewCodespaceChooser(
         title = { Text("New codespace") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                var any = false
                 for (oracle in oracles) {
                     for (workspace in oracle.lists?.workspaces.orEmpty()) {
-                        any = true
                         CompactListItem(
                             modifier = Modifier.clickable { onWorkspace(oracle, workspace.name) },
                             leadingContent = { LoomIcon(LoomIcons.FolderGit, null, size = 20.dp) },
@@ -148,7 +147,13 @@ fun NewCodespaceChooser(
                         )
                     }
                 }
-                if (!any) Text("The oracles have no workspaces. Add one in the desktop client's oracle settings.")
+                for (oracle in oracles) {
+                    CompactListItem(
+                        modifier = Modifier.clickable { onNewWorkspace(oracle) },
+                        leadingContent = { LoomIcon(LoomIcons.FolderPlus, null, size = 20.dp) },
+                        headlineContent = { Text(if (oracles.size > 1) "New workspace on ${oracle.host}" else "New workspace") },
+                    )
+                }
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },

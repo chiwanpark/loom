@@ -75,6 +75,7 @@ fun LoomRoot(app: LoomApplication) {
                 screen.session,
             )
             is Screen.NewCodespace -> NewCodespaceScreen(app, app.oracles.get(loom, screen.host), screen.workspace)
+            is Screen.NewWorkspace -> NewWorkspaceScreen(app, app.oracles.get(loom, screen.host))
             is Screen.CodespaceProgress -> CodespaceProgressScreen(
                 app, loom, app.oracles.get(loom, screen.host), screen.codespace,
             )

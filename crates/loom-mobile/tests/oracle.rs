@@ -1,10 +1,13 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use loom_client::oracle_proto::{Repository, Role};
+use loom_client::oracle_proto::{GitProviderInput, Repository, Role, VolumeInput};
 use loom_client::{ClientIdentity, pair_oracle};
 use loom_config::{Dirs, OracleConfig};
-use loom_mobile::{Loom, OracleConnection, OracleLists};
+use loom_mobile::{
+    Loom, NewWorkspaceRequest, OracleConnection, OracleLists, WorkspaceMount, WorkspaceRepository,
+    repository_directory, repository_url,
+};
 use loom_oracle::Oracle;
 use tokio_util::sync::CancellationToken;
 
@@ -186,5 +189,146 @@ async fn the_app_pairs_with_an_oracle_and_follows_its_lists() {
 
     connection.disconnect();
     assert!(connection.clone().next_lists().await.is_none());
+    shutdown.cancel();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_app_makes_a_workspace() {
+    let dir = tempfile::tempdir().unwrap();
+    let (oracle, shutdown) = start_oracle(&dir.path().join("oracle")).await;
+    let host_link = oracle
+        .create_pairing(Role::Host, Duration::from_secs(60), None)
+        .unwrap()
+        .link;
+    pair_oracle(
+        &host_link,
+        &ClientIdentity::generate().unwrap(),
+        "box",
+        None,
+    )
+    .await
+    .unwrap();
+    let host = oracle.store().peers(Some(Role::Host)).unwrap()[0].id;
+    oracle
+        .store()
+        .create_workspace(
+            "server",
+            host,
+            &[repository("https://github.com/acme/server.git", None)],
+            &[],
+        )
+        .unwrap();
+    oracle
+        .set_git_provider(
+            &GitProviderInput {
+                name: "acme".into(),
+                web_url: "https://git.acme.test".into(),
+                api_url: None,
+                git_name: None,
+                git_email: None,
+                route: Default::default(),
+            },
+            None,
+        )
+        .unwrap();
+    oracle
+        .create_volume(
+            &VolumeInput {
+                name: "cache".into(),
+                kind: Default::default(),
+                size_mib: None,
+                path: None,
+            },
+            None,
+        )
+        .unwrap();
+
+    let loom = Loom::new(dir.path().join("app").to_string_lossy().into_owned()).unwrap();
+    let link = oracle
+        .create_pairing(Role::Device, Duration::from_secs(60), None)
+        .unwrap()
+        .link;
+    loom.clone()
+        .pair(link, "phone".into(), "next".into())
+        .await
+        .unwrap();
+    let connection = loom.clone().connect_oracle("next".into()).await.unwrap();
+    wait_lists(&connection, |l| l.connected && !l.workspaces.is_empty()).await;
+
+    let form = connection.clone().new_workspace_form().await.unwrap();
+    assert_eq!(form.host.as_deref(), Some("box"));
+    assert_eq!(form.providers, ["acme"]);
+    assert_eq!(form.volumes, ["cache"]);
+
+    assert_eq!(
+        repository_url(" https://git.acme.test/acme/web.git ".into()).as_deref(),
+        Some("https://git.acme.test/acme/web.git")
+    );
+    assert_eq!(repository_url("acme/web".into()), None);
+    assert_eq!(
+        repository_directory("https://git.acme.test/acme/web.git".into()),
+        "web"
+    );
+    assert_eq!(
+        connection.suggest_workspace_name("https://github.com/acme/server.git".into()),
+        "server-2"
+    );
+
+    let request = |name: &str, path: &str| NewWorkspaceRequest {
+        name: name.into(),
+        host: "box".into(),
+        repositories: vec![WorkspaceRepository {
+            url: "https://git.acme.test/acme/web.git".into(),
+            provider: Some("acme".into()),
+            directory: Some(" client ".into()),
+            base_branch: Some("".into()),
+        }],
+        volumes: vec![WorkspaceMount {
+            volume: "cache".into(),
+            path: path.into(),
+            read_only: true,
+        }],
+    };
+    for (name, path) in [
+        ("Web", "/home/dev/.cache"),
+        ("server", "/home/dev/.cache"),
+        ("web", "cache"),
+    ] {
+        assert!(matches!(
+            connection
+                .clone()
+                .create_workspace(request(name, path))
+                .await,
+            Err(loom_mobile::LoomError::Invalid { .. })
+        ));
+    }
+    let mut empty = request("web", "/home/dev/.cache");
+    empty.repositories.clear();
+    assert!(connection.clone().create_workspace(empty).await.is_err());
+
+    let made = connection
+        .clone()
+        .create_workspace(request(" web ", "/home/dev/.cache"))
+        .await
+        .unwrap();
+    assert_eq!(made.name, "web");
+    assert_eq!(made.host, "box");
+    assert_eq!(made.repositories[0].directory, "client");
+    assert_eq!(made.repositories[0].base_branch, None);
+    let lists = connection.lists();
+    let names: Vec<&str> = lists.workspaces.iter().map(|w| w.name.as_str()).collect();
+    assert_eq!(names, ["server", "web"]);
+    let stored = oracle.store().workspace_by_name("web").unwrap().unwrap();
+    assert_eq!(stored.repositories[0].provider.as_deref(), Some("acme"));
+    assert_eq!(stored.volumes[0].path, "/home/dev/.cache");
+    assert!(stored.volumes[0].read_only);
+
+    let found = connection
+        .clone()
+        .search_repositories("nope".into(), "web".into())
+        .await;
+    assert!(found.is_err());
+
+    connection.disconnect();
     shutdown.cancel();
 }
