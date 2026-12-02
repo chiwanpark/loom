@@ -26,6 +26,39 @@ The session keeps the waiting messages, also when the agent restarts. If a turn 
 
 The Android app has the same **Queue** and **Steer** buttons.
 
+## Background jobs
+
+The agent can run a command in the background as a job, for example a server, a long build, or a long test run. Then it continues with its work while the job runs.
+
+The model starts a job with `background: true` in a call of the `shell` tool. The policy, the [harmful check](policy.md#harmful-tool-calls), the sandbox, and the environment are the same as for other shell commands. The call returns immediately with the ID of the job and the path of its log file. If the job ends in the first two seconds, the call returns its result as a usual command does.
+
+The output of a job goes to its log file. The agent hides secret values in the log, as it does in other output. A log file has the same size limit as other saved output (`sandbox.max_output`).
+
+When a job ends, the agent tells the session. The message has the exit code and the last lines of the output:
+
+- If a turn runs, the message goes into the turn at its next step, as a steering message does.
+- If the session is idle, the message starts a new turn. This also occurs after you stopped the last turn.
+- If the job ends during a turn that then fails or that you stop, the message waits for the next turn.
+
+The clients show the message as a line in the conversation.
+
+The model can use these tools for the jobs of its session. The agent allows them unless a rule tells otherwise.
+
+| Tool | Effect |
+| --- | --- |
+| `job_status` | Lists the jobs of the session, or shows one job and the end of its output. It can wait for the job to end. |
+| `job_stop` | Stops a job. Its processes get `SIGTERM`, and `SIGKILL` after three seconds. |
+
+Jobs continue when you stop a turn. The agent stops the jobs of a session when you:
+
+- Clear the session.
+- Archive the session, or close its tab.
+- Delete the session.
+
+The agent also stops all jobs when it stops, for example when the codespace stops. If the agent stopped without this, for example after a crash, it stops the jobs that it left running when it starts again. These jobs show as lost.
+
+To turn off background jobs or to change their limits, see [Tools](configuration.md#tools).
+
 ## Clear a conversation
 
 To start a conversation again, click **Clear** below the prompt box. The agent deletes the conversation and its history permanently.
@@ -36,6 +69,8 @@ These items stay:
 - The tasks of the session.
 - The tool approvals that you gave to the session.
 - The notes of the agent.
+
+The agent stops the [background jobs](#background-jobs) of the session.
 
 ## Rewind a conversation
 
@@ -50,6 +85,7 @@ A rewind changes only the conversation:
 
 - Files in the workspace do not change. The agent does not undo the changes of the deleted turns.
 - The tasks, the notes of the agent, the settings of the session, and the waiting messages do not change.
+- The [background jobs](#background-jobs) continue.
 
 Limits:
 

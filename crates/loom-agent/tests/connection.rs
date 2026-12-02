@@ -9,9 +9,9 @@ use loom_agent::server::{ServerContext, serve_stream};
 use loom_agent_core::{Agent, AgentOptions};
 use loom_client::proto::{
     AgentInfo, ClientHello, ClientMessage, Command, ContentPart, Decision, Delivery, ErrorCode,
-    EventWindow, InstanceId, Notice, PROTOCOL_VERSION, PolicyAction, ReasoningEffort,
-    ServerMessage, SessionEvent, SessionId, Task, TaskChange, TaskStatus, TerminalClient,
-    TerminalHolder, TerminalInfo, TurnOutcome, decode, encode,
+    EventWindow, InstanceId, JobInfo, JobState, Notice, PROTOCOL_VERSION, PolicyAction,
+    ReasoningEffort, ServerMessage, SessionEvent, SessionId, Task, TaskChange, TaskStatus,
+    TerminalClient, TerminalHolder, TerminalInfo, TurnOutcome, decode, encode,
 };
 use loom_client::{Client, ClientError, Notification, Notifications, memory_pair};
 use loom_config::{AgentConfig, Dirs};
@@ -548,21 +548,21 @@ async fn provider_status_and_api_keys_are_generic() {
 async fn notices_reach_connected_clients() {
     let setup = setup(vec![]);
     let (_client, mut notes) = connect(&setup).await;
-    // The list of terminals comes first, after the hello.
-    let note = tokio::time::timeout(Duration::from_secs(5), notes.recv())
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        note,
-        Notification::Notice(Notice::TerminalsChanged(Vec::new()))
-    );
     let mut next = async || {
         tokio::time::timeout(Duration::from_secs(5), notes.recv())
             .await
             .unwrap()
             .unwrap()
     };
+    let mut first = vec![next().await, next().await];
+    first.sort_by_key(|note| format!("{note:?}"));
+    assert_eq!(
+        first,
+        [
+            Notification::Notice(Notice::JobsChanged(Vec::new())),
+            Notification::Notice(Notice::TerminalsChanged(Vec::new())),
+        ]
+    );
     let mut config = (*setup.agent.config()).clone();
     config.policy.default = loom_config::PolicyAction::Deny;
     setup.agent.apply_config(config).unwrap();
@@ -574,6 +574,69 @@ async fn notices_reach_connected_clients() {
     );
     setup.agent.shutdown().await;
     assert_eq!(next().await, Notification::Notice(Notice::ShuttingDown));
+}
+
+async fn jobs_until(notes: &mut Notes, check: impl Fn(&[JobInfo]) -> bool) -> Vec<JobInfo> {
+    loop {
+        let note = tokio::time::timeout(Duration::from_secs(10), notes.recv())
+            .await
+            .expect("timed out waiting for jobs")
+            .expect("connection closed");
+        if let Notification::Notice(Notice::JobsChanged(jobs)) = note
+            && check(&jobs)
+        {
+            return jobs;
+        }
+    }
+}
+
+#[tokio::test]
+async fn background_jobs_are_listed_read_and_stopped_through_the_client() {
+    let setup = setup(vec![
+        reply(
+            vec![AssistantContent::ToolCall(ToolCall {
+                call_id: "call-1".into(),
+                name: "shell".into(),
+                arguments: json!({"command": "echo hello; sleep 30", "background": true}),
+                provider_data: None,
+            })],
+            StopReason::ToolUse,
+        ),
+        text("started"),
+    ]);
+    let mut config = (*setup.agent.config()).clone();
+    config.policy.default = loom_config::PolicyAction::Allow;
+    setup.agent.apply_config(config).unwrap();
+    let (client, mut notes) = connect(&setup).await;
+    let session = client.create_session(None).await.unwrap();
+    client.send_text(&session.id, "serve").await.unwrap();
+    let jobs = jobs_until(&mut notes, |jobs| !jobs.is_empty()).await;
+    assert_eq!(jobs[0].id, 1);
+    assert_eq!(jobs[0].session, session.id);
+    assert_eq!(jobs[0].state, JobState::Running);
+    assert_eq!(client.jobs().await.unwrap(), jobs);
+
+    let mut output = String::new();
+    for _ in 0..100 {
+        let read = client.read_job_output(1, None, 1024).await.unwrap();
+        output = String::from_utf8_lossy(&read.data).into_owned();
+        if output.contains("hello") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(output, "hello\n");
+    let tail = client.read_job_output(1, Some(2), 2).await.unwrap();
+    assert_eq!((tail.offset, tail.data, tail.size), (2, b"ll".to_vec(), 6));
+
+    client.stop_job(1).await.unwrap();
+    jobs_until(&mut notes, |jobs| jobs[0].state == JobState::Stopped).await;
+    let err = client.stop_job(1).await.unwrap_err();
+    assert_eq!(err.api().unwrap().code, ErrorCode::Conflict);
+    let err = client.stop_job(9).await.unwrap_err();
+    assert_eq!(err.api().unwrap().code, ErrorCode::NotFound);
+    let err = client.read_job_output(9, None, 10).await.unwrap_err();
+    assert_eq!(err.api().unwrap().code, ErrorCode::NotFound);
 }
 
 async fn raw_exchange(setup: &Setup, messages: Vec<Bytes>) -> Vec<ServerMessage> {

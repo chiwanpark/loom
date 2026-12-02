@@ -31,6 +31,7 @@ fn kinds(events: &[loom_proto::SequencedEvent]) -> Vec<&'static str> {
             SessionEvent::PendingAdded { .. } => "pending",
             SessionEvent::PendingRemoved { .. } => "delivered",
             SessionEvent::Rewound { .. } => "rewound",
+            SessionEvent::JobFinished { .. } => "job",
         })
         .collect()
 }

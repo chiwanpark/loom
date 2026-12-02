@@ -14,11 +14,12 @@ use crate::session::{
     UsageSoFar,
 };
 
-pub const PROTOCOL_VERSION: u16 = 21;
+pub const PROTOCOL_VERSION: u16 = 22;
 pub const UPDATE_PROTOCOL_MIN: u16 = 15;
 
 pub type RequestId = u64;
 pub type TerminalId = u64;
+pub type JobId = u64;
 /// A connection to a TCP port that the agent opened for a client; the
 /// client picks the number, unique among its connection's tunnels.
 pub type TunnelId = u64;
@@ -448,6 +449,15 @@ pub enum Command {
         session: SessionId,
         codespace: Option<String>,
     },
+    ListJobs,
+    StopJob {
+        job: JobId,
+    },
+    ReadJobOutput {
+        job: JobId,
+        offset: Option<u64>,
+        max_bytes: u32,
+    },
 }
 
 /// The most bytes in one [`Command::UploadChunk`].
@@ -537,6 +547,40 @@ impl TerminalClient {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobInfo {
+    pub id: JobId,
+    pub session: SessionId,
+    pub command: String,
+    pub state: JobState,
+    pub started_at: u64,
+    pub ended_at: Option<u64>,
+    pub log: PathBuf,
+}
+
+impl JobInfo {
+    pub fn is_running(&self) -> bool {
+        self.state == JobState::Running
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum JobState {
+    Running,
+    Exited { code: i32 },
+    Signaled { signal: i32 },
+    Stopped,
+    TimedOut,
+    Lost,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobOutput {
+    pub offset: u64,
+    pub data: Vec<u8>,
+    pub size: u64,
+}
+
 /// The most bytes one [`Command::ReadFileChunk`] returns.
 pub const MAX_FILE_CHUNK: u32 = 4 * 1024 * 1024;
 
@@ -583,6 +627,8 @@ pub enum Payload {
     Repositories(Vec<RepositoryStatus>),
     PullRequests(Vec<PullRequestResult>),
     ArchivedSessions(Vec<ArchivedSessionInfo>),
+    Jobs(Vec<JobInfo>),
+    JobOutput(JobOutput),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1017,6 +1063,7 @@ pub enum Notice {
     /// The agent's open terminals, sent after [`ServerHello`] and whenever
     /// one opens, closes, or moves to another connection.
     TerminalsChanged(Vec<TerminalInfo>),
+    JobsChanged(Vec<JobInfo>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

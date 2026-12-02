@@ -325,6 +325,13 @@ fn render_event(
         SessionEvent::Rewound { seq } => {
             let _ = writeln!(out, "[conversation rewound to before event {seq}]");
         }
+        SessionEvent::JobFinished { job, .. } => {
+            let _ = writeln!(
+                out,
+                "[job {} ended: {:?}] {}",
+                job.id, job.state, job.command
+            );
+        }
     }
     None
 }

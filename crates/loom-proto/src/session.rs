@@ -99,7 +99,12 @@ pub enum ToolResultDetails {
         diff: String,
     },
     /// The files a patch changed, in the patch's order.
-    Patch { files: Vec<PatchedFile> },
+    Patch {
+        files: Vec<PatchedFile>,
+    },
+    Job {
+        job: crate::JobId,
+    },
 }
 
 /// One file a patch changed.
@@ -285,6 +290,10 @@ pub enum SessionEvent {
     /// after it, so that the events before it and these tell which wait.
     Rewound {
         seq: u64,
+    },
+    JobFinished {
+        job: crate::JobInfo,
+        output: String,
     },
 }
 

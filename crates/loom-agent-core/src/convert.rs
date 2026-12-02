@@ -156,6 +156,8 @@ pub fn tool_result(output: ToolOutput) -> ToolResult {
             full_output_path,
             duration_ms,
         }),
+        ToolDetails::Job { id: Some(job) } => Some(ToolResultDetails::Job { job }),
+        ToolDetails::Job { id: None } => None,
     };
     ToolResult {
         content: output.content,

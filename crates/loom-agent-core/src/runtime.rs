@@ -6,7 +6,7 @@ use loom_config::{AgentConfig, CommentGuardMode, Dirs, SandboxBackend};
 use loom_llm::{Auth, LlmError, LlmProvider, ModelRef, ProviderSet};
 use loom_tools::comments::{self, CommentGuard};
 use loom_tools::sandbox::{LauncherKind, SandboxLauncher, SandboxPolicy, find_bwrap};
-use loom_tools::{BuiltinConfig, Limits, ShellConfig, ToolRegistry};
+use loom_tools::{BackgroundConfig, BuiltinConfig, Limits, ShellConfig, ToolRegistry};
 
 use crate::models::ModelCatalog;
 use crate::notes::{NotesEditTool, NotesReadTool, NotesWriteTool};
@@ -140,6 +140,11 @@ pub fn builtin_tools(
             pty: shell.pty,
             sandbox: sandbox_launcher(config, sandbox_exe)?,
             max_saved_output: Some(config.sandbox.max_output.as_u64()),
+            background: shell.background.enabled.then(|| BackgroundConfig {
+                max_jobs: shell.background.max_jobs as usize,
+                max_duration: shell.background.max_duration.map(|d| d.as_duration()),
+                ..BackgroundConfig::default()
+            }),
             ..ShellConfig::default()
         },
         comments,

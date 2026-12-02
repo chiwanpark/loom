@@ -24,6 +24,7 @@ tempfile = "3.27.0"
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["fs", "io-util", "macros", "process", "rt", "sync", "time"] }
 tokio-util = "0.7.20"
+tracing = "0.1.44"
 vte = "0.15.0"
 
 [lints]

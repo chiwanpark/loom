@@ -163,6 +163,8 @@ async fn text_turn_streams_and_builds_request() {
         names,
         [
             "edit",
+            "job_status",
+            "job_stop",
             "notes_edit",
             "notes_read",
             "notes_write",

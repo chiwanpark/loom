@@ -15,6 +15,7 @@ use tokio::time::{Instant, sleep_until};
 
 use crate::env::{Redactor, StreamRedactor};
 use crate::error::{Result, ToolError};
+use crate::jobs::{JOB_STATUS_TOOL, JOB_STOP_TOOL, JobSpawn, job_report};
 use crate::pty::{PtyExit, PtyProcess, PtySpawn};
 use crate::sandbox::SandboxLauncher;
 use crate::tool::{
@@ -39,6 +40,24 @@ pub struct ShellConfig {
     pub pty: bool,
     pub sandbox: Option<SandboxLauncher>,
     pub max_saved_output: Option<u64>,
+    pub background: Option<BackgroundConfig>,
+}
+
+#[derive(Debug, Clone)]
+pub struct BackgroundConfig {
+    pub max_jobs: usize,
+    pub max_duration: Option<Duration>,
+    pub startup_wait: Duration,
+}
+
+impl Default for BackgroundConfig {
+    fn default() -> Self {
+        Self {
+            max_jobs: 8,
+            max_duration: None,
+            startup_wait: Duration::from_secs(2),
+        }
+    }
 }
 
 impl Default for ShellConfig {
@@ -53,6 +72,7 @@ impl Default for ShellConfig {
             default_timeout: None,
             sandbox: None,
             max_saved_output: None,
+            background: None,
             spill_dir: std::env::temp_dir(),
             limits: Limits::default(),
             pty: false,
@@ -98,38 +118,110 @@ struct ShellArgs {
     command: String,
     #[serde(default, deserialize_with = "lenient_opt_u64")]
     timeout: Option<u64>,
+    #[serde(default)]
+    background: bool,
+}
+
+impl ShellTool {
+    async fn call_background(
+        &self,
+        ctx: &ToolContext,
+        config: &BackgroundConfig,
+        command: &str,
+        timeout: Option<Duration>,
+    ) -> Result<ToolOutput> {
+        let scope = ctx
+            .jobs
+            .as_ref()
+            .ok_or_else(|| ToolError::failed("background jobs are not available here"))?;
+        let (program, args) = self.argv(ctx, command);
+        let started = scope.jobs.start(JobSpawn {
+            session: scope.session.clone(),
+            command: command.to_string(),
+            program,
+            args,
+            cwd: ctx.workspace.root().to_path_buf(),
+            env: ctx.env.as_ref().map(|env| env.vars.clone()),
+            redactor: ctx
+                .env
+                .as_ref()
+                .map(|env| env.redactor.clone())
+                .unwrap_or_default(),
+            max_jobs: config.max_jobs,
+            max_duration: timeout.or(config.max_duration),
+            max_output: self.config.max_saved_output,
+        })?;
+        let id = started.id;
+        let waited = tokio::select! {
+            info = scope.jobs.wait(id, config.startup_wait) => info,
+            _ = ctx.cancel.cancelled() => None,
+        };
+        let ended = waited
+            .filter(|info| !info.is_running())
+            .and_then(|_| scope.jobs.claim(id));
+        let (content, is_error) = match ended {
+            Some(info) => {
+                let output = scope.jobs.tail(id, self.config.limits);
+                let failed = info.state != loom_proto::JobState::Exited { code: 0 };
+                (job_report(&info, &output), failed)
+            }
+            None => (
+                format!(
+                    "Started job {id} in the background. Its output goes to {}. You will hear when it ends; check it with {JOB_STATUS_TOOL}, or stop it with {JOB_STOP_TOOL}.",
+                    started.log.display()
+                ),
+                false,
+            ),
+        };
+        Ok(ToolOutput {
+            content,
+            is_error,
+            details: ToolDetails::Job { id: Some(id) },
+        })
+    }
 }
 
 #[async_trait]
 impl Tool for ShellTool {
     fn spec(&self) -> ToolSpec {
         let limits = self.config.limits;
+        let mut description = format!(
+            "Run a shell command with {} in the workspace root. Returns combined stdout and stderr. Output is limited to the last {} lines or {}; when it is cut, the full output is saved to a file. {}",
+            self.config.shell.display(),
+            limits.max_lines,
+            format_size(limits.max_bytes as u64),
+            if self.config.pty {
+                "Commands run in a terminal but get no input (stdin is at end of file), so avoid interactive programs."
+            } else {
+                "Commands do not get a terminal or stdin, so avoid interactive programs."
+            }
+        );
+        let mut properties = json!({
+            "command": {
+                "type": "string",
+                "description": "Shell command to run"
+            },
+            "timeout": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Timeout in seconds"
+            }
+        });
+        if self.config.background.is_some() {
+            description.push_str(&format!(
+                " Set background to run a command that takes long or does not end, such as a server or a long build or test run, as a job: the call returns at once with the job's ID and the file its output goes to, and you can go on working. When the job ends, you hear of it in a message with the end of its output. Use {JOB_STATUS_TOOL} to check a job and {JOB_STOP_TOOL} to stop it. Do not end such a command with `&`."
+            ));
+            properties["background"] = json!({
+                "type": "boolean",
+                "description": "Run the command in the background as a job; a timeout then limits how long the job runs"
+            });
+        }
         ToolSpec {
             name: "shell".into(),
-            description: format!(
-                "Run a shell command with {} in the workspace root. Returns combined stdout and stderr. Output is limited to the last {} lines or {}; when it is cut, the full output is saved to a file. {}",
-                self.config.shell.display(),
-                limits.max_lines,
-                format_size(limits.max_bytes as u64),
-                if self.config.pty {
-                    "Commands run in a terminal but get no input (stdin is at end of file), so avoid interactive programs."
-                } else {
-                    "Commands do not get a terminal or stdin, so avoid interactive programs."
-                }
-            ),
+            description,
             parameters: json!({
                 "type": "object",
-                "properties": {
-                    "command": {
-                        "type": "string",
-                        "description": "Shell command to run"
-                    },
-                    "timeout": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "description": "Timeout in seconds"
-                    }
-                },
+                "properties": properties,
                 "required": ["command"]
             }),
         }
@@ -147,6 +239,21 @@ impl Tool for ShellTool {
             ));
         }
         ctx.ensure_not_cancelled()?;
+        if args.background {
+            let Some(background) = &self.config.background else {
+                return Err(ToolError::InvalidArguments(
+                    "background jobs are turned off (tools.shell.background.enabled)".into(),
+                ));
+            };
+            return self
+                .call_background(
+                    ctx,
+                    background,
+                    &args.command,
+                    args.timeout.filter(|s| *s > 0).map(Duration::from_secs),
+                )
+                .await;
+        }
         let _guard = tokio::select! {
             guard = ctx.lock_workspace() => guard,
             _ = ctx.cancel.cancelled() => return Err(ToolError::Cancelled),

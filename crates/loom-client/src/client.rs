@@ -6,10 +6,10 @@ use std::time::Duration;
 use bytes::Bytes;
 use loom_proto::{
     AccountInfo, AgentInfo, ApiError, ClientHello, ClientMessage, Command, ContentPart, Decision,
-    Delivery, EventWindow, History, LoginId, LoginInput, LoginMethod, LoginStarted, ModelInfo,
-    Notice, PROTOCOL_VERSION, Payload, PendingMessage, PolicyAction, ProviderStatus,
-    ReasoningEffort, RequestId, SequencedEvent, ServerMessage, SessionId, SessionInfo, TerminalId,
-    TerminalInfo, TerminalOwner, TunnelId, UsageLimits, decode, encode,
+    Delivery, EventWindow, History, JobId, JobInfo, JobOutput, LoginId, LoginInput, LoginMethod,
+    LoginStarted, ModelInfo, Notice, PROTOCOL_VERSION, Payload, PendingMessage, PolicyAction,
+    ProviderStatus, ReasoningEffort, RequestId, SequencedEvent, ServerMessage, SessionId,
+    SessionInfo, TerminalId, TerminalInfo, TerminalOwner, TunnelId, UsageLimits, decode, encode,
 };
 use loom_transport::{Diagnostics, FrameReceiver, FrameSender, FrameStream};
 use tokio::sync::{mpsc, oneshot};
@@ -894,6 +894,36 @@ impl Client {
     pub async fn terminals(&self) -> Result<Vec<TerminalInfo>> {
         match self.request(Command::ListTerminals).await? {
             Payload::Terminals(terminals) => Ok(terminals),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    pub async fn jobs(&self) -> Result<Vec<JobInfo>> {
+        match self.request(Command::ListJobs).await? {
+            Payload::Jobs(jobs) => Ok(jobs),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    pub async fn stop_job(&self, job: JobId) -> Result<()> {
+        self.ok(Command::StopJob { job }).await
+    }
+
+    pub async fn read_job_output(
+        &self,
+        job: JobId,
+        offset: Option<u64>,
+        max_bytes: u32,
+    ) -> Result<JobOutput> {
+        match self
+            .request(Command::ReadJobOutput {
+                job,
+                offset,
+                max_bytes,
+            })
+            .await?
+        {
+            Payload::JobOutput(output) => Ok(output),
             other => Err(unexpected(other)),
         }
     }

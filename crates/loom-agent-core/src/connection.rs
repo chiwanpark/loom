@@ -3,9 +3,9 @@ use std::sync::{Arc, Mutex};
 
 use loom_llm::ProviderId;
 use loom_proto::{
-    AgentInfo, ApiError, ClientHello, ClientMessage, Command, ErrorCode, FileDiff, LoginPrompt,
-    ModelInfo, Notice, PROTOCOL_VERSION, Payload, RequestId, SequencedEvent, ServerHello,
-    ServerMessage, SessionId, TerminalClient, TerminalOwner,
+    AgentInfo, ApiError, ClientHello, ClientMessage, Command, ErrorCode, FileDiff, JobId,
+    LoginPrompt, MAX_FILE_CHUNK, ModelInfo, Notice, PROTOCOL_VERSION, Payload, RequestId,
+    SequencedEvent, ServerHello, ServerMessage, SessionId, TerminalClient, TerminalOwner,
 };
 use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinHandle;
@@ -174,6 +174,10 @@ impl Connection {
             self.tasks.push(tokio::spawn(forward_terminals(
                 self.agent.clone(),
                 self.connection_id,
+                self.out.clone(),
+            )));
+            self.tasks.push(tokio::spawn(forward_jobs(
+                self.agent.clone(),
                 self.out.clone(),
             )));
         }
@@ -479,6 +483,31 @@ impl Connection {
                 let terminals = self.agent.terminals().list(self.connection_id);
                 self.respond(id, Ok(Payload::Terminals(terminals))).await;
             }
+            Command::ListJobs => {
+                let jobs = self.agent.jobs().list(None);
+                self.respond(id, Ok(Payload::Jobs(jobs))).await;
+            }
+            Command::StopJob { job } => {
+                let result = job_result(&self.agent, job, |jobs| jobs.stop(job, None).map(drop))
+                    .map(|()| Payload::Ok);
+                self.respond(id, result).await;
+            }
+            Command::ReadJobOutput {
+                job,
+                offset,
+                max_bytes,
+            } => {
+                let agent = self.agent.clone();
+                let max_bytes = max_bytes.min(MAX_FILE_CHUNK);
+                self.spawn_reply(id, async move {
+                    tokio::task::spawn_blocking(move || {
+                        job_result(&agent, job, |jobs| jobs.read_output(job, offset, max_bytes))
+                            .map(Payload::JobOutput)
+                    })
+                    .await
+                    .unwrap_or_else(|err| Err(ApiError::new(ErrorCode::Internal, err.to_string())))
+                });
+            }
             Command::ListPorts => {
                 let out = self.out.clone();
                 self.tasks.push(tokio::spawn(async move {
@@ -731,6 +760,9 @@ impl Connection {
             | Command::CloseTerminal { .. }
             | Command::AttachTerminal { .. }
             | Command::ListTerminals
+            | Command::ListJobs
+            | Command::StopJob { .. }
+            | Command::ReadJobOutput { .. }
             | Command::ListPorts
             | Command::OpenTunnel { .. }
             | Command::TunnelData { .. }
@@ -943,6 +975,40 @@ async fn slow_command(
             ErrorCode::Internal,
             "command routed to the wrong handler",
         )),
+    }
+}
+
+fn job_result<T>(
+    agent: &Agent,
+    job: JobId,
+    work: impl FnOnce(&loom_tools::jobs::Jobs) -> loom_tools::Result<T>,
+) -> Result<T, ApiError> {
+    let jobs = agent.jobs();
+    if jobs.get(job).is_none() {
+        return Err(ApiError::new(
+            ErrorCode::NotFound,
+            format!("there is no job {job}"),
+        ));
+    }
+    work(jobs).map_err(|err| ApiError::new(ErrorCode::Conflict, err.to_string()))
+}
+
+async fn forward_jobs(agent: Agent, out: mpsc::Sender<ServerMessage>) {
+    let mut changes = agent.jobs().subscribe();
+    let mut sent = None;
+    loop {
+        changes.borrow_and_update();
+        let jobs = agent.jobs().list(None);
+        if sent.as_ref() != Some(&jobs) {
+            let notice = Notice::JobsChanged(jobs.clone());
+            if out.send(ServerMessage::Notice(notice)).await.is_err() {
+                return;
+            }
+            sent = Some(jobs);
+        }
+        if changes.changed().await.is_err() {
+            return;
+        }
     }
 }
 

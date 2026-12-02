@@ -4,9 +4,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use loom_proto::{
-    ContentPart, Decision, Delivery, EventWindow, History, PendingMessage, ReasoningEffort,
-    SequencedEvent, SessionEvent, SessionInfo, SessionState, ToolCall, ToolResult, TurnOutcome,
-    Usage, UsageSoFar, apply_pending,
+    ContentPart, Decision, Delivery, EventWindow, History, JobInfo, JobState, PendingMessage,
+    ReasoningEffort, SequencedEvent, SessionEvent, SessionInfo, SessionState, ToolCall, ToolResult,
+    TurnOutcome, Usage, UsageSoFar, apply_pending,
 };
 
 pub const MAX_TOOL_OUTPUT: usize = 256 * 1024;
@@ -647,6 +647,15 @@ impl<I> Conversation<I> {
                 self.notice(NoticeKind::Info, model_changed(model, *reasoning));
             }
             SessionEvent::Cleared => self.clear_items(),
+            SessionEvent::JobFinished { job, .. } => {
+                self.finish_streaming();
+                let kind = if job.state == (JobState::Exited { code: 0 }) {
+                    NoticeKind::Info
+                } else {
+                    NoticeKind::Warning
+                };
+                self.notice(kind, job_finished(job));
+            }
             // Kept above.
             SessionEvent::PendingAdded { .. }
             | SessionEvent::PendingRemoved { .. }
@@ -709,6 +718,26 @@ fn model_changed(model: &str, reasoning: ReasoningEffort) -> String {
     }
     let effort = crate::labels::reasoning_label(reasoning).to_lowercase();
     format!("Switched to {model} with {effort} reasoning effort.")
+}
+
+pub fn job_state_label(job: &JobInfo) -> String {
+    match job.state {
+        JobState::Running => "running".into(),
+        JobState::Exited { code } => format!("exit code {code}"),
+        JobState::Signaled { signal } => format!("killed by signal {signal}"),
+        JobState::Stopped => "stopped".into(),
+        JobState::TimedOut => "stopped at its time limit".into(),
+        JobState::Lost => "lost".into(),
+    }
+}
+
+fn job_finished(job: &JobInfo) -> String {
+    format!(
+        "Background job {} ended ({}): {}",
+        job.id,
+        job_state_label(job),
+        job.command.lines().next().unwrap_or_default()
+    )
 }
 
 pub fn short_id(id: &str) -> String {
