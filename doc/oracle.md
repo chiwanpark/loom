@@ -138,7 +138,7 @@ Thus, many agents and devices behind one public IP address do not share one limi
 
 ## Codespace limits
 
-Each host has these limits. Set them in **Settings > Hosts > Limits…** of the desktop app.
+Each host has these limits. Set them with **Limits…** in the **⋯** menu of the host on the **Hosts** page of the desktop app settings.
 
 | Limit | Meaning |
 | --- | --- |

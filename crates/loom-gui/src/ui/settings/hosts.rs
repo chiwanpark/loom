@@ -1,9 +1,10 @@
 use gpui::{
-    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString, Styled,
-    Window, div, prelude::FluentBuilder,
+    AnyElement, App, ClickEvent, Context, InteractiveElement, IntoElement, ParentElement,
+    SharedString, Styled, Window, div, prelude::FluentBuilder,
 };
-use gpui_component::button::ButtonVariants;
-use gpui_component::{ActiveTheme, Disableable, h_flex, v_flex};
+use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_component::{ActiveTheme, Disableable, IconName, Sizable, h_flex, v_flex};
 use loom_client::oracle_proto::{
     DockerSettings, Environment, Host, HostCheckStatus, HostLimits, Role,
 };
@@ -20,13 +21,28 @@ use super::{SettingsView, card, danger, detail, empty, header, now_unix, small_b
 use crate::ui::component_update;
 use crate::ui::notify;
 
-fn report_line(host: &Host) -> Option<String> {
+fn summary_line(host: &Host) -> String {
+    let mut parts = vec![format!(
+        "{} codespace{}, {} running",
+        host.codespaces,
+        if host.codespaces == 1 { "" } else { "s" },
+        host.running
+    )];
+    match &host.report {
+        Some(report) => {
+            parts.push(format!("{} driver", report.driver));
+            parts.push(format!("{} CPUs", report.cpus));
+            parts.push(format_memory(report.memory_mib));
+            parts.push(format!("loom-host {}", report.version));
+        }
+        None => parts.push("no report yet".to_owned()),
+    }
+    parts.join(" · ")
+}
+
+fn report_details(host: &Host) -> Option<String> {
     let report = host.report.as_ref()?;
-    let mut parts = vec![
-        format!("{} driver", report.driver),
-        format!("{} CPUs", report.cpus),
-        format_memory(report.memory_mib),
-    ];
+    let mut parts = Vec::new();
     parts.extend(
         report
             .storage_driver
@@ -40,8 +56,7 @@ fn report_line(host: &Host) -> Option<String> {
             .max_codespaces
             .map(|n| format!("at most {n} codespaces")),
     );
-    parts.push(format!("loom-host {}", report.version));
-    Some(parts.join(" · "))
+    (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
 fn environment_line(environment: &Environment) -> String {
@@ -359,18 +374,86 @@ impl SettingsView {
         );
     }
 
+    fn toggle_host(&mut self, name: &str, cx: &mut Context<Self>) {
+        if !self.expanded_hosts.remove(name) {
+            self.expanded_hosts.insert(name.to_owned());
+        }
+        cx.notify();
+    }
+
+    fn render_host_menu(&self, ix: usize, host: &Host, cx: &mut Context<Self>) -> AnyElement {
+        let this = cx.entity().downgrade();
+        let host = host.clone();
+        let can_check = host.connected && !self.is_busy(&format!("check:{}", host.name));
+        Button::new(SharedString::from(format!("host-menu-{ix}")))
+            .ghost()
+            .xsmall()
+            .icon(IconName::Ellipsis)
+            .tooltip("Host actions")
+            .dropdown_menu(move |menu, _, _| {
+                let action =
+                    |run: fn(&mut SettingsView, &Host, &mut Window, &mut Context<SettingsView>)| {
+                        let this = this.clone();
+                        let host = host.clone();
+                        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                            let _ = this.update(cx, |view, cx| run(view, &host, window, cx));
+                        }
+                    };
+                menu.item(
+                    PopupMenuItem::new("Check with Docker")
+                        .disabled(!can_check)
+                        .on_click(action(|view, host, window, cx| {
+                            view.check_host(host.name.clone(), true, window, cx)
+                        })),
+                )
+                .separator()
+                .item(PopupMenuItem::new("Environment…").on_click(action(Self::edit_environment)))
+                .item(PopupMenuItem::new("Setup script").on_click(action(Self::open_script)))
+                .item(PopupMenuItem::new("SSH destination…").on_click(action(Self::edit_ssh)))
+                .item(PopupMenuItem::new("Limits…").on_click(action(Self::edit_limits)))
+                .separator()
+                .item(PopupMenuItem::new("Remove host…").on_click(action(
+                    |view, host, window, cx| view.remove_host(host.name.clone(), window, cx),
+                )))
+            })
+            .into_any_element()
+    }
+
     fn render_host(&self, ix: usize, host: &Host, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let now = now_unix();
         let name = host.name.clone();
         let checking = self.is_busy(&format!("check:{name}"));
         let update = component_update::host_outdated(host);
+        let expanded = self.expanded_hosts.contains(&name);
         let mut el = card(cx)
             .debug_selector(move || format!("settings-host-{ix}"))
             .child(
                 h_flex()
                     .gap_2()
-                    .flex_wrap()
+                    .child({
+                        let name = name.clone();
+                        div()
+                            .debug_selector(move || format!("host-details-{ix}"))
+                            .child(
+                                Button::new(SharedString::from(format!("host-details-{ix}")))
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(if expanded {
+                                        IconName::ChevronDown
+                                    } else {
+                                        IconName::ChevronRight
+                                    })
+                                    .tooltip(if expanded {
+                                        "Hide details"
+                                    } else {
+                                        "Show details"
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.toggle_host(&name, cx)
+                                    })),
+                            )
+                    })
                     .child(
                         h_flex()
                             .flex_1()
@@ -418,100 +501,84 @@ impl SettingsView {
                                 this.check_host(name.clone(), false, window, cx)
                             }))
                     })
-                    .child({
-                        let name = name.clone();
-                        small_button(
-                            SharedString::from(format!("check-docker-{ix}")),
-                            "Check with Docker",
-                        )
-                        .disabled(!host.connected || checking)
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                this.check_host(name.clone(), true, window, cx)
-                            },
-                        ))
-                    })
-                    .child({
-                        let host = host.clone();
-                        small_button(
-                            SharedString::from(format!("environment-{ix}")),
-                            "Environment…",
-                        )
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| this.edit_environment(&host, window, cx),
-                        ))
-                    })
-                    .child({
-                        let host = host.clone();
-                        small_button(
-                            SharedString::from(format!("setup-script-{ix}")),
-                            "Setup script",
-                        )
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| this.open_script(&host, window, cx),
-                        ))
-                    })
-                    .child({
-                        let host = host.clone();
-                        small_button(SharedString::from(format!("ssh-{ix}")), "SSH…").on_click(
-                            cx.listener(move |this, _, window, cx| {
-                                this.edit_ssh(&host, window, cx)
-                            }),
-                        )
-                    })
-                    .child({
-                        let host = host.clone();
-                        small_button(SharedString::from(format!("limits-{ix}")), "Limits…")
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.edit_limits(&host, window, cx)
-                            }))
-                    })
-                    .child({
-                        let name = name.clone();
-                        small_button(SharedString::from(format!("remove-host-{ix}")), "Remove…")
-                            .danger()
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.remove_host(name.clone(), window, cx)
-                            }))
-                    }),
-            );
-        let mut facts = Vec::new();
-        if let Some(line) = report_line(host) {
-            facts.push(line);
-        } else {
-            facts.push("No report yet. The host sends one when it connects.".to_owned());
+                    .child(self.render_host_menu(ix, host, cx)),
+            )
+            .child(detail(summary_line(host), cx));
+        for reach in &host.reach {
+            if let Some(error) = &reach.error {
+                el = el.child(danger(
+                    format!("Cannot reach the Git provider {}: {error}", reach.name),
+                    cx,
+                ));
+            }
         }
-        facts.push(format!(
-            "{} open codespace{} · {} running · added {}",
-            host.codespaces,
-            if host.codespaces == 1 { "" } else { "s" },
-            host.running,
-            age(now, host.added_at)
-        ));
+        let checked = host.checked_at.map(|t| age(now, t));
+        if expanded {
+            el = el.child(self.render_host_details(ix, host, checked, cx));
+        } else {
+            for check in &host.checks {
+                let text = format!("{}: {}", check.name, check.detail);
+                match check.status {
+                    HostCheckStatus::Ok => {}
+                    HostCheckStatus::Warning | HostCheckStatus::Unknown => {
+                        el = el.child(warning(text, cx))
+                    }
+                    HostCheckStatus::Failed => el = el.child(danger(text, cx)),
+                }
+            }
+            if !host.checks.is_empty() && check_problems(&host.checks) == 0 {
+                el = el.child(detail(
+                    match &checked {
+                        Some(checked) => format!("Passed all checks, {checked}."),
+                        None => "Passed all checks.".to_owned(),
+                    },
+                    cx,
+                ));
+            }
+        }
+        if let Some(script) = self.render_script(ix, &name, cx) {
+            el = el.child(script);
+        }
+        el.into_any_element()
+    }
+
+    fn render_host_details(
+        &self,
+        ix: usize,
+        host: &Host,
+        checked: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let now = now_unix();
+        let mut facts = Vec::new();
+        facts.extend(report_details(host));
+        facts.push(format!("Added {}", age(now, host.added_at)));
         facts.push(format!("Limits: {}", limits_line(&host.limits)));
         facts.push(match &host.ssh {
             Some(ssh) => format!("SSH destination {ssh}"),
             None => "No SSH destination".to_owned(),
         });
-        facts.push(environment_line(&host.environment));
+        facts.push(format!(
+            "Environment: {}",
+            environment_line(&host.environment)
+        ));
+        let mut el = v_flex().gap_1().pt_1();
         for fact in facts {
             el = el.child(detail(fact, cx));
         }
         for reach in &host.reach {
-            el = el.child(match &reach.error {
-                None => detail(format!("Reaches the Git provider {}.", reach.name), cx),
-                Some(error) => danger(
-                    format!("Cannot reach the Git provider {}: {error}", reach.name),
+            if reach.error.is_none() {
+                el = el.child(detail(
+                    format!("Reaches the Git provider {}.", reach.name),
                     cx,
-                ),
-            });
+                ));
+            }
         }
         if !host.checks.is_empty() {
-            let checked = host
-                .checked_at
-                .map(|t| format!("Checks, {}:", age(now, t)))
+            let title = checked
+                .map(|t| format!("Checks, {t}:"))
                 .unwrap_or_else(|| "Checks:".to_owned());
-            el = el.child(div().pt_1().text_xs().child(checked));
+            el = el.child(div().pt_1().text_xs().child(title));
             for check in &host.checks {
                 let text = format!("{} · {}: {}", check.status, check.name, check.detail);
                 el = el.child(match check.status {
@@ -524,7 +591,22 @@ impl SettingsView {
         let link = self.link.read(cx);
         let volumes = volumes_on_host(&link.config.volumes, &host.name);
         if !volumes.is_empty() {
-            el = el.child(div().pt_1().text_xs().child("Volumes on this host:"));
+            el = el.child(
+                h_flex()
+                    .pt_1()
+                    .gap_2()
+                    .child(div().text_xs().child("Volumes on this host:"))
+                    .child(
+                        Button::new(SharedString::from(format!("refresh-sizes-{ix}")))
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::RefreshCw)
+                            .tooltip("Read volume sizes")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.load_host_sizes(window, cx)),
+                            ),
+                    ),
+            );
             let sizes = self.host_sizes.get(&host.name);
             for volume in volumes {
                 let size = match sizes {
@@ -542,12 +624,16 @@ impl SettingsView {
                 el = el.child(detail(text, cx));
             }
         }
-        if let Some(file) = self.scripts.get(&host.name) {
-            let dirty = file.is_dirty(cx);
-            let saving = self.is_busy(&format!("script:{name}"));
-            let (save, close) = (name.clone(), name.clone());
-            el = el.child(
-                v_flex()
+        el.into_any_element()
+    }
+
+    fn render_script(&self, ix: usize, name: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let file = self.scripts.get(name)?;
+        let dirty = file.is_dirty(cx);
+        let saving = self.is_busy(&format!("script:{name}"));
+        let (save, close) = (name.to_owned(), name.to_owned());
+        Some(
+            v_flex()
                     .pt_2()
                     .gap_1()
                     .child(
@@ -579,10 +665,9 @@ impl SettingsView {
                     .child(detail(
                         "The host runs this script as root in a new instance when it builds the codespace image.",
                         cx,
-                    )),
-            );
-        }
-        el.into_any_element()
+                    ))
+                .into_any_element(),
+        )
     }
 
     pub(super) fn render_hosts(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -593,13 +678,10 @@ impl SettingsView {
                 cx.listener(|this, _, window, cx| this.create_pairing(Role::Host, window, cx)),
             )
             .into_any_element();
-        let refresh = small_button("refresh-sizes", "Read volume sizes")
-            .on_click(cx.listener(|this, _, window, cx| this.load_host_sizes(window, cx)))
-            .into_any_element();
         let mut page = v_flex().gap_2().child(header(
             "Hosts",
-            "The machines that run codespaces. Each host runs loom-host. Its local rules stay in the file on the host.",
-            vec![refresh, add],
+            "The machines that run codespaces with loom-host. The local rules of a host stay in the file on the host.",
+            vec![add],
             cx,
         ));
         if let Some(pairing) = self.render_pairing(Role::Host, cx) {
