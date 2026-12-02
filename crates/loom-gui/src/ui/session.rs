@@ -21,6 +21,7 @@ use crate::ui::dialogs;
 use crate::ui::messages::{self, MessageList, MessagesEvent};
 use crate::ui::notify;
 
+pub(crate) const CONTEXT: &str = "Composer";
 const PLACEHOLDER: &str = "Ask the agent… (Enter to send, Shift+Enter for a new line)";
 const BUSY_PLACEHOLDER: &str =
     "Ask the agent… (Enter to queue for the next turn, Ctrl+Enter to steer this one)";
@@ -957,6 +958,7 @@ impl Render for SessionView {
             .child(messages::pane(&self.messages, cx))
             .child(
                 v_flex()
+                    .key_context(CONTEXT)
                     .w_full()
                     .p_3()
                     .gap_2()
@@ -1207,6 +1209,26 @@ mod tests {
             assert_eq!(
                 input.read_with(cx, |input, _| input.value().to_string()),
                 "first\n\nthen this"
+            );
+        }
+
+        #[gpui::test]
+        fn alt_arrows_move_the_cursor_by_word(cx: &mut TestAppContext) {
+            let agent = TestAgent::start();
+            let (view, _, cx) = open(&agent, cx);
+            let input = view.read_with(cx, |view, _| view.input.clone());
+            input.update_in(cx, |input, window, cx| {
+                input.set_value("one two three", window, cx);
+                input.focus(window, cx);
+            });
+            cx.run_until_parked();
+            cx.simulate_keystrokes("ctrl-end alt-left alt-left");
+            cx.simulate_input("X");
+            cx.simulate_keystrokes("alt-right");
+            cx.simulate_input("Y");
+            assert_eq!(
+                input.read_with(cx, |input, _| input.value().to_string()),
+                "one XtwoY three"
             );
         }
     }

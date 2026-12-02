@@ -27,6 +27,7 @@ The client reads `~/.config/loom/client.yaml`. It has these sections:
 | `ctrl-b` | Show or hide the Codespaces panel |
 | `ctrl-shift-b` / `ctrl-shift-n` / `ctrl-shift-t` | Codespaces panel / notes of the agent / tasks of the session |
 | `enter` / `ctrl-enter` during a turn | Queue the message for the next turn / steer the running turn with it |
+| `alt-left` / `alt-right` (or `ctrl-left` / `ctrl-right`) in the message box | Move the cursor to the previous / next word. Add `shift` to select. |
 | `ctrl-shift-e` / `ctrl-shift-g` | Workspace files / git changes |
 | `ctrl-tab` / `ctrl-shift-tab` (or `ctrl-pagedown` / `ctrl-pageup`) | Next / previous tab in the pane |
 | `alt-1` … `alt-8` / `alt-9` | Tab 1 to 8 / the last tab in the pane |

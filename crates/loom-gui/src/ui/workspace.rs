@@ -13,6 +13,7 @@ use gpui::{
     prelude::FluentBuilder, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::input::{MoveToNextWord, MoveToPreviousWord};
 use gpui_component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
 use gpui_component::spinner::Spinner;
 use gpui_component::tooltip::Tooltip;
@@ -155,6 +156,7 @@ const OUTSIDE_TERMINAL: &str = "Workspace && !Terminal";
 const DROP_TARGET_SIZE: f32 = 0.2;
 
 pub fn bind_keys(overrides: &BTreeMap<String, String>, cx: &mut App) {
+    let composer_input = format!("{} > Input", crate::ui::session::CONTEXT);
     cx.bind_keys([
         KeyBinding::new("ctrl-b", ToggleCodespaces, Some(OUTSIDE_TERMINAL)),
         KeyBinding::new("ctrl-alt-b", ToggleRightDock, Some(CONTEXT)),
@@ -207,6 +209,8 @@ pub fn bind_keys(overrides: &BTreeMap<String, String>, cx: &mut App) {
         KeyBinding::new("alt-z", ToggleLineWrap, Some(OUTSIDE_TERMINAL)),
         KeyBinding::new("ctrl-s", Save, Some(crate::ui::file_view::CONTEXT)),
         KeyBinding::new("ctrl-s", Save, Some(crate::ui::notes_view::CONTEXT)),
+        KeyBinding::new("alt-left", MoveToPreviousWord, Some(&composer_input)),
+        KeyBinding::new("alt-right", MoveToNextWord, Some(&composer_input)),
     ]);
     let mut custom = Vec::new();
     for (keys, name) in overrides {
