@@ -19,6 +19,7 @@ gpui_kit_assets::icon_assets!(
         Activity,
         Archive,
         ArchiveRestore,
+        Box,
         Brain,
         Circle,
         CircleDot,
@@ -47,6 +48,7 @@ gpui_kit_assets::icon_assets!(
         ImagePlus,
         KeyRound,
         MessageSquareCode,
+        MessageSquareOff,
         MonitorSmartphone,
         Palette,
         Pencil,
@@ -63,7 +65,9 @@ gpui_kit_assets::icon_assets!(
         Undo2,
         Unplug,
         Upload,
-        WandSparkles
+        Variable,
+        WandSparkles,
+        Wrench
     ]
 );
 

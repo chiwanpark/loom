@@ -9,7 +9,8 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{EditorState, Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
-use gpui_component::{ActiveTheme, Disableable, Selectable, Sizable, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Disableable, Icon, Selectable, Sizable, h_flex, v_flex};
+use gpui_kit_assets::IconName;
 use loom_config::{ConfigDocument, PolicyRule, valid_secret_file_path, valid_variable_name};
 use loom_view_model::agent_settings::{self as settings, Field, Kind, POLICY_ACTIONS, SECTIONS};
 use serde_json::Value;
@@ -52,6 +53,24 @@ fn option_label(option: &str, default: Option<&str>) -> String {
 
 fn id(prefix: &str, key: impl std::fmt::Display) -> SharedString {
     SharedString::from(format!("agent-{prefix}-{key}"))
+}
+
+fn section_icon(id: &str) -> IconName {
+    match id {
+        "model" => IconName::Bot,
+        "policy" => IconName::ShieldCheck,
+        "instructions" => IconName::ScrollText,
+        "tools" => IconName::Wrench,
+        "web_search" => IconName::Globe,
+        "comment_guard" => IconName::MessageSquareOff,
+        "environment" => IconName::Variable,
+        "git" => IconName::GitBranch,
+        "sandbox" => IconName::Box,
+        "context" => IconName::Gauge,
+        "terminal" => IconName::SquareTerminal,
+        "telemetry" => IconName::Activity,
+        _ => IconName::SlidersHorizontal,
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -880,10 +899,17 @@ impl Render for AgentForm {
             nav = nav.child(
                 Button::new(id("section", section.id))
                     .ghost()
-                    .xsmall()
+                    .small()
                     .w_full()
-                    .justify_start()
-                    .label(section.title)
+                    .accessibility_label(section.title)
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_2()
+                            .child(Icon::new(section_icon(section.id)).small())
+                            .child(div().min_w_0().text_ellipsis().child(section.title)),
+                    )
                     .selected(ix == self.section)
                     .on_click(cx.listener(move |form, _, _, cx| {
                         form.section = ix;
@@ -924,6 +950,13 @@ mod tests {
 
     use super::*;
     use crate::oracle::tests::{TestOracle, wait};
+
+    #[test]
+    fn every_section_has_its_own_icon() {
+        for section in SECTIONS {
+            assert_ne!(section_icon(section.id), IconName::SlidersHorizontal);
+        }
+    }
 
     #[gpui::test]
     fn the_form_names_the_secrets_and_the_rules(cx: &mut TestAppContext) {
