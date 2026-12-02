@@ -6,7 +6,7 @@ use common::{Harness, Script, calls, collect_until, run_turn, test_config, text}
 use loom_config::PolicyAction;
 use loom_llm::{InputContent, Message};
 use loom_proto::{JobState, SessionEvent, TurnOutcome};
-use loom_tools::jobs::JOB_NOTICE_PREFIX;
+use loom_tools::jobs::{JOB_NOTICE_PREFIX, JOB_REMINDER_PREFIX};
 use serde_json::json;
 
 fn background(id: &str, command: &str) -> Script {
@@ -235,4 +235,47 @@ async fn the_agent_stops_its_jobs_when_it_stops() {
     assert_eq!(job.state, JobState::Stopped);
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(h.provider.requests().len(), 2);
+}
+
+#[tokio::test]
+async fn a_compacted_context_tells_the_model_about_running_jobs() {
+    let mut config = test_config(PolicyAction::Allow);
+    config.context.window_tokens = Some(1000);
+    config.context.compaction_threshold = 0.5;
+    let mut started = text("started");
+    if let Script::Reply(message) = &mut started {
+        message.usage.input = 900;
+    }
+    let h = Harness::new(
+        config,
+        vec![
+            background("c1", "sleep 30"),
+            started,
+            text("SUMMARY: a server runs"),
+            text("still there"),
+        ],
+    );
+    let session = h.agent.create_session(None).unwrap();
+    let mut sub = session.subscribe(None);
+    run_turn(&session, &mut sub, "serve").await;
+    let events = run_turn(&session, &mut sub, "continue").await;
+    assert!(events.iter().any(|e| matches!(
+        e,
+        SessionEvent::ContextCompacted {
+            summarized: true,
+            ..
+        }
+    )));
+    let requests = h.provider.requests();
+    assert_eq!(requests.len(), 4);
+    let Message::User { content } = &requests[3].messages[0] else {
+        panic!("the summary is not the user's");
+    };
+    let InputContent::Text { text: summary } = &content[0] else {
+        panic!("the summary is not text");
+    };
+    assert!(summary.contains("SUMMARY: a server runs"), "{summary}");
+    assert!(summary.contains(JOB_REMINDER_PREFIX), "{summary}");
+    assert!(summary.contains("Job 1: sleep 30"), "{summary}");
+    h.agent.shutdown().await;
 }

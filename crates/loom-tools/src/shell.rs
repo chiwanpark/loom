@@ -15,7 +15,7 @@ use tokio::time::{Instant, sleep_until};
 
 use crate::env::{Redactor, StreamRedactor};
 use crate::error::{Result, ToolError};
-use crate::jobs::{JOB_STATUS_TOOL, JOB_STOP_TOOL, JobSpawn, job_report};
+use crate::jobs::{JOB_STARTED_PREFIX, JOB_STATUS_TOOL, JOB_STOP_TOOL, JobSpawn, job_report};
 use crate::pty::{PtyExit, PtyProcess, PtySpawn};
 use crate::sandbox::SandboxLauncher;
 use crate::tool::{
@@ -167,7 +167,7 @@ impl ShellTool {
             }
             None => (
                 format!(
-                    "Started job {id} in the background. Its output goes to {}. You will hear when it ends; check it with {JOB_STATUS_TOOL}, or stop it with {JOB_STOP_TOOL}.",
+                    "{JOB_STARTED_PREFIX}{id} in the background. Its output goes to {}. You will hear when it ends; check it with {JOB_STATUS_TOOL}, or stop it with {JOB_STOP_TOOL}.",
                     started.log.display()
                 ),
                 false,

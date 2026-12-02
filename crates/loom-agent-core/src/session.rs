@@ -13,7 +13,9 @@ use loom_proto::{
     SessionId, SessionInfo, SessionState, Task, TaskChange, TasksContent, ToolCall, ToolResult,
     TurnOutcome,
 };
-use loom_tools::jobs::{JOB_NOTICE_PREFIX, JobScope, Jobs, NOTICE_LIMITS, job_notice, job_report};
+use loom_tools::jobs::{
+    JOB_NOTICE_PREFIX, JobScope, Jobs, NOTICE_LIMITS, job_notice, job_reminder, job_report,
+};
 use loom_tools::{FileTracker, TasksAccess, ToolContext, ToolError, ToolSpec, Workspace};
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -262,6 +264,19 @@ impl Core {
             self.emit(SessionEvent::JobFinished { job, output });
         }
         true
+    }
+
+    fn job_reminder(&self) -> Option<String> {
+        let running: Vec<JobInfo> = self
+            .jobs
+            .list(Some(&self.id))
+            .into_iter()
+            .filter(JobInfo::is_running)
+            .collect();
+        if running.is_empty() {
+            return None;
+        }
+        Some(job_reminder(&running))
     }
 
     fn can_run(&self) -> bool {
@@ -1200,11 +1215,12 @@ async fn compact(
                     {
                         let mut state = core.lock();
                         if state.history.len() >= split {
-                            compaction::apply_summary(
-                                &mut state.history,
-                                split,
-                                message.text().trim(),
-                            );
+                            let mut summary = message.text().trim().to_owned();
+                            if let Some(reminder) = core.job_reminder() {
+                                summary.push_str("\n\n");
+                                summary.push_str(&reminder);
+                            }
+                            compaction::apply_summary(&mut state.history, split, &summary);
                         }
                         state.context_tokens = None;
                         core.notes.unsee(&core.id);

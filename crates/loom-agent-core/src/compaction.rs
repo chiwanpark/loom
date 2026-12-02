@@ -1,4 +1,5 @@
 use loom_llm::{CompletionRequest, InputContent, Message};
+use loom_tools::jobs::JOB_STARTED_PREFIX;
 
 use crate::skills::{CONTENT_START, loaded_instructions};
 
@@ -71,6 +72,11 @@ fn is_skill(message: &Message) -> bool {
         && texts(message).any(|text| text.starts_with(CONTENT_START))
 }
 
+fn is_job_start(message: &Message) -> bool {
+    matches!(message, Message::ToolResult { .. })
+        && texts(message).any(|text| text.starts_with(JOB_STARTED_PREFIX))
+}
+
 fn elidable(history: &[Message]) -> Vec<usize> {
     let results: Vec<usize> = history
         .iter()
@@ -78,6 +84,7 @@ fn elidable(history: &[Message]) -> Vec<usize> {
         .filter(|(_, m)| match m {
             Message::ToolResult { content, .. } => {
                 !is_skill(m)
+                    && !is_job_start(m)
                     && !content.iter().all(|part| match part {
                         InputContent::Text { text } => text == ELIDED,
                         _ => false,
@@ -198,6 +205,24 @@ mod tests {
         }
         assert_eq!(elide_tool_results(&mut history), 2);
         assert_eq!(history[1], skill("s", "pdf", "PDF RULES"));
+    }
+
+    #[test]
+    fn job_starts_are_not_elided() {
+        let started = Message::ToolResult {
+            call_id: "j".into(),
+            tool_name: "shell".into(),
+            content: vec![InputContent::text(format!(
+                "{JOB_STARTED_PREFIX}1 in the background."
+            ))],
+            is_error: false,
+        };
+        let mut history = vec![user("go"), started.clone()];
+        for i in 0..6 {
+            history.push(result(&format!("c{i}")));
+        }
+        assert_eq!(elide_tool_results(&mut history), 2);
+        assert_eq!(history[1], started);
     }
 
     #[test]
