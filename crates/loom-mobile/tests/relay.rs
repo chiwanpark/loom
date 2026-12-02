@@ -236,9 +236,21 @@ impl Host {
         self.relay.cancel();
     }
 
-    /// Starts the relay again on its old address.
+    /// Starts the relay again on its old address. The stopped relay closes
+    /// its listener in its own task, maybe after the phone saw the link
+    /// drop, so the address can be in use for a moment.
     async fn restart_relay(&mut self) {
-        let listener = tokio::net::TcpListener::bind(self.addr).await.unwrap();
+        let deadline = tokio::time::Instant::now() + WAIT;
+        let listener = loop {
+            match tokio::net::TcpListener::bind(self.addr).await {
+                Ok(listener) => break listener,
+                Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => {
+                    assert!(tokio::time::Instant::now() < deadline, "{err}");
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                Err(err) => panic!("cannot listen on {}: {err}", self.addr),
+            }
+        };
         (self.relay, self.relay_server) = serve_relay(listener, &self.identity, self.push.clone());
     }
 }
