@@ -30,7 +30,8 @@ use crate::events::{EventHub, Subscription};
 use crate::harmful;
 use crate::instructions::{PromptInputs, SystemPrompt, build_system_prompt};
 use crate::metrics::Metrics;
-use crate::notes::{AgentNotes, NOTES_READ_TOOL};
+use crate::notes::{AgentNotes, NOTES_EDIT_TOOL, NOTES_READ_TOOL, NOTES_WRITE_TOOL};
+use crate::notes_cleanup::CleanupInput;
 use crate::observer::SessionObserver;
 use crate::policy::{self, SessionPolicy};
 use crate::runtime::{Runtime, RuntimeCell};
@@ -66,6 +67,7 @@ struct State {
     next_pending: u64,
     comment_guard: bool,
     job_notices: Vec<(JobId, String)>,
+    wrote_notes: bool,
 }
 
 /// What became of a message sent to a session.
@@ -165,6 +167,7 @@ impl Core {
                     last_used: state.last_used.clone(),
                     pending: state.pending.clone(),
                     comment_guard: state.comment_guard,
+                    wrote_notes: state.wrote_notes,
                 },
             );
         }
@@ -458,6 +461,7 @@ impl Session {
                     pending: state.pending,
                     comment_guard: state.comment_guard,
                     job_notices: Vec::new(),
+                    wrote_notes: state.wrote_notes,
                 }),
                 runtime: params.runtime,
                 workspace: params.workspace,
@@ -622,6 +626,23 @@ impl Session {
             state.job_notices.push((job.id, output));
         }
         self.core.start_job_turn();
+    }
+
+    pub(crate) fn take_notes_cleanup(&self) -> Option<CleanupInput> {
+        let mut state = self.core.lock();
+        if !state.wrote_notes {
+            return None;
+        }
+        let model = state.model.clone()?;
+        state.wrote_notes = false;
+        let input = CleanupInput {
+            model,
+            title: state.title.clone().or_else(|| title(&state.history)),
+            tasks: state.tasks.tasks.clone(),
+            history: state.history.clone(),
+        };
+        self.core.persist_state(&state);
+        Some(input)
     }
 
     pub fn set_title(&self, title: Option<String>) {
@@ -1124,7 +1145,11 @@ async fn turn_loop(core: &Arc<Core>, cancel: &CancellationToken) -> Result<(), T
             } else {
                 convert::cap_chars(&result.content, max_chars.max(1))
             };
-            core.lock().history.push(Message::ToolResult {
+            let mut state = core.lock();
+            if !result.is_error && (call.name == NOTES_EDIT_TOOL || call.name == NOTES_WRITE_TOOL) {
+                state.wrote_notes = true;
+            }
+            state.history.push(Message::ToolResult {
                 call_id: call.call_id.clone(),
                 tool_name: call.name.clone(),
                 content: vec![loom_llm::InputContent::text(content)],

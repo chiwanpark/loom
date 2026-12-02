@@ -13,6 +13,8 @@ pub mod instructions;
 pub mod metrics;
 pub mod models;
 pub mod notes;
+mod notes_cleanup;
+mod notes_outline;
 pub mod observer;
 pub mod policy;
 pub mod ports;

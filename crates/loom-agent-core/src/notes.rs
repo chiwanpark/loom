@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use async_trait::async_trait;
 use loom_proto::{FileVersion, NotesContent, SessionId};
-use loom_tools::patch::{apply_hunks, parse_hunks};
+use loom_tools::patch::{Hunk, apply_hunks, parse_hunks};
 use loom_tools::{
     NotesAccess, Risk, Tool, ToolContext, ToolDetails, ToolError, ToolOutput, ToolSpec,
 };
@@ -18,6 +18,7 @@ use tokio::sync::broadcast;
 
 use crate::agent::AgentNotice;
 use crate::error::{CoreError, Result};
+use crate::notes_outline;
 use crate::runtime::RuntimeCell;
 use crate::store::EventStore;
 
@@ -36,6 +37,8 @@ pub fn version(text: &str) -> FileVersion {
 }
 
 const LABEL: &str = "the notes";
+
+pub const FULL_READ_BYTES: usize = 8 * 1024;
 
 /// The agent's notes, shared by its sessions.
 pub(crate) struct AgentNotes {
@@ -138,6 +141,13 @@ impl AgentNotes {
         Ok(new_version)
     }
 
+    pub(crate) fn apply(&self, hunks: &[Hunk]) -> loom_tools::Result<bool> {
+        let mut state = self.lock();
+        let text = apply_hunks(&state.text, hunks, LABEL)?;
+        self.replace(&mut state, text)
+            .map_err(|err| ToolError::failed(err.to_string()))
+    }
+
     /// Forgets that the session's conversation holds the notes, as when it
     /// is cleared or compacted, or the session is removed.
     pub(crate) fn unsee(&self, session: &SessionId) {
@@ -174,6 +184,10 @@ impl NotesAccess for SessionNotes {
         state.text.clone()
     }
 
+    fn peek(&self) -> String {
+        self.notes.text()
+    }
+
     fn edit(
         &self,
         change: &mut dyn FnMut(&str) -> loom_tools::Result<String>,
@@ -200,9 +214,9 @@ impl NotesAccess for SessionNotes {
         if !held && !state.text.is_empty() {
             return Err(ToolError::failed(
                 "the notes have text you have not read: the user or another session changed them, \
-                 or this conversation was compacted or cleared, since you last read them; read \
-                 them with notes_read before replacing them, or change a part of them with \
-                 notes_edit",
+                 or this conversation was compacted or cleared, since you last read all of them; \
+                 read them with notes_read {\"all\": true} before replacing them, or change a \
+                 part of them with notes_edit",
             ));
         }
         self.notes
@@ -248,13 +262,32 @@ fn args<T: serde::de::DeserializeOwned>(args: Value) -> Result<T, ToolError> {
 
 pub struct NotesReadTool;
 
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct ReadArgs {
+    section: Option<String>,
+    all: bool,
+}
+
 #[async_trait]
 impl Tool for NotesReadTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: NOTES_READ_TOOL.into(),
-            description: "Read the notes: the scratchpad for the work in this workspace, which all sessions of this agent share and which stays when the conversation is compacted or cleared. The user or another session may have changed them since you last read them.".into(),
-            parameters: json!({"type": "object", "properties": {}}),
+            description: "Read the notes: the scratchpad for the work in this workspace, which all sessions of this agent share and which stays when the conversation is compacted or cleared. The user or another session may have changed them since you last read them. Without arguments, you get all of the notes when they are 8 KiB or less; when they are longer, you get their headings with the size and first line of each section. Then read the sections you need with `section`, or all of the notes with `all`.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "section": {
+                        "type": "string",
+                        "description": "A heading of the notes, or a part of it: read only the section under it, with its subsections"
+                    },
+                    "all": {
+                        "type": "boolean",
+                        "description": "Read all of the notes, however long they are"
+                    }
+                }
+            }),
         }
     }
 
@@ -262,8 +295,30 @@ impl Tool for NotesReadTool {
         Risk::ReadOnly
     }
 
-    async fn call(&self, ctx: &ToolContext, _args: Value) -> Result<ToolOutput, ToolError> {
-        let text = notes(ctx)?.read();
+    async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
+        let notes = notes(ctx)?;
+        let args: ReadArgs = if args.is_null() {
+            ReadArgs::default()
+        } else {
+            self::args(args)?
+        };
+        if let Some(query) = args.section.filter(|s| !s.trim().is_empty()) {
+            let text = notes.peek();
+            let found = notes_outline::find(&text, &query);
+            if found.is_empty() {
+                return Err(ToolError::failed(format!(
+                    "the notes have no heading like {query:?}; call notes_read without arguments for their headings"
+                )));
+            }
+            let content = found.join("\n");
+            let bytes = content.len();
+            return Ok(output(content, bytes));
+        }
+        let peeked = notes.peek();
+        if !args.all && peeked.len() > FULL_READ_BYTES {
+            return Ok(output(notes_outline::outline(&peeked), peeked.len()));
+        }
+        let text = notes.read();
         let bytes = text.len();
         let content = if text.is_empty() {
             "The notes are empty.".to_owned()

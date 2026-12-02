@@ -50,6 +50,8 @@ pub trait NotesAccess: Send + Sync + std::fmt::Debug {
     /// The notes' text, which the agent has now seen.
     fn read(&self) -> String;
 
+    fn peek(&self) -> String;
+
     /// Replaces the notes with what `change` makes of their current text,
     /// with no other change in between, and returns the new text.
     fn edit(&self, change: &mut dyn FnMut(&str) -> Result<String>) -> Result<String>;

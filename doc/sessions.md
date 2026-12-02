@@ -129,11 +129,24 @@ The notes are a text scratchpad for findings, decisions, and open questions abou
 
 The agent uses these tools:
 
-- `notes_read` reads the notes.
+- `notes_read` reads the notes. When the notes are more than 8 KiB, it gives only their outline: each heading with the size and the first line of its section. Then the agent reads the sections that it needs with `section`, or all of the notes with `all`.
 - `notes_edit` changes a part of the notes with a patch.
 - `notes_write` replaces all of the notes.
 
-`notes_write` does not replace notes that are not empty if the session did not read them after the last change. The last change can be by you, by a different session, or by a compaction or clear of the conversation. Thus, no change is lost without notice.
+`notes_write` does not replace notes that are not empty if the session did not read all of them after the last change. The last change can be by you, by a different session, by a cleanup, or by a compaction or clear of the conversation. Thus, no change is lost without notice.
+
+The instructions of the agent tell it to keep the notes short and current:
+
+- Each piece of work has its own heading, and its section starts with a one-line status.
+- A new status, plan, or answer replaces the old one.
+- The notes do not repeat what git, the code, or a pull request records.
+- When a piece of work is finished, the agent removes its section, or keeps only the facts that later work needs.
+
+#### Cleanup after an archive
+
+When you archive a session that changed the notes, the model of the session cleans up the notes in the background. It gets the notes, the title, the tasks, and the changes to the notes of the session, and the end of its conversation. It removes or shortens the sections of the finished work of the session, and removes repeated lines. It does not change the sections of other work. The agent applies the result as a patch, so a change that you or a session makes at the same time is not lost. The cleanup uses one request to the model. If the request or the patch fails, the notes do not change, and the agent writes a warning to its log.
+
+To turn off the cleanup, set `tools.notes.cleanup: false` in `agent.yaml`.
 
 An agent from a version with notes for each session starts with the old notes of all its sessions. Each part has a heading with the title of the session.
 

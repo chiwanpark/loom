@@ -252,12 +252,14 @@ pub enum CommentGuardMode {
 pub struct NotesToolConfig {
     /// The largest notes, in bytes, that the agent or the user may save.
     pub max_bytes: ByteSize,
+    pub cleanup: bool,
 }
 
 impl Default for NotesToolConfig {
     fn default() -> Self {
         Self {
             max_bytes: ByteSize::kib(64),
+            cleanup: true,
         }
     }
 }

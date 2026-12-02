@@ -343,6 +343,155 @@ async fn notes_reads_are_not_cut_off() {
     assert!(!sent_result(&h, "read").contains("END"));
 }
 
+#[tokio::test]
+async fn long_notes_are_read_by_their_headings() {
+    let config = test_config(PolicyAction::Allow);
+    let long = format!(
+        "# Parser\n- Status: done\n{}\n# Flags\n- Status: waiting\n- END\n",
+        "- detail\n".repeat(1000)
+    );
+    let h = Harness::new(
+        config,
+        vec![
+            calls(&[
+                ("outline", "notes_read", json!({})),
+                ("section", "notes_read", json!({"section": "flags"})),
+                ("missing", "notes_read", json!({"section": "lexer"})),
+                ("w1", "notes_write", json!({"text": "lost"})),
+                ("all", "notes_read", json!({"all": true})),
+                ("w2", "notes_write", json!({"text": "short"})),
+            ]),
+            text("ok"),
+        ],
+    );
+    let session = h.agent.create_session(Some(MODEL_REF)).unwrap();
+    h.agent.set_notes(long.clone()).unwrap();
+    let mut sub = session.subscribe(None);
+    let results = results(&run_turn(&session, &mut sub, "go").await);
+
+    let outline = &result(&results, "outline").content;
+    assert!(
+        outline.starts_with(&format!("The notes are {} bytes", long.len())),
+        "{outline}"
+    );
+    assert!(outline.contains("\n# Parser ("), "{outline}");
+    assert!(outline.contains("\n  Status: waiting"), "{outline}");
+    assert!(!outline.contains("END"), "{outline}");
+    assert_eq!(
+        result(&results, "section").content,
+        "# Flags\n- Status: waiting\n- END\n"
+    );
+    let missing = result(&results, "missing");
+    assert!(missing.is_error);
+    assert!(missing.content.contains("headings"), "{}", missing.content);
+    let refused = result(&results, "w1");
+    assert!(refused.is_error);
+    assert!(
+        refused.content.contains("{\"all\": true}"),
+        "{}",
+        refused.content
+    );
+    assert_eq!(result(&results, "all").content, long);
+    assert!(!result(&results, "w2").is_error);
+    assert_eq!(h.agent.notes(), "short");
+}
+
+async fn next_notes_change(notices: &mut tokio::sync::broadcast::Receiver<AgentNotice>) {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if let Ok(AgentNotice::NotesChanged { .. }) = notices.recv().await {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("no change of the notes");
+}
+
+#[tokio::test]
+async fn archiving_a_session_that_wrote_the_notes_cleans_them_up() {
+    let config = test_config(PolicyAction::Allow);
+    let notes = "# Parser\n- Status: working\n- plan v1\n\n# Flags\n- Status: waiting\n";
+    let h = Harness::new(
+        config,
+        vec![
+            calls(&[(
+                "e",
+                "notes_edit",
+                json!({"patch": "@@\n-- Status: working\n+- Status: done, merged as abc123\n"}),
+            )]),
+            text("Merged as abc123."),
+            text(
+                "```diff\n@@ -1,4 +1,2 @@\n-# Parser\n-- Status: done, merged as abc123\n-- plan v1\n-\n # Flags\n```",
+            ),
+        ],
+    );
+    h.agent.set_notes(notes.into()).unwrap();
+    let session = h.agent.create_session(Some(MODEL_REF)).unwrap();
+    let mut sub = session.subscribe(None);
+    run_turn(&session, &mut sub, "fix the parser").await;
+    assert_eq!(h.provider.requests().len(), 2);
+
+    let mut notices = h.agent.notices();
+    h.agent.set_archived(session.id(), true).unwrap();
+    next_notes_change(&mut notices).await;
+    assert_eq!(h.agent.notes(), "# Flags\n- Status: waiting\n");
+
+    let requests = h.provider.requests();
+    assert_eq!(requests.len(), 3);
+    let request = requests.last().unwrap();
+    assert!(request.tools.is_empty());
+    assert!(request.system.as_deref().unwrap().contains("NO CHANGES"));
+    let Message::User { content } = &request.messages[0] else {
+        panic!("{:?}", request.messages);
+    };
+    let InputContent::Text { text: sent } = &content[0] else {
+        panic!("{content:?}");
+    };
+    for part in [
+        "<session_title>\nfix the parser\n</session_title>",
+        "+- Status: done, merged as abc123",
+        "User: fix the parser",
+        "Agent: Merged as abc123.",
+        "<notes>\n# Parser\n- Status: done, merged as abc123\n- plan v1",
+    ] {
+        assert!(sent.contains(part), "{part:?} in {sent}");
+    }
+
+    h.agent.set_archived(session.id(), false).unwrap();
+    h.agent.set_archived(session.id(), true).unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert_eq!(h.provider.requests().len(), 3);
+}
+
+#[tokio::test]
+async fn no_cleanup_without_notes_changes_or_when_it_is_off() {
+    let mut config = test_config(PolicyAction::Allow);
+    let script = || {
+        vec![
+            calls(&[("e", "notes_edit", json!({"patch": "@@\n-a\n+b\n"}))]),
+            text("ok"),
+        ]
+    };
+    let h = Harness::new(config.clone(), vec![text("ok")]);
+    h.agent.set_notes("a".into()).unwrap();
+    let session = h.agent.create_session(Some(MODEL_REF)).unwrap();
+    run_turn(&session, &mut session.subscribe(None), "go").await;
+    h.agent.set_archived(session.id(), true).unwrap();
+
+    config.tools.notes.cleanup = false;
+    let off = Harness::new(config, script());
+    off.agent.set_notes("a".into()).unwrap();
+    let written = off.agent.create_session(Some(MODEL_REF)).unwrap();
+    run_turn(&written, &mut written.subscribe(None), "go").await;
+    assert_eq!(off.agent.notes(), "b");
+    off.agent.set_archived(written.id(), true).unwrap();
+
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert_eq!(h.provider.requests().len(), 1);
+    assert_eq!(off.provider.requests().len(), 2);
+}
+
 /// Clients hear of every change in order, and of nothing else.
 #[tokio::test]
 async fn notes_changes_are_announced() {
