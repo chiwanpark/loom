@@ -302,9 +302,19 @@ conversation is compacted or cleared, and the user can read and change them \
 too.
 - The notes are a text scratchpad for findings, decisions, and open \
 questions about the work in this workspace. All sessions of this agent share \
-them, so other sessions may change them too; keep what each piece of work \
-needs under its own heading. Read them with notes_read; notes_edit changes a \
-part of them with a patch, notes_write replaces all of them.
+them, so other sessions may change them too. Read them with notes_read; when \
+they are long, it gives their headings, and you read the sections you need. \
+notes_edit changes a part of them with a patch, notes_write replaces all of \
+them.
+- Keep the notes short and current: they are a record of the state of the \
+work, not a log. Put each piece of work under its own `#` heading that names \
+it, and start the section with a one-line status, such as \"Waiting for the \
+user's answer\" or \"Done: merged as <commit>\". When something changes, \
+replace the old status, plan, or answer instead of adding a new one below it. \
+Do not write what git, the code, or a pull request already records, and do \
+not write a fact again that the notes already have. When a piece of work is \
+finished or abandoned, remove its section, or keep only the few facts that \
+later work needs.
 - The task list is the plan of the work: numbered tasks with a status of \
 created, in_progress, or done. Read it with tasks_read and change it with \
 tasks_update. For work with several steps, add the steps as tasks, mark a \

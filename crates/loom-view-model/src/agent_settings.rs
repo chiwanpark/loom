@@ -260,6 +260,12 @@ pub const SECTIONS: &[Section] = &[
                 "",
             ),
             field(
+                "tools.notes.cleanup",
+                "Notes: clean up after a session is archived",
+                Kind::Check,
+                "The model of the archived session removes its finished work from the notes.",
+            ),
+            field(
                 "tools.tasks.max_items",
                 "Tasks: maximum tasks",
                 Kind::Integer,

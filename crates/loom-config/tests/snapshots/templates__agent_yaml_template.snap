@@ -36,6 +36,7 @@ tools:
     timeout: 2m
   notes:
     max_bytes: 64KiB
+    cleanup: true
   tasks:
     max_items: 100
   comment_guard:

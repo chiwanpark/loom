@@ -84,6 +84,8 @@ pub struct SessionState {
     pub pending: Vec<loom_proto::PendingMessage>,
     #[serde(default)]
     pub comment_guard: bool,
+    #[serde(default)]
+    pub wrote_notes: bool,
 }
 
 /// The model and reasoning effort a request was sent with.

@@ -18,6 +18,7 @@ use crate::environment::{EnvSnapshot, Environment};
 use crate::error::{CoreError, Result};
 use crate::metrics::Metrics;
 use crate::notes::{AgentNotes, merge_session_notes};
+use crate::notes_cleanup;
 use crate::observer::{Observers, SessionObserver};
 use crate::runtime::{Runtime, RuntimeCell};
 use crate::session::{Session, SessionParams};
@@ -484,9 +485,29 @@ impl Agent {
             return Ok(info);
         }
         session.set_archived(archived);
+        if archived {
+            self.clean_up_notes_after(&session);
+        }
         let info = session.info();
         self.notify(AgentNotice::SessionUpdated(Box::new(info.clone())));
         Ok(info)
+    }
+
+    fn clean_up_notes_after(&self, session: &Session) {
+        if !self.inner.runtime.current().config.tools.notes.cleanup {
+            return;
+        }
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let Some(input) = session.take_notes_cleanup() else {
+            return;
+        };
+        handle.spawn(notes_cleanup::run(
+            self.inner.notes.clone(),
+            self.inner.runtime.clone(),
+            input,
+        ));
     }
 
     pub fn archived_sessions(&self) -> Vec<ArchivedSessionInfo> {
