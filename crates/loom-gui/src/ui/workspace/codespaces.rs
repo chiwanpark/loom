@@ -1161,7 +1161,16 @@ impl Workspace {
                     this.show_progress(click_link.clone(), id.clone(), window, cx)
                 }
             }))
-            .child(div().h(px(20.)).flex().items_center().child(indicator))
+            .child(
+                div()
+                    .h(px(20.))
+                    .w(px(12.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(indicator),
+            )
             .child(
                 v_flex()
                     .flex_1()
