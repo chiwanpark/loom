@@ -729,6 +729,27 @@ pub fn job_notice(reports: &[String]) -> String {
 
 pub const JOB_NOTICE_PREFIX: &str = "[Background jobs ended]";
 
+pub const JOB_STARTED_PREFIX: &str = "Started job ";
+
+pub const JOB_REMINDER_PREFIX: &str = "[Background jobs still running]";
+
+pub fn job_reminder(jobs: &[JobInfo]) -> String {
+    let mut text = format!(
+        "{JOB_REMINDER_PREFIX} These background jobs of this session ran when the context was \
+         compacted. You will hear when each one ends. Check a job with {JOB_STATUS_TOOL}, or \
+         stop it with {JOB_STOP_TOOL}.\n"
+    );
+    for job in jobs {
+        text.push_str(&format!(
+            "\nJob {}: {}\nOutput: {}",
+            job.id,
+            job.command,
+            job.log.display()
+        ));
+    }
+    text
+}
+
 fn scope(ctx: &ToolContext) -> Result<&JobScope> {
     ctx.jobs
         .as_ref()

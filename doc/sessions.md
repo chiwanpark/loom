@@ -49,6 +49,8 @@ The model can use these tools for the jobs of its session. The agent allows them
 | `job_status` | Lists the jobs of the session, or shows one job and the end of its output. It can wait for the job to end. |
 | `job_stop` | Stops a job. Its processes get `SIGTERM`, and `SIGKILL` after three seconds. |
 
+When the agent compacts the context, it keeps the messages that tell which jobs started. A summary also lists the jobs that are running, with their commands and log files.
+
 Jobs continue when you stop a turn. The agent stops the jobs of a session when you:
 
 - Clear the session.
