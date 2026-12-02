@@ -19,7 +19,8 @@ use gpui::{
     StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::{ActiveTheme, Selectable, Sizable, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Icon, Selectable, Sizable, h_flex, v_flex};
+use gpui_kit_assets::IconName;
 use loom_client::OracleClient;
 use loom_client::oracle_proto::VolumeUsage;
 use loom_config::Dirs;
@@ -66,6 +67,19 @@ impl Page {
         }
     }
 
+    fn icon(self) -> IconName {
+        match self {
+            Page::Devices => IconName::MonitorSmartphone,
+            Page::Hosts => IconName::Server,
+            Page::GitProviders => IconName::GitFork,
+            Page::Models => IconName::Bot,
+            Page::Secrets => IconName::KeyRound,
+            Page::Presets => IconName::SlidersHorizontal,
+            Page::Workspaces => IconName::FolderGit2,
+            Page::Audit => IconName::FileClock,
+        }
+    }
+
     fn id(self) -> &'static str {
         match self {
             Page::Devices => "settings-page-devices",
@@ -86,6 +100,7 @@ pub struct SettingsView {
     page: Page,
     focus: FocusHandle,
     pairing: Option<devices::ShownPairing>,
+    expanded_hosts: HashSet<String>,
     host_sizes: HashMap<String, Result<Vec<VolumeUsage>, String>>,
     scripts: HashMap<String, editor::TextFile>,
     busy: HashSet<String>,
@@ -153,6 +168,7 @@ impl SettingsView {
             page: Page::Devices,
             focus: cx.focus_handle(),
             pairing: None,
+            expanded_hosts: HashSet::new(),
             host_sizes: HashMap::new(),
             scripts: HashMap::new(),
             busy: HashSet::new(),
@@ -299,8 +315,15 @@ impl SettingsView {
                         .ghost()
                         .small()
                         .w_full()
-                        .justify_start()
-                        .label(page.label())
+                        .accessibility_label(page.label())
+                        .child(
+                            h_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap_2()
+                                .child(Icon::new(page.icon()).small())
+                                .child(div().min_w_0().text_ellipsis().child(page.label())),
+                        )
                         .selected(self.page == page)
                         .on_click(
                             cx.listener(move |this, _, window, cx| this.show(page, window, cx)),
@@ -552,6 +575,11 @@ mod tests {
         click("settings-page-hosts", cx);
         assert_eq!(view.read_with(cx, |v, _| v.page()), Page::Hosts);
         assert!(cx.debug_bounds("settings-host-0").is_some());
+        assert!(cx.debug_bounds("refresh-sizes-0").is_none());
+        click("host-details-0", cx);
+        assert!(view.read_with(cx, |v, _| v.expanded_hosts.contains("box")));
+        click("host-details-0", cx);
+        assert!(view.read_with(cx, |v, _| v.expanded_hosts.is_empty()));
         view.update_in(cx, |view, window, cx| {
             view.check_host("box".into(), false, window, cx)
         });
