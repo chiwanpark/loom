@@ -11,11 +11,11 @@ mod relay_server;
 mod units;
 
 pub use agent::{
-    AgentConfig, CONFIG_VERSION, CloudflareAccessConfig, CommentGuardConfig, CommentGuardMode,
-    ContextConfig, DEFAULT_WINDOW_TOKENS, EnvironmentConfig, GitConfig, HarmfulConfig,
-    InheritEnvironment, InstructionsConfig, LifecycleConfig, LimitsConfig, LlmConfig, LogLevel,
-    LoggingConfig, NotesToolConfig, OtlpProtocol, PolicyAction, PolicyConfig, PolicyRule,
-    ProviderSetting, ProvidersConfig, ReadToolConfig, ReasoningEffort, RedactionConfig,
+    AgentConfig, BackgroundJobsConfig, CONFIG_VERSION, CloudflareAccessConfig, CommentGuardConfig,
+    CommentGuardMode, ContextConfig, DEFAULT_WINDOW_TOKENS, EnvironmentConfig, GitConfig,
+    HarmfulConfig, InheritEnvironment, InstructionsConfig, LifecycleConfig, LimitsConfig,
+    LlmConfig, LogLevel, LoggingConfig, NotesToolConfig, OtlpProtocol, PolicyAction, PolicyConfig,
+    PolicyRule, ProviderSetting, ProvidersConfig, ReadToolConfig, ReasoningEffort, RedactionConfig,
     RelayConfig, SandboxBackend, SandboxConfig, ShellToolConfig, SkillsConfig, SocketConfig,
     StorageConfig, TasksToolConfig, TelemetryConfig, Temporality, TerminalConfig, ToolsConfig,
     WebSearchToolConfig, secret_file_path, valid_secret_file_path, valid_variable_name,

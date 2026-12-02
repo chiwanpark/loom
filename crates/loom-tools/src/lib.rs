@@ -4,6 +4,7 @@ pub mod env;
 mod error;
 mod fsutil;
 pub mod harmful;
+pub mod jobs;
 pub mod patch;
 pub mod pty;
 mod read;
@@ -21,7 +22,7 @@ pub use error::{Result, ToolError};
 pub use fsutil::write_file;
 pub use read::ReadTool;
 pub use registry::{BuiltinConfig, ToolRegistry};
-pub use shell::{ShellConfig, ShellTool};
+pub use shell::{BackgroundConfig, ShellConfig, ShellTool};
 pub use tool::{
     NotesAccess, OutputChunk, OutputSink, OutputStream, Risk, TasksAccess, Tool, ToolContext,
     ToolDetails, ToolOutput, ToolSpec, lenient_opt_u64,

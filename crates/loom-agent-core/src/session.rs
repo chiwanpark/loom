@@ -9,9 +9,11 @@ use loom_llm::{
     ReasoningEffort, StopReason, ToolCall as LlmToolCall, ToolDefinition,
 };
 use loom_proto::{
-    ContentPart, Decision, Delivery, PendingMessage, SequencedEvent, SessionEvent, SessionId,
-    SessionInfo, SessionState, Task, TaskChange, TasksContent, ToolCall, ToolResult, TurnOutcome,
+    ContentPart, Decision, Delivery, JobId, JobInfo, PendingMessage, SequencedEvent, SessionEvent,
+    SessionId, SessionInfo, SessionState, Task, TaskChange, TasksContent, ToolCall, ToolResult,
+    TurnOutcome,
 };
+use loom_tools::jobs::{JOB_NOTICE_PREFIX, JobScope, Jobs, NOTICE_LIMITS, job_notice, job_report};
 use loom_tools::{FileTracker, TasksAccess, ToolContext, ToolError, ToolSpec, Workspace};
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -61,6 +63,7 @@ struct State {
     /// The ID of the next waiting message.
     next_pending: u64,
     comment_guard: bool,
+    job_notices: Vec<(JobId, String)>,
 }
 
 /// What became of a message sent to a session.
@@ -95,6 +98,7 @@ struct Core {
     notices: Option<broadcast::Sender<AgentNotice>>,
     /// The environment of the commands the session runs.
     environment: Arc<Environment>,
+    jobs: Jobs,
 }
 
 #[derive(Clone)]
@@ -115,6 +119,7 @@ pub(crate) struct SessionParams {
     /// Where the session reports changes of its tasks.
     pub notices: Option<broadcast::Sender<AgentNotice>>,
     pub environment: Arc<Environment>,
+    pub jobs: Jobs,
 }
 
 enum TurnError {
@@ -220,17 +225,65 @@ impl Core {
     /// Starts a turn with `content` as the user's message. The caller holds
     /// the lock and has checked that no turn runs.
     fn start_turn(self: &Arc<Self>, state: &mut State, content: Vec<ContentPart>) {
+        self.deliver_jobs(state);
         state.history.push(Message::User {
             content: content.iter().map(convert::input_content).collect(),
         });
         self.persist_state(state);
         self.emit(SessionEvent::UserMessage { content });
+        self.spawn_turn(state);
+    }
+
+    fn spawn_turn(self: &Arc<Self>, state: &mut State) {
         let cancel = CancellationToken::new();
         let task = tokio::spawn(run_turn(self.clone(), cancel.clone()));
         state.turn = Some(Turn {
             cancel,
             task: Some(task),
         });
+    }
+
+    fn deliver_jobs(&self, state: &mut State) -> bool {
+        let reports: Vec<(JobInfo, String)> = std::mem::take(&mut state.job_notices)
+            .into_iter()
+            .filter_map(|(id, output)| self.jobs.claim(id).map(|job| (job, output)))
+            .collect();
+        if reports.is_empty() {
+            return false;
+        }
+        let texts: Vec<String> = reports
+            .iter()
+            .map(|(job, output)| job_report(job, output))
+            .collect();
+        state.history.push(Message::User {
+            content: vec![loom_llm::InputContent::text(job_notice(&texts))],
+        });
+        for (job, output) in reports {
+            self.emit(SessionEvent::JobFinished { job, output });
+        }
+        true
+    }
+
+    fn can_run(&self) -> bool {
+        let runtime = self.runtime.current();
+        self.model()
+            .is_ok_and(|model| runtime.providers.get(&model.provider).is_ok())
+    }
+
+    fn start_job_turn(self: &Arc<Self>) -> bool {
+        if self.removed.is_cancelled() || !self.can_run() {
+            return false;
+        }
+        let mut state = self.lock();
+        if state.turn.is_some() || state.archived {
+            return false;
+        }
+        if !self.deliver_jobs(&mut state) {
+            return false;
+        }
+        self.persist_state(&state);
+        self.spawn_turn(&mut state);
+        true
     }
 
     /// Starts the next turn with the first waiting message, unless a turn
@@ -251,12 +304,16 @@ impl Core {
     /// turn, where a user message may follow.
     fn deliver_steering(&self) -> bool {
         let mut state = self.lock();
+        let jobs = self.deliver_jobs(&mut state);
         let (steering, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut state.pending)
             .into_iter()
             .partition(|message| message.delivery == Delivery::Steer);
         state.pending = rest;
         if steering.is_empty() {
-            return false;
+            if jobs {
+                self.persist_state(&state);
+            }
+            return jobs;
         }
         for message in &steering {
             state.history.push(Message::User {
@@ -385,6 +442,7 @@ impl Session {
                     next_pending: state.pending.iter().map(|m| m.id + 1).max().unwrap_or(1),
                     pending: state.pending,
                     comment_guard: state.comment_guard,
+                    job_notices: Vec::new(),
                 }),
                 runtime: params.runtime,
                 workspace: params.workspace,
@@ -395,6 +453,7 @@ impl Session {
                 removed: CancellationToken::new(),
                 notices: params.notices,
                 environment: params.environment,
+                jobs: params.jobs,
             }),
         }
     }
@@ -523,9 +582,31 @@ impl Session {
     pub fn set_archived(&self, archived: bool) {
         if archived {
             self.interrupt();
+            self.stop_jobs();
         }
         self.core.lock().archived = archived;
         self.core.persist();
+    }
+
+    fn stop_jobs(&self) {
+        self.core.jobs.stop_session(&self.core.id, false);
+        self.core.lock().job_notices.clear();
+    }
+
+    pub fn running_jobs(&self) -> usize {
+        self.core.jobs.running(&self.core.id)
+    }
+
+    pub(crate) fn job_ended(&self, job: &JobInfo) {
+        let output = self.core.jobs.tail(job.id, NOTICE_LIMITS);
+        {
+            let mut state = self.core.lock();
+            if state.archived || self.core.removed.is_cancelled() {
+                return;
+            }
+            state.job_notices.push((job.id, output));
+        }
+        self.core.start_job_turn();
     }
 
     pub fn set_title(&self, title: Option<String>) {
@@ -636,6 +717,8 @@ impl Session {
         state.history.clear();
         state.context_tokens = None;
         state.last_used = None;
+        state.job_notices.clear();
+        self.core.jobs.stop_session(&self.core.id, false);
         self.core.notes.unsee(&self.core.id);
         self.core.files.clear();
         self.core.persist_state(&state);
@@ -679,7 +762,9 @@ impl Session {
             .iter()
             .enumerate()
             .filter(|(i, m)| {
-                matches!(m, Message::User { .. }) && !(*i == 0 && compaction::is_summary(m))
+                matches!(m, Message::User { .. })
+                    && !(*i == 0 && compaction::is_summary(m))
+                    && !is_job_notice(m)
             })
             .map(|(i, _)| i)
             .collect();
@@ -818,6 +903,9 @@ async fn run_turn(core: Arc<Core>, cancel: CancellationToken) {
     if outcome == TurnOutcome::Completed && core.start_next_pending() {
         return;
     }
+    if outcome == TurnOutcome::Completed && core.start_job_turn() {
+        return;
+    }
     if core.lock().turn.is_none() {
         core.hub.set_state(if outcome == TurnOutcome::Completed {
             SessionState::Completed
@@ -857,6 +945,9 @@ async fn run_compaction(core: Arc<Core>, cancel: CancellationToken) {
     core.persist_state(&state);
     drop(state);
     if completed && core.start_next_pending() {
+        return;
+    }
+    if completed && core.start_job_turn() {
         return;
     }
     if core.lock().turn.is_none() {
@@ -1334,6 +1425,10 @@ async fn run_tool_call(
         .with_allowed(allowed_dirs)
         .with_files(core.files.clone())
         .with_env(environment.command.clone())
+        .with_jobs(JobScope {
+            jobs: core.jobs.clone(),
+            session: core.id.clone(),
+        })
         .with_cancel(cancel.child_token())
         .with_output(output_tx);
     let args = call.arguments.clone();
@@ -1395,21 +1490,36 @@ const TITLE_CHARS: usize = 80;
 
 pub(crate) fn title(history: &[Message]) -> Option<String> {
     history.iter().find_map(|message| match message {
-        Message::User { content } => content.iter().find_map(|part| match part {
-            loom_llm::InputContent::Text { text } => {
-                let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
-                Some(line.chars().take(TITLE_CHARS).collect())
-            }
-            _ => None,
-        }),
+        Message::User { content } if !is_job_notice(message) => {
+            content.iter().find_map(|part| match part {
+                loom_llm::InputContent::Text { text } => {
+                    let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
+                    Some(line.chars().take(TITLE_CHARS).collect())
+                }
+                _ => None,
+            })
+        }
         _ => None,
     })
 }
 
+fn is_job_notice(message: &Message) -> bool {
+    match message {
+        Message::User { content } => content.iter().any(|part| match part {
+            loom_llm::InputContent::Text { text } => text.starts_with(JOB_NOTICE_PREFIX),
+            _ => false,
+        }),
+        _ => false,
+    }
+}
+
 fn turn_unfinished(events: &[SequencedEvent]) -> bool {
-    let last_user = events
-        .iter()
-        .rposition(|e| matches!(e.event, SessionEvent::UserMessage { .. }));
+    let last_user = events.iter().rposition(|e| {
+        matches!(
+            e.event,
+            SessionEvent::UserMessage { .. } | SessionEvent::JobFinished { .. }
+        )
+    });
     let last_finish = events
         .iter()
         .rposition(|e| matches!(e.event, SessionEvent::TurnFinished { .. }));

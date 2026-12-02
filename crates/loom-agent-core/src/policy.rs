@@ -152,15 +152,17 @@ pub fn evaluate(
         };
     }
     // They touch nothing but the session's own notes and tasks, or only read
-    // the skills; asking for each one would make them too costly to use.
-    // Rules still decide.
+    // the skills, or check and stop the session's own jobs; asking for each
+    // one would make them too costly to use. Rules still decide.
     if crate::notes::is_notes_tool(tool)
         || crate::tasks::is_tasks_tool(tool)
         || tool == crate::skills::SKILL_TOOL
+        || loom_tools::jobs::is_job_tool(tool)
     {
         return Verdict {
             action: PolicyAction::Allow,
-            reason: "notes, tasks, and skill tools are allowed unless a rule says otherwise".into(),
+            reason: "notes, tasks, skill, and job tools are allowed unless a rule says otherwise"
+                .into(),
         };
     }
     Verdict {

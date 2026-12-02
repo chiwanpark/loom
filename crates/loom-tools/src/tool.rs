@@ -11,6 +11,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::env::CommandEnv;
 use crate::error::{Result, ToolError};
+use crate::jobs::JobScope;
 use crate::workspace::{FileAccess, FileGuard, FileTracker, Workspace, WorkspaceGuard};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,6 +89,7 @@ pub struct ToolContext {
     /// the model; `None` runs commands with the agent's own environment.
     pub env: Option<Arc<CommandEnv>>,
     pub comment_guard: Option<bool>,
+    pub jobs: Option<JobScope>,
 }
 
 impl ToolContext {
@@ -103,6 +105,7 @@ impl ToolContext {
             allowed: Arc::default(),
             env: None,
             comment_guard: None,
+            jobs: None,
         }
     }
 
@@ -128,6 +131,11 @@ impl ToolContext {
 
     pub fn with_env(mut self, env: Arc<CommandEnv>) -> Self {
         self.env = Some(env);
+        self
+    }
+
+    pub fn with_jobs(mut self, jobs: JobScope) -> Self {
+        self.jobs = Some(jobs);
         self
     }
 
@@ -251,6 +259,9 @@ pub enum ToolDetails {
     /// A skill's instructions.
     Skill {
         name: String,
+    },
+    Job {
+        id: Option<loom_proto::JobId>,
     },
 }
 

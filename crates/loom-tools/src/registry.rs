@@ -6,6 +6,7 @@ use serde_json::Value;
 use crate::comments::CommentGuard;
 use crate::edit::EditTool;
 use crate::error::{Result, ToolError};
+use crate::jobs::{JobStatusTool, JobStopTool};
 use crate::read::ReadTool;
 use crate::shell::{ShellConfig, ShellTool};
 use crate::tool::{Tool, ToolContext, ToolOutput, ToolSpec};
@@ -43,6 +44,10 @@ impl ToolRegistry {
         registry.register(Arc::new(ReadTool::new(config.read_limits)));
         registry.register(Arc::new(EditTool::new(comments.clone())));
         registry.register(Arc::new(WriteTool::new(comments)));
+        if config.shell.background.is_some() {
+            registry.register(Arc::new(JobStatusTool));
+            registry.register(Arc::new(JobStopTool));
+        }
         registry.register(Arc::new(ShellTool::new(config.shell)));
         registry
     }

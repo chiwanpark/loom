@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
 
 use loom_config::{AgentConfig, Dirs};
 use loom_llm::{Auth, CredentialStore, HttpClient, LlmProvider, ModelRef, http_client};
@@ -9,6 +10,7 @@ use loom_proto::{
     SessionInfo, Task,
 };
 use loom_tools::Workspace;
+use loom_tools::jobs::Jobs;
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
@@ -19,8 +21,10 @@ use crate::notes::{AgentNotes, merge_session_notes};
 use crate::observer::{Observers, SessionObserver};
 use crate::runtime::{Runtime, RuntimeCell};
 use crate::session::{Session, SessionParams};
-use crate::store::{EventStore, Stored, StoredSession, store_path};
+use crate::store::{EventStore, Stored, StoredSession, jobs_dir, store_path};
 use crate::terminals::Terminals;
+
+const JOBS_SHUTDOWN: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AgentNotice {
@@ -114,6 +118,7 @@ struct Inner {
     telemetry: Option<TelemetryReport>,
     terminals: Terminals,
     environment: Arc<Environment>,
+    jobs: Jobs,
 }
 
 #[derive(Clone)]
@@ -178,6 +183,30 @@ impl SessionObserver for StateNotices {
     }
 }
 
+fn open_jobs(persist: bool, data: &Path, workspace: &Path) -> Result<Jobs> {
+    if persist {
+        match Jobs::open(jobs_dir(data, workspace)) {
+            Ok(jobs) => return Ok(jobs),
+            Err(err) => {
+                tracing::error!(error = %err, "the logs of background jobs go to a temporary directory");
+            }
+        }
+    }
+    Jobs::temporary().map_err(|err| {
+        loom_tools::ToolError::io("cannot make a directory for job logs", err).into()
+    })
+}
+
+fn job_ended(inner: &Weak<Inner>, job: &loom_proto::JobInfo) {
+    let Some(inner) = inner.upgrade() else {
+        return;
+    };
+    let agent = Agent { inner };
+    if let Ok(session) = agent.session(&job.session) {
+        session.job_ended(job);
+    }
+}
+
 impl Agent {
     pub fn new(options: AgentOptions) -> Result<Self> {
         let workspace = Arc::new(Workspace::new(&options.workspace)?);
@@ -207,6 +236,7 @@ impl Agent {
         } else {
             (None, Stored::default())
         };
+        let jobs = open_jobs(options.persist, &data, workspace.root())?;
         let runtime = RuntimeCell::new(runtime);
         let notes = match stored.notes {
             Some(notes) => notes,
@@ -264,8 +294,14 @@ impl Agent {
                 telemetry: options.telemetry,
                 terminals: Terminals::default(),
                 environment,
+                jobs,
             }),
         };
+        let weak = Arc::downgrade(&agent.inner);
+        agent
+            .inner
+            .jobs
+            .set_on_end(Arc::new(move |job| job_ended(&weak, job)));
         for stored in stored.sessions {
             let session = Session::restore(agent.session_params(None), stored);
             agent.insert(session);
@@ -286,6 +322,7 @@ impl Agent {
             observer: Some(self.inner.observer.clone()),
             notices: Some(self.inner.notices.clone()),
             environment: self.inner.environment.clone(),
+            jobs: self.inner.jobs.clone(),
         }
     }
 
@@ -312,6 +349,10 @@ impl Agent {
 
     pub(crate) fn terminals(&self) -> &Terminals {
         &self.inner.terminals
+    }
+
+    pub fn jobs(&self) -> &Jobs {
+        &self.inner.jobs
     }
 
     /// The environment of commands as the current configuration makes it.
@@ -425,6 +466,7 @@ impl Agent {
             .remove(id)
             .ok_or_else(|| CoreError::UnknownSession(id.0.clone()))?;
         session.mark_removed();
+        self.inner.jobs.stop_session(id, true);
         self.inner.notes.unsee(id);
         if let Some(store) = &self.inner.store {
             store.delete_session(id);
@@ -577,6 +619,7 @@ impl Agent {
 
     pub async fn shutdown(&self) {
         self.notify(AgentNotice::ShuttingDown);
+        self.inner.jobs.shutdown(JOBS_SHUTDOWN).await;
         let sessions = self.sessions();
         for session in &sessions {
             session.interrupt();

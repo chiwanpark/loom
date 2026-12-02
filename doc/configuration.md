@@ -80,6 +80,7 @@ llm:
 | --- | --- |
 | Output limits | The output limits of the `read` and `shell` tools. |
 | Shell | The shell program of the `shell` tool. |
+| `shell.background` | The [background jobs](sessions.md#background-jobs) of the `shell` tool. `enabled` turns them on or off. The default is on. `max_jobs` is the maximum number of jobs that run at the same time in the agent. The default is 8. `max_duration` stops a job that runs longer, for example `1h`. By default, there is no limit. A `timeout` in the tool call replaces `max_duration` for that job. |
 | `search_web` | The model, the source limits, and the timeout of the `search_web` tool. |
 | `notes.max_bytes` | The maximum size of the [notes](sessions.md#notes-and-tasks). The default is 64 KiB. |
 | `tasks.max_items` | The maximum number of tasks in a task list. The default is 100. |

@@ -167,9 +167,18 @@ pub fn now_unix() -> u64 {
 }
 
 pub fn store_path(data_dir: &Path, workspace: &Path) -> PathBuf {
+    data_dir
+        .join("sessions")
+        .join(format!("{}.sqlite", workspace_key(workspace)))
+}
+
+pub fn jobs_dir(data_dir: &Path, workspace: &Path) -> PathBuf {
+    data_dir.join("jobs").join(workspace_key(workspace))
+}
+
+fn workspace_key(workspace: &Path) -> String {
     let digest = Sha256::digest(workspace.as_os_str().as_encoded_bytes());
-    let key: String = digest[..16].iter().map(|b| format!("{b:02x}")).collect();
-    data_dir.join("sessions").join(format!("{key}.sqlite"))
+    digest[..16].iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn open(path: &Path) -> Result<Connection, StoreError> {

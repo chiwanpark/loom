@@ -229,6 +229,7 @@ fn starts_item(event: &SessionEvent) -> bool {
             | SessionEvent::ContextCompacted { .. }
             | SessionEvent::ModelChanged { .. }
             | SessionEvent::Cleared
+            | SessionEvent::JobFinished { .. }
     )
 }
 

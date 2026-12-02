@@ -302,6 +302,7 @@ pub struct ShellToolConfig {
     pub max_lines: usize,
     pub max_bytes: ByteSize,
     pub pty: bool,
+    pub background: BackgroundJobsConfig,
 }
 
 impl Default for ShellToolConfig {
@@ -312,6 +313,26 @@ impl Default for ShellToolConfig {
             max_lines: 2000,
             max_bytes: ByteSize::kib(50),
             pty: false,
+            background: BackgroundJobsConfig::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct BackgroundJobsConfig {
+    pub enabled: bool,
+    pub max_jobs: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_duration: Option<HumanDuration>,
+}
+
+impl Default for BackgroundJobsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_jobs: 8,
+            max_duration: None,
         }
     }
 }
@@ -942,6 +963,24 @@ impl AgentConfig {
         {
             return Err(invalid(
                 "tools.shell.timeout",
+                "must be greater than zero".into(),
+            ));
+        }
+        if self.tools.shell.background.max_jobs == 0 {
+            return Err(invalid(
+                "tools.shell.background.max_jobs",
+                "must be greater than zero".into(),
+            ));
+        }
+        if self
+            .tools
+            .shell
+            .background
+            .max_duration
+            .is_some_and(|duration| duration.as_duration().is_zero())
+        {
+            return Err(invalid(
+                "tools.shell.background.max_duration",
                 "must be greater than zero".into(),
             ));
         }

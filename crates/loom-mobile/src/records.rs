@@ -859,7 +859,8 @@ pub fn notice_message(notice: &proto::Notice) -> Option<(NoticeLevel, String)> {
         | proto::Notice::SessionRemoved(_)
         | proto::Notice::NotesChanged { .. }
         | proto::Notice::TasksChanged { .. }
-        | proto::Notice::TerminalsChanged(_) => return None,
+        | proto::Notice::TerminalsChanged(_)
+        | proto::Notice::JobsChanged(_) => return None,
     })
 }
 

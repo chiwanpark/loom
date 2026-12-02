@@ -235,6 +235,25 @@ pub const SECTIONS: &[Section] = &[
                 "",
             ),
             field(
+                "tools.shell.background.enabled",
+                "Shell: allow background jobs",
+                Kind::Check,
+                "The agent may run commands in the background and go on with its work. It hears when a job ends.",
+            ),
+            field(
+                "tools.shell.background.max_jobs",
+                "Shell: maximum running jobs",
+                Kind::Integer,
+                "",
+            ),
+            hint(
+                "tools.shell.background.max_duration",
+                "Shell: maximum job duration",
+                Kind::Duration,
+                "1h",
+                "The agent stops a job that runs longer. Empty for no limit.",
+            ),
+            field(
                 "tools.notes.max_bytes",
                 "Notes: maximum size",
                 Kind::Size,
