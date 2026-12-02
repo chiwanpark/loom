@@ -18,6 +18,7 @@ pub type OnClose = Rc<dyn Fn(Vec<String>, Option<String>, &mut Window, &mut App)
 pub struct CloseCodespaceView {
     title: String,
     statuses: Vec<RepositoryStatus>,
+    jobs_warning: Option<String>,
     choices: HashMap<String, CloseChoice>,
     message: Entity<InputState>,
     error: Option<String>,
@@ -97,6 +98,15 @@ impl Render for CloseCodespaceView {
                     .whitespace_normal()
                     .child(description),
             )
+            .when_some(self.jobs_warning.clone(), |el, warning| {
+                el.child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.warning)
+                        .whitespace_normal()
+                        .child(warning),
+                )
+            })
             .children(with_work.into_iter().enumerate().map(|(ix, status)| {
                 let chosen = self.choices.get(&status.directory).copied();
                 let push_dir = status.directory.clone();
@@ -174,6 +184,7 @@ impl Render for CloseCodespaceView {
 pub fn open_close(
     title: String,
     statuses: Vec<RepositoryStatus>,
+    jobs_warning: Option<String>,
     on_close: OnClose,
     window: &mut Window,
     cx: &mut App,
@@ -181,6 +192,7 @@ pub fn open_close(
     let view = cx.new(|cx| CloseCodespaceView {
         title,
         statuses,
+        jobs_warning,
         choices: HashMap::new(),
         message: cx
             .new(|cx| InputState::new(window, cx).placeholder("Save the work of the codespace")),

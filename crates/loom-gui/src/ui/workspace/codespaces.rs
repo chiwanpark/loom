@@ -16,6 +16,7 @@ use loom_view_model::codespaces::{
     can_stop, directories, is_listed, is_starting, new_codespace_defaults, session_info, short_id,
     title,
 };
+use loom_view_model::jobs::{JobsStop, stop_warning};
 
 use super::{AgentConnection, LinkStatus, Workspace, notify};
 use crate::connection::{AgentSummary, CodespaceRoute, SshRoute};
@@ -523,13 +524,22 @@ impl Workspace {
         let Some(codespace) = link.read(cx).codespace(id).cloned() else {
             return;
         };
+        let running = self
+            .codespace_connection(link.read(cx).name(), &codespace, cx)
+            .filter(|conn| conn.read(cx).status == LinkStatus::Connected)
+            .map(|conn| conn.read(cx).running_jobs(None))
+            .unwrap_or(0);
+        let warning = stop_warning(running, JobsStop::StopCodespace)
+            .map(|warning| format!(" {warning}"))
+            .unwrap_or_default();
         let stop_link = link.clone();
         let stop_id = codespace.id.clone();
         super::dialogs::confirm(
             "Stop codespace",
             format!(
-                "Stop the codespace {}? Its sessions and terminals end. The files stay, and you can resume it later.",
-                title(&codespace)
+                "Stop the codespace {}? Its sessions and terminals end. The files stay, and you can resume it later.{}",
+                title(&codespace),
+                warning
             ),
             "Stop codespace",
             move |window, cx| {
@@ -740,18 +750,27 @@ impl Workspace {
             Box::new(move |_, conn, window, cx| {
                 let read = conn.read(cx);
                 let client = read.client.clone();
-                let task = read.backend.run(async move { client.repositories().await });
+                let task = read.backend.run(async move {
+                    let statuses = client.repositories().await?;
+                    let jobs = client.jobs().await.unwrap_or_default();
+                    loom_client::Result::<_>::Ok((statuses, jobs))
+                });
                 window
                     .spawn(cx, async move |cx: &mut AsyncWindowContext| {
                         let result = task.await;
                         let _ = cx.update(|window, cx| match result {
-                            Some(Ok(statuses)) => {
+                            Some(Ok((statuses, jobs))) => {
                                 let conn = conn.clone();
                                 let link = close_link.clone();
                                 let id = close_id.clone();
+                                let warning = stop_warning(
+                                    loom_view_model::jobs::running_count(&jobs, None),
+                                    JobsStop::CloseCodespace,
+                                );
                                 close_codespace::open_close(
                                     name.clone(),
                                     statuses,
+                                    warning,
                                     Rc::new(move |push, message, window, cx| {
                                         push_then_close(
                                             conn.clone(),

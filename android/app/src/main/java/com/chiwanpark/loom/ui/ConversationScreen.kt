@@ -97,6 +97,7 @@ import com.chiwanpark.loom.core.ApprovalDecision
 import com.chiwanpark.loom.core.Delivery
 import com.chiwanpark.loom.core.WaitingMessage
 import com.chiwanpark.loom.core.ConversationItem
+import com.chiwanpark.loom.core.JobSummary
 import com.chiwanpark.loom.core.Model
 import com.chiwanpark.loom.core.NoticeLevel
 import com.chiwanpark.loom.core.Policy
@@ -133,6 +134,7 @@ fun ConversationScreen(
     link: AgentLink,
     session: String,
     snackbar: SnackbarHostState,
+    onShowJob: (ULong) -> Unit = {},
 ) {
     val conversation = link.conversation(session)
     val scope = rememberCoroutineScope()
@@ -191,6 +193,8 @@ fun ConversationScreen(
                         scope.attempt(snackbar) { link.connection().resolveApproval(session, callId, decision) }
                     },
                     onRewind = { key -> rewinding = key },
+                    jobs = link.jobs,
+                    onShowJob = onShowJob,
                 )
             }
         }
@@ -274,6 +278,8 @@ private fun Messages(
     onLoadEarlier: () -> Unit,
     onDecide: (String, ApprovalDecision) -> Unit,
     onRewind: (Long) -> Unit,
+    jobs: List<JobSummary>,
+    onShowJob: (ULong) -> Unit,
 ) {
     val items = conversation.items
     val listState = rememberLazyListState()
@@ -327,7 +333,12 @@ private fun Messages(
                             rewind = if (idle && key >= conversation.rewindFrom) ({ onRewind(key) }) else null,
                         )
                         is ConversationItem.Assistant -> AssistantMessage(item)
-                        is ConversationItem.Tool -> ToolCall(item, onDecide)
+                        is ConversationItem.Tool -> ToolCall(
+                            item,
+                            onDecide,
+                            job = item.job?.let { id -> id to jobs.firstOrNull { it.id == id } },
+                            onShowJob = onShowJob,
+                        )
                         is ConversationItem.Notice -> Notice(item)
                     }
                 }
@@ -702,7 +713,12 @@ private fun answerTypography(): MarkdownTypography {
  * to decide.
  */
 @Composable
-private fun ToolCall(item: ConversationItem.Tool, onDecide: (String, ApprovalDecision) -> Unit) {
+private fun ToolCall(
+    item: ConversationItem.Tool,
+    onDecide: (String, ApprovalDecision) -> Unit,
+    job: Pair<ULong, JobSummary?>? = null,
+    onShowJob: (ULong) -> Unit = {},
+) {
     val waiting = item.state == ToolState.WAITING_APPROVAL
     // Null until the reader opens or closes the block.
     var toggled by remember(item.callId) { mutableStateOf<Boolean?>(null) }
@@ -729,6 +745,22 @@ private fun ToolCall(item: ConversationItem.Tool, onDecide: (String, ApprovalDec
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
+            job?.let { (id, summary) ->
+                Text(
+                    summary?.let { "job $id · ${it.state}" } ?: "job $id",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (summary?.running == true) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    maxLines = 1,
+                    modifier = Modifier
+                        .clip(MaterialTheme.shapes.small)
+                        .clickable { onShowJob(id) }
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
         },
         body = if (expanded || waiting) {
             { ToolBody(item, expanded, onDecide) }

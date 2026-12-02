@@ -8,9 +8,11 @@ use std::time::Duration;
 use gpui::{App, AppContext, Entity, TestAppContext, VisualTestContext};
 use loom_agent::server::{ServerContext, serve_stream};
 use loom_agent_core::{Agent, AgentOptions};
-use loom_client::proto::{AgentInfo, InstanceId};
+use loom_client::proto::{AgentInfo, InstanceId, JobId, SessionId};
 use loom_client::{Client, Notifications, memory_pair};
 use loom_config::{AgentConfig, Dirs, HostEntry};
+use loom_tools::env::Redactor;
+use loom_tools::jobs::JobSpawn;
 
 use crate::backend::Backend;
 use crate::state::AgentConnection;
@@ -120,6 +122,23 @@ impl TestAgent {
         self.agent.import_session(stored).unwrap();
         self.agent.set_archived(&id, true).unwrap();
         id
+    }
+
+    pub fn start_job(&self, session: &SessionId, command: &str) -> JobId {
+        let jobs = self.agent.jobs().clone();
+        let spawn = JobSpawn {
+            session: session.clone(),
+            command: command.into(),
+            program: PathBuf::from("/bin/sh"),
+            args: vec!["-c".into(), command.into()],
+            cwd: self.workspace.clone(),
+            env: None,
+            redactor: Redactor::new(std::iter::empty()),
+            max_jobs: 8,
+            max_duration: None,
+            max_output: None,
+        };
+        self.block_on(async move { jobs.start(spawn) }).unwrap().id
     }
 
     pub fn write(&self, path: &str, content: impl AsRef<[u8]>) {

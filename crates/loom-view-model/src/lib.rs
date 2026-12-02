@@ -11,6 +11,7 @@ pub mod codespace_list;
 pub mod codespaces;
 pub mod conversation;
 pub mod host_colors;
+pub mod jobs;
 pub mod labels;
 pub mod settings;
 pub mod tool_details;

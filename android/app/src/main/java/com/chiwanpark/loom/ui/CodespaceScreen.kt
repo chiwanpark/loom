@@ -43,8 +43,10 @@ import com.chiwanpark.loom.Screen
 import com.chiwanpark.loom.codespaceTitle
 import com.chiwanpark.loom.core.Codespace
 import com.chiwanpark.loom.core.CodespaceStatus
+import com.chiwanpark.loom.core.JobsStop
 import com.chiwanpark.loom.core.Loom
 import com.chiwanpark.loom.core.SessionStatus
+import com.chiwanpark.loom.core.jobsWarning
 import com.chiwanpark.loom.userMessage
 import kotlinx.coroutines.launch
 
@@ -74,6 +76,8 @@ fun CodespaceScreen(app: LoomApplication, loom: Loom, link: AgentLink, session: 
     var panel by rememberSaveable { mutableStateOf<CodespacePanel?>(null) }
     var filesPath by rememberSaveable { mutableStateOf("") }
     var lastSession by rememberSaveable { mutableStateOf<String?>(null) }
+    var shownJob by rememberSaveable { mutableStateOf<Long?>(null) }
+    var archiving by remember { mutableStateOf<String?>(null) }
     var renaming by remember { mutableStateOf(false) }
     var clearing by remember { mutableStateOf(false) }
     var resuming by remember { mutableStateOf(false) }
@@ -129,6 +133,14 @@ fun CodespaceScreen(app: LoomApplication, loom: Loom, link: AgentLink, session: 
         }
     }
 
+    fun requestArchive(id: String) {
+        if (link.runningJobs(id) > 0) {
+            archiving = id
+        } else {
+            archive(id)
+        }
+    }
+
     val ids = sessions.map { it.id }
     LaunchedEffect(selected, ids) {
         val shown = (selected as? CodespaceTab.Session)?.id
@@ -171,7 +183,7 @@ fun CodespaceScreen(app: LoomApplication, loom: Loom, link: AgentLink, session: 
                                 }
                                 MenuEntry("Clear the conversation", LoomIcons.Eraser, close) { clearing = true }
                                 MenuEntry("Rename the session", LoomIcons.Pencil, close) { renaming = true }
-                                MenuEntry("Archive the session", LoomIcons.Archive, close) { archive(id) }
+                                MenuEntry("Archive the session", LoomIcons.Archive, close) { requestArchive(id) }
                                 HorizontalDivider()
                             }
                             is CodespaceTab.Terminal -> link.terminal(selected.number)?.let { tab ->
@@ -220,7 +232,7 @@ fun CodespaceScreen(app: LoomApplication, loom: Loom, link: AgentLink, session: 
                                         onClick = { show(tab) },
                                         text = {
                                             TabLabel(link, tab, onClose = {
-                                                if (tab is CodespaceTab.Session) archive(tab.id)
+                                                if (tab is CodespaceTab.Session) requestArchive(tab.id)
                                             })
                                         },
                                     )
@@ -256,7 +268,16 @@ fun CodespaceScreen(app: LoomApplication, loom: Loom, link: AgentLink, session: 
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 when (selected) {
                     is CodespaceTab.Session -> states.SaveableStateProvider(selected.key) {
-                        ConversationScreen(app, link, selected.id, snackbar)
+                        ConversationScreen(
+                            app,
+                            link,
+                            selected.id,
+                            snackbar,
+                            onShowJob = { id ->
+                                shownJob = id.toLong()
+                                panel = CodespacePanel.JOBS
+                            },
+                        )
                     }
                     is CodespaceTab.Terminal -> states.SaveableStateProvider(selected.key) {
                         TerminalScreen(
@@ -288,8 +309,10 @@ fun CodespaceScreen(app: LoomApplication, loom: Loom, link: AgentLink, session: 
             session = panelSession,
             filesPath = filesPath,
             states = panelStates,
+            job = shownJob?.toULong(),
             onPanel = { panel = it },
             onFilesPath = { filesPath = it },
+            onJob = { shownJob = it?.toLong() },
             onDismiss = { panel = null },
         )
     }
@@ -308,10 +331,23 @@ fun CodespaceScreen(app: LoomApplication, loom: Loom, link: AgentLink, session: 
             onDismiss = { renaming = false },
         )
     }
+    archiving?.let { id ->
+        ConfirmDialog(
+            title = "Archive the session?",
+            text = jobsWarning(link.runningJobs(id).toUInt(), JobsStop.ARCHIVE_SESSION).orEmpty(),
+            confirm = "Archive",
+            onConfirm = { archive(id) },
+            onDismiss = { archiving = null },
+        )
+    }
     if (clearing && shownSession != null) {
+        val warning = jobsWarning(link.runningJobs(shownSession).toUInt(), JobsStop.CLEAR_SESSION)
         ConfirmDialog(
             title = "Clear the conversation?",
-            text = "The agent forgets the conversation. The session's tasks and the agent's notes stay.",
+            text = listOfNotNull(
+                warning,
+                "The agent forgets the conversation. The session's tasks and the agent's notes stay.",
+            ).joinToString(" "),
             confirm = "Clear",
             onConfirm = { scope.attempt(snackbar) { link.connection().clearSession(shownSession) } },
             onDismiss = { clearing = false },
@@ -326,6 +362,7 @@ fun CodespaceScreen(app: LoomApplication, loom: Loom, link: AgentLink, session: 
     }
     if (stopping && codespace != null) {
         StopCodespaceDialog(
+            warning = jobsWarning(link.runningJobs().toUInt(), JobsStop.STOP_CODESPACE),
             onStop = {
                 scope.attempt(snackbar) {
                     oracle.connection().stopCodespace(codespace.id)

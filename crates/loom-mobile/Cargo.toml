@@ -50,6 +50,7 @@ loom-config = { path = "../loom-config" }
 loom-llm = { path = "../loom-llm" }
 loom-oracle = { path = "../loom-oracle" }
 loom-relay = { path = "../loom-relay" }
+loom-tools = { path = "../loom-tools" }
 tempfile = "3.27.0"
 tokio-util = "0.7.20"
 

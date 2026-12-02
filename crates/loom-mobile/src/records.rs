@@ -385,6 +385,7 @@ impl From<NoticeKind> for NoticeLevel {
 
 /// A block of a conversation.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+#[allow(clippy::large_enum_variant)]
 pub enum ConversationItem {
     User {
         text: String,
@@ -415,6 +416,7 @@ pub enum ConversationItem {
         /// The change an edit or an overwrite made, as unified diff lines.
         diff: Option<String>,
         is_error: bool,
+        job: Option<u64>,
     },
     Notice {
         level: NoticeLevel,
@@ -470,6 +472,10 @@ fn tool_item(tool: &ToolItem) -> ConversationItem {
         result: tool.result.as_ref().map(|r| r.content.clone()),
         diff,
         is_error: tool.result.as_ref().is_some_and(|r| r.is_error),
+        job: match tool.result.as_ref().and_then(|r| r.details.as_ref()) {
+            Some(proto::ToolResultDetails::Job { job }) => Some(*job),
+            _ => None,
+        },
     }
 }
 
@@ -823,6 +829,9 @@ pub enum AgentUpdate {
     /// Comes after connecting and whenever one opens, closes, or moves.
     Terminals {
         terminals: Vec<crate::terminal::TerminalSummary>,
+    },
+    Jobs {
+        jobs: Vec<crate::jobs::JobSummary>,
     },
     /// A message from the agent for the user, such as a rejected
     /// configuration.

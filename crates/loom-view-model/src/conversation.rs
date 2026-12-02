@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use loom_proto::{
-    ContentPart, Decision, Delivery, EventWindow, History, JobInfo, JobState, PendingMessage,
+    ContentPart, Decision, Delivery, EventWindow, History, JobInfo, PendingMessage,
     ReasoningEffort, SequencedEvent, SessionEvent, SessionInfo, SessionState, ToolCall, ToolResult,
     TurnOutcome, Usage, UsageSoFar, apply_pending,
 };
@@ -649,7 +649,7 @@ impl<I> Conversation<I> {
             SessionEvent::Cleared => self.clear_items(),
             SessionEvent::JobFinished { job, .. } => {
                 self.finish_streaming();
-                let kind = if job.state == (JobState::Exited { code: 0 }) {
+                let kind = if crate::jobs::succeeded(job) {
                     NoticeKind::Info
                 } else {
                     NoticeKind::Warning
@@ -720,22 +720,11 @@ fn model_changed(model: &str, reasoning: ReasoningEffort) -> String {
     format!("Switched to {model} with {effort} reasoning effort.")
 }
 
-pub fn job_state_label(job: &JobInfo) -> String {
-    match job.state {
-        JobState::Running => "running".into(),
-        JobState::Exited { code } => format!("exit code {code}"),
-        JobState::Signaled { signal } => format!("killed by signal {signal}"),
-        JobState::Stopped => "stopped".into(),
-        JobState::TimedOut => "stopped at its time limit".into(),
-        JobState::Lost => "lost".into(),
-    }
-}
-
 fn job_finished(job: &JobInfo) -> String {
     format!(
         "Background job {} ended ({}): {}",
         job.id,
-        job_state_label(job),
+        crate::jobs::state_label(job),
         job.command.lines().next().unwrap_or_default()
     )
 }
