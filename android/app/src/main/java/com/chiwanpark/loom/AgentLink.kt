@@ -14,6 +14,7 @@ import com.chiwanpark.loom.core.ConversationItem
 import com.chiwanpark.loom.core.ConversationUpdate
 import com.chiwanpark.loom.core.Forward
 import com.chiwanpark.loom.core.Host
+import com.chiwanpark.loom.core.JobSummary
 import com.chiwanpark.loom.core.Loom
 import com.chiwanpark.loom.core.LoomException
 import com.chiwanpark.loom.core.NoticeLevel
@@ -212,6 +213,12 @@ class AgentLink(
 
     /** The local ports forwarded to the agent's host, oldest first. */
     val forwards = mutableStateListOf<PortForwardState>()
+
+    var jobs by mutableStateOf<List<JobSummary>>(emptyList())
+        private set
+
+    fun runningJobs(session: String? = null): Int =
+        jobs.count { it.running && (session == null || it.session == session) }
 
     /** Sessions the connection follows; it resubscribes them when it reconnects. */
     private val opened = mutableSetOf<String>()
@@ -480,6 +487,7 @@ class AgentLink(
                     is AgentUpdate.NotesChanged -> notesFlow.tryEmit(update.version)
                     is AgentUpdate.TasksChanged -> tasksFlow.tryEmit(update.session to update.tasks)
                     is AgentUpdate.Terminals -> agentTerminals = update.terminals
+                    is AgentUpdate.Jobs -> jobs = update.jobs
                     is AgentUpdate.Notice -> noticeFlow.tryEmit(AppNotice(update.level, update.message))
                 }
             }

@@ -61,6 +61,7 @@ import com.chiwanpark.loom.core.BaseBranch
 import com.chiwanpark.loom.core.Codespace
 import com.chiwanpark.loom.core.CodespaceActivity
 import com.chiwanpark.loom.core.CodespaceStatus
+import com.chiwanpark.loom.core.JobsStop
 import com.chiwanpark.loom.core.Loom
 import com.chiwanpark.loom.core.LoomException
 import com.chiwanpark.loom.core.NewCodespaceForm
@@ -69,6 +70,7 @@ import com.chiwanpark.loom.core.OracleModels
 import com.chiwanpark.loom.core.RepositoryState
 import com.chiwanpark.loom.core.closePlan
 import com.chiwanpark.loom.core.inTime
+import com.chiwanpark.loom.core.jobsWarning
 import com.chiwanpark.loom.userMessage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -181,6 +183,9 @@ fun LazyListScope.codespaceItems(
                 title = title,
                 oracle = oracle.host.takeIf { showOracle },
                 hostColor = hostColors[oracle.host]?.get(codespace.host),
+                runningJobs = app.links.all
+                    .firstOrNull { it.host == oracle.host && it.instance == codespace.instance }
+                    ?.runningJobs() ?: 0,
                 onOpen = {
                     when {
                         codespace.status == CodespaceStatus.READY && codespace.step == null ->
@@ -241,6 +246,7 @@ private fun CodespaceRow(
     title: String,
     oracle: String?,
     hostColor: Color?,
+    runningJobs: Int,
     onOpen: () -> Unit,
     onNewSession: () -> Unit,
     onProgress: () -> Unit,
@@ -309,15 +315,22 @@ private fun CodespaceRow(
         },
     )
     if (confirmStop) {
-        StopCodespaceDialog(onStop = onStop, onDismiss = { confirmStop = false })
+        StopCodespaceDialog(
+            warning = jobsWarning(runningJobs.toUInt(), JobsStop.STOP_CODESPACE),
+            onStop = onStop,
+            onDismiss = { confirmStop = false },
+        )
     }
 }
 
 @Composable
-fun StopCodespaceDialog(onStop: () -> Unit, onDismiss: () -> Unit) {
+fun StopCodespaceDialog(warning: String? = null, onStop: () -> Unit, onDismiss: () -> Unit) {
     ConfirmDialog(
         title = "Stop codespace?",
-        text = "Its sessions and terminals end. The files stay, and you can resume the codespace later.",
+        text = listOfNotNull(
+            "Its sessions and terminals end. The files stay, and you can resume the codespace later.",
+            warning,
+        ).joinToString(" "),
         confirm = "Stop",
         onConfirm = onStop,
         onDismiss = onDismiss,
@@ -390,12 +403,15 @@ fun CodespaceActions(
         val oracle = closeOracle
         val codespace = closeCodespace
         var repositories by remember(codespace.id) { mutableStateOf<List<RepositoryState>?>(null) }
+        var jobsNote by remember(codespace.id) { mutableStateOf<String?>(null) }
         var connection by remember(codespace.id) { mutableStateOf<AgentConnection?>(null) }
         LaunchedEffect(codespace.id) {
             try {
                 val conn = codespaceConnection(app, loom, oracle, codespace)
                 connection = conn
                 repositories = conn.repositories()
+                val running = runCatching { conn.listJobs().count { it.running } }.getOrDefault(0)
+                jobsNote = jobsWarning(running.toUInt(), JobsStop.CLOSE_CODESPACE)
             } catch (e: LoomException) {
                 snackbar.showSnackbar("The app cannot read the repositories of the codespace: ${e.userMessage()}")
                 onClosingDone()
@@ -404,6 +420,7 @@ fun CodespaceActions(
         CloseCodespaceDialog(
             title = codespaceTitle(codespace),
             repositories = repositories,
+            jobsNote = jobsNote,
             onClose = { push, message ->
                 val conn = connection ?: return@CloseCodespaceDialog
                 onClosingDone()
@@ -479,6 +496,7 @@ private enum class Choice { Push, Discard }
 private fun CloseCodespaceDialog(
     title: String,
     repositories: List<RepositoryState>?,
+    jobsNote: String?,
     onClose: (List<String>, String?) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -500,6 +518,7 @@ private fun CloseCodespaceDialog(
                             "For each repository with unsaved work, push the branch or discard the work."
                     },
                 )
+                jobsNote?.let { Text(it, color = LoomColors.warning) }
                 if (repositories == null) LinearProgressIndicator(Modifier.fillMaxWidth())
                 for (repository in withWork) {
                     Column {

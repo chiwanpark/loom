@@ -42,6 +42,7 @@ loom-agent = { path = "../loom-agent" }
 loom-agent-core = { path = "../loom-agent-core" }
 loom-llm = { path = "../loom-llm" }
 loom-oracle = { path = "../loom-oracle" }
+loom-tools = { path = "../loom-tools" }
 rusqlite = { version = "0.41.1", features = ["bundled"] }
 tempfile = "3.27.0"
 tokio-util = "0.7.20"

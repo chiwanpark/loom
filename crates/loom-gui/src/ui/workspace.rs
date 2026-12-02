@@ -28,6 +28,7 @@ use loom_client::proto::{
 use loom_config::{ClientConfig, HostEntry};
 use loom_view_model::codespace_list::Activity;
 use loom_view_model::host_colors;
+use loom_view_model::jobs::JobsStop;
 
 use crate::backend::Backend;
 use crate::changes::{FileChange, display_path, session_changes};
@@ -42,6 +43,7 @@ use crate::ui::dialogs::{self, FormField, open_form};
 use crate::ui::diff::{DiffKind, DiffView};
 use crate::ui::file_view::FileView;
 use crate::ui::files::{FileTreeEvent, FileTreeView};
+use crate::ui::jobs_view::{JobsView, ShowJob};
 use crate::ui::notes_view::NotesView;
 use crate::ui::notify;
 use crate::ui::panes::{Axis, Member, PaneGroup, PaneId, SplitDirection};
@@ -131,6 +133,7 @@ actions!(
         /// Shows the active agent's listening and forwarded ports in the
         /// right panel.
         ShowPorts,
+        ShowJobs,
         /// Opens a tab with the active session's system prompt and tools.
         ShowSystemPrompt,
         /// Wraps long lines in the focused file or diff view, or stops
@@ -263,6 +266,7 @@ enum RightTab {
     Notes,
     Tasks,
     Ports,
+    Jobs,
 }
 
 /// Something with changes that are not saved, which closing must not lose
@@ -413,6 +417,7 @@ fn palette_commands() -> Vec<(&'static str, Box<dyn Action>)> {
         ("panel: notes", Box::new(ShowNotes)),
         ("panel: tasks", Box::new(ShowTasks)),
         ("panel: ports", Box::new(ShowPorts)),
+        ("panel: jobs", Box::new(ShowJobs)),
         ("view: toggle line wrap", Box::new(ToggleLineWrap)),
         ("file: save", Box::new(Save)),
         ("session: archive", Box::new(ArchiveSession)),
@@ -715,6 +720,7 @@ pub struct Workspace {
     /// Each agent's ports, by its connection's entity, once the Ports tab
     /// has shown them.
     ports: HashMap<EntityId, Entity<PortsView>>,
+    jobs: HashMap<EntityId, Entity<JobsView>>,
     settings: HashMap<String, Entity<SettingsView>>,
     shown_settings: Option<Entity<SettingsView>>,
     drag_split: Option<(PaneId, Option<SplitDirection>)>,
@@ -792,6 +798,7 @@ impl Workspace {
             restoring: HashMap::new(),
             notes: HashMap::new(),
             ports: HashMap::new(),
+            jobs: HashMap::new(),
             settings: HashMap::new(),
             shown_settings: None,
         };
@@ -993,6 +1000,33 @@ impl Workspace {
         let id = conn.entity_id();
         let view = cx.new(|cx| PortsView::new(conn, window, cx));
         self.ports.insert(id, view.clone());
+        Some(view)
+    }
+
+    fn on_show_jobs(&mut self, _: &ShowJobs, _: &mut Window, cx: &mut Context<Self>) {
+        self.show_right = true;
+        self.right_tab = RightTab::Jobs;
+        self.jobs_view(cx);
+        cx.notify();
+    }
+
+    fn on_show_job(&mut self, action: &ShowJob, _: &mut Window, cx: &mut Context<Self>) {
+        self.show_right = true;
+        self.right_tab = RightTab::Jobs;
+        if let Some(view) = self.jobs_view(cx) {
+            view.update(cx, |view, cx| view.select(Some(action.id), cx));
+        }
+        cx.notify();
+    }
+
+    fn jobs_view(&mut self, cx: &mut Context<Self>) -> Option<Entity<JobsView>> {
+        let conn = self.notes_connection()?;
+        if let Some(view) = self.jobs.get(&conn.entity_id()) {
+            return Some(view.clone());
+        }
+        let id = conn.entity_id();
+        let view = cx.new(|cx| JobsView::new(conn, cx));
+        self.jobs.insert(id, view.clone());
         Some(view)
     }
 
@@ -1386,7 +1420,8 @@ impl Workspace {
                 }
                 ConnectionEvent::LoginFinished(_)
                 | ConnectionEvent::NotesChanged { .. }
-                | ConnectionEvent::TasksChanged { .. } => {}
+                | ConnectionEvent::TasksChanged { .. }
+                | ConnectionEvent::JobsChanged => {}
             },
         ));
     }
@@ -2402,10 +2437,26 @@ impl Workspace {
         &mut self,
         conn: Entity<AgentConnection>,
         id: SessionId,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        conn.update(cx, |conn, cx| conn.set_archived(id, true, cx));
+        let running = conn.read(cx).running_jobs(Some(&id));
+        let Some(warning) = loom_view_model::jobs::stop_warning(running, JobsStop::ArchiveSession)
+        else {
+            conn.update(cx, |conn, cx| conn.set_archived(id, true, cx));
+            return;
+        };
+        dialogs::confirm(
+            "Archive the session?",
+            warning,
+            "Archive",
+            move |_, cx| {
+                let id = id.clone();
+                conn.update(cx, |conn, cx| conn.set_archived(id, true, cx));
+            },
+            window,
+            cx,
+        );
     }
 
     fn new_session(
@@ -2580,6 +2631,7 @@ impl Workspace {
         self.remove_groups(window, cx, |g| g.connection == *conn);
         self.notes.remove(&conn.entity_id());
         self.ports.remove(&conn.entity_id());
+        self.jobs.remove(&conn.entity_id());
         self.connections.retain(|c| c != conn);
         if self.active_connection.as_ref() == Some(conn) {
             self.active_connection = self.connections.first().cloned();
@@ -2893,6 +2945,15 @@ impl Workspace {
         } else {
             "Ports".to_string()
         };
+        let running_jobs = self
+            .notes_connection()
+            .map(|conn| conn.read(cx).running_jobs(None))
+            .unwrap_or(0);
+        let jobs_label = if running_jobs > 0 {
+            format!("Jobs {running_jobs}")
+        } else {
+            "Jobs".to_string()
+        };
         let changes_label = if count > 0 {
             format!("Changes {count}")
         } else {
@@ -2932,6 +2993,15 @@ impl Workspace {
                     .text_sm()
                     .text_color(theme.muted_foreground)
                     .child("Connect to an agent to forward its ports.")
+                    .into_any_element(),
+            },
+            (RightTab::Jobs, _) => match self.jobs_view(cx) {
+                Some(view) => div().flex_1().min_h_0().child(view).into_any_element(),
+                None => div()
+                    .p_3()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child("Connect to an agent to see its background jobs.")
                     .into_any_element(),
             },
             (RightTab::Tasks, _) => match self.tasks_view(window, cx) {
@@ -3042,6 +3112,19 @@ impl Workspace {
                     .tooltip("Ports on the agent's host, and the local ports forwarded to them")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.right_tab = RightTab::Ports;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("right-jobs")
+                    .debug_selector(|| "right-jobs".into())
+                    .ghost()
+                    .xsmall()
+                    .label(jobs_label)
+                    .selected(tab == RightTab::Jobs)
+                    .tooltip("Commands that the sessions run in the background")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.right_tab = RightTab::Jobs;
                         cx.notify();
                     })),
             )
@@ -4364,6 +4447,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_show_files))
             .on_action(cx.listener(Self::on_show_notes))
             .on_action(cx.listener(Self::on_show_ports))
+            .on_action(cx.listener(Self::on_show_jobs))
+            .on_action(cx.listener(Self::on_show_job))
             .on_action(cx.listener(Self::on_show_tasks))
             .on_action(cx.listener(Self::on_next_tab))
             .on_action(cx.listener(Self::on_previous_tab))
@@ -5746,6 +5831,41 @@ mod tests {
         cx.simulate_keystrokes("ctrl-shift-b");
         cx.run_until_parked();
         assert!(right(cx) == (true, RightTab::Codespaces));
+    }
+
+    #[gpui::test]
+    fn a_session_with_running_jobs_asks_before_it_is_archived(cx: &mut TestAppContext) {
+        let agent = TestAgent::start();
+        agent.write("a.txt", "one\n");
+        let (ws, cx) = open_file(&agent, "a.txt", cx);
+        let (conn, session) = ws.read_with(cx, |ws, _| {
+            let group = ws.active_group().unwrap();
+            (group.connection.clone(), group.session.clone().unwrap())
+        });
+        let job = agent.start_job(&session, "sleep 30");
+        wait_until(cx, |cx| conn.read(cx).running_jobs(Some(&session)) == 1);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("right-jobs").is_some());
+
+        cx.dispatch_action(ShowJob { id: job });
+        cx.run_until_parked();
+        assert!(ws.read_with(cx, |ws, _| ws.show_right && ws.right_tab == RightTab::Jobs));
+        let view = ws.update(cx, |ws, cx| ws.jobs_view(cx)).unwrap();
+        assert_eq!(view.read_with(cx, |view, _| view.selected()), Some(job));
+
+        ws.update_in(cx, |ws, window, cx| {
+            ws.archive_session(conn.clone(), session.clone(), window, cx)
+        });
+        cx.run_until_parked();
+        assert!(has_dialog(cx));
+        assert!(conn.read_with(cx, |conn, _| {
+            conn.sessions.iter().any(|s| s.id == session && !s.archived)
+        }));
+        cx.simulate_keystrokes("enter");
+        wait_until(cx, |cx| {
+            ws.read(cx).groups[0].find_chat(&session, cx).is_none()
+        });
+        wait_until(cx, |cx| conn.read(cx).running_jobs(None) == 0);
     }
 
     #[gpui::test]

@@ -13,10 +13,11 @@ use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Disableable, Icon, IconName, Sizable, h_flex, v_flex};
 use loom_client::proto::{ContentPart, Decision, Delivery, SessionId, UsageLimit};
+use loom_view_model::jobs::JobsStop;
 
 use crate::attachments::{self, AttachError};
 use crate::conversation::{Conversation, delivery_label, pending_text};
-use crate::state::{AgentConnection, UsageState};
+use crate::state::{AgentConnection, ConnectionEvent, UsageState};
 use crate::ui::dialogs;
 use crate::ui::messages::{self, MessageList, MessagesEvent};
 use crate::ui::notify;
@@ -62,12 +63,21 @@ impl SessionView {
             state
         });
         let messages = cx.new(|cx| MessageList::new(conversation.clone(), cx));
+        let jobs = connection.read(cx).jobs.clone();
+        messages.update(cx, |messages, cx| messages.set_jobs(&jobs, cx));
         let subscriptions = vec![
             cx.observe_in(&conversation, window, |this, _, window, cx| {
                 this.update_placeholder(window, cx);
                 cx.notify();
             }),
             cx.observe(&connection, |_, _, cx| cx.notify()),
+            cx.subscribe(&connection, |this, conn, event, cx| {
+                if let ConnectionEvent::JobsChanged = event {
+                    let jobs = conn.read(cx).jobs.clone();
+                    this.messages
+                        .update(cx, |messages, cx| messages.set_jobs(&jobs, cx));
+                }
+            }),
             cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
                 if let InputEvent::PressEnter {
                     shift: false,
@@ -386,11 +396,20 @@ impl SessionView {
 
     fn confirm_clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.entity().downgrade();
-        dialogs::confirm(
-            "Clear this conversation?",
+        let session = self.session_id(cx);
+        let running = self.connection.read(cx).running_jobs(Some(&session));
+        let mut description =
             "The agent forgets everything in this session so far and starts over. \
              The session keeps its name, model, reasoning effort, and approvals. \
-             This cannot be undone.",
+             This cannot be undone."
+                .to_string();
+        if let Some(warning) = loom_view_model::jobs::stop_warning(running, JobsStop::ClearSession)
+        {
+            description = format!("{warning} {description}");
+        }
+        dialogs::confirm(
+            "Clear this conversation?",
+            description,
             "Clear",
             move |window, cx| {
                 let _ = this.update(cx, |this, cx| this.clear(window, cx));

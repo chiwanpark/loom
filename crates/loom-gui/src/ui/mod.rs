@@ -7,6 +7,7 @@ pub mod download;
 pub mod file_view;
 pub mod files;
 pub mod image_preview;
+pub mod jobs_view;
 pub mod media_view;
 pub mod messages;
 pub mod new_codespace;

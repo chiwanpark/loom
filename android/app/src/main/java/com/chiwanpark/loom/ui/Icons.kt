@@ -64,6 +64,7 @@ object LoomIcons {
     val GitPullRequest = Lucide.drawable.lucide_ic_git_pull_request
     val Image = Lucide.drawable.lucide_ic_image
     val Info = Lucide.drawable.lucide_ic_info
+    val Jobs = Lucide.drawable.lucide_ic_square_terminal
     val Keyboard = Lucide.drawable.lucide_ic_keyboard
     val KeyRound = Lucide.drawable.lucide_ic_key_round
     val Loader = Lucide.drawable.lucide_ic_loader

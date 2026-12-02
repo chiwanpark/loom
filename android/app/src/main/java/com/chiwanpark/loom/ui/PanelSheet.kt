@@ -15,7 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Tab
@@ -38,6 +38,7 @@ enum class CodespacePanel(val label: String, val icon: Int) {
     PORTS("Ports", LoomIcons.Plug),
     NOTES("Notes", LoomIcons.Notes),
     TASKS("Tasks", LoomIcons.Tasks),
+    JOBS("Jobs", LoomIcons.Jobs),
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -49,8 +50,10 @@ fun PanelSheet(
     session: String?,
     filesPath: String,
     states: SaveableStateHolder,
+    job: ULong?,
     onPanel: (CodespacePanel) -> Unit,
     onFilesPath: (String) -> Unit,
+    onJob: (ULong?) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val sheet = rememberModalBottomSheetState()
@@ -62,12 +65,15 @@ fun PanelSheet(
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet) {
         Box(Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize()) {
-                PrimaryTabRow(selectedTabIndex = panel.ordinal) {
+                PrimaryScrollableTabRow(selectedTabIndex = panel.ordinal, edgePadding = 0.dp) {
                     for (entry in CodespacePanel.entries) {
+                        val running = if (entry == CodespacePanel.JOBS) link.runningJobs() else 0
                         Tab(
                             selected = entry == panel,
                             onClick = { onPanel(entry) },
-                            text = { Text(entry.label, maxLines = 1) },
+                            text = {
+                                Text(if (running > 0) "${entry.label} $running" else entry.label, maxLines = 1)
+                            },
                         )
                     }
                 }
@@ -84,6 +90,7 @@ fun PanelSheet(
                             CodespacePanel.PORTS -> PortsPanel(link, snackbar)
                             CodespacePanel.NOTES -> NotesPanel(link, snackbar)
                             CodespacePanel.TASKS -> TasksPanel(link, session, snackbar)
+                            CodespacePanel.JOBS -> JobsPanel(link, job, onJob, snackbar)
                         }
                     }
                 }

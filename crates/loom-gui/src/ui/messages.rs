@@ -19,7 +19,7 @@ use gpui_component::clipboard::Clipboard;
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::text::{TextView, TextViewState};
 use gpui_component::{ActiveTheme, Disableable, Icon, IconName, Sizable, Theme, h_flex, v_flex};
-use loom_client::proto::{Decision, ToolCall, ToolResultDetails};
+use loom_client::proto::{Decision, JobId, JobInfo, ToolCall, ToolResultDetails};
 use loom_vt::{AlacrittyTerminal, TerminalEmulator};
 
 use crate::attachments;
@@ -27,6 +27,7 @@ use crate::conversation::{
     Activity, Conversation, Item, NoticeKind, ToolItem, ToolStatus, tool_label, tool_summary,
 };
 use crate::ui::code::{self, Highlighted};
+use crate::ui::jobs_view::ShowJob;
 use loom_view_model::tool_details::{
     CallDetails, MAX_BLOCK_LINES, call_details, head, language, result_diff, split_read_note,
 };
@@ -141,6 +142,7 @@ pub struct MessageList {
     /// at. Kept outside the frame so an item scrolled back into view is not
     /// parsed again.
     markdown: HashMap<(usize, Part), (u64, Entity<TextViewState>)>,
+    jobs: HashMap<JobId, JobInfo>,
     /// How many rows the list rendered, for tests.
     #[cfg(test)]
     rendered_rows: usize,
@@ -178,6 +180,7 @@ impl MessageList {
             live: HashMap::new(),
             highlights: HashMap::new(),
             markdown: HashMap::new(),
+            jobs: HashMap::new(),
             #[cfg(test)]
             rendered_rows: 0,
             _subscriptions: subscriptions,
@@ -194,6 +197,28 @@ impl MessageList {
     pub fn follow(&mut self, cx: &mut Context<Self>) {
         self.list.set_follow_mode(FollowMode::Tail);
         cx.notify();
+    }
+
+    fn job_label(&self, tool: &ToolItem) -> Option<(JobId, String, bool)> {
+        let Some(ToolResultDetails::Job { job }) = tool.result.as_ref()?.details.as_ref() else {
+            return None;
+        };
+        Some(match self.jobs.get(job) {
+            Some(info) => (
+                *job,
+                loom_view_model::jobs::short_label(info),
+                info.is_running(),
+            ),
+            None => (*job, format!("job {job}"), false),
+        })
+    }
+
+    pub fn set_jobs(&mut self, jobs: &[JobInfo], cx: &mut Context<Self>) {
+        let jobs: HashMap<JobId, JobInfo> = jobs.iter().map(|j| (j.id, j.clone())).collect();
+        if jobs != self.jobs {
+            self.jobs = jobs;
+            cx.notify();
+        }
     }
 
     /// Tells the list which rows changed since the last sync, so it measures
@@ -614,6 +639,7 @@ impl MessageList {
             ToolStatus::Failed => (IconName::CircleX, theme.danger, Some("failed")),
             ToolStatus::Denied => (IconName::Ban, theme.danger, Some("denied")),
         };
+        let job_label = self.job_label(tool);
         let toggle_id = id.clone();
         let header = h_flex()
             .id(SharedString::from(format!("tool-{id}")))
@@ -671,6 +697,32 @@ impl MessageList {
             )
             .when_some(status, |el, status| {
                 el.child(div().text_xs().text_color(color).child(status))
+            })
+            .when_some(job_label, |el, (job, label, running)| {
+                let label_color = if running {
+                    theme.info
+                } else {
+                    theme.muted_foreground
+                };
+                let selector = format!("job-label-{id}");
+                el.child(
+                    div()
+                        .id(SharedString::from(format!("job-label-{id}")))
+                        .debug_selector(move || selector.clone())
+                        .flex_none()
+                        .text_xs()
+                        .text_color(label_color)
+                        .hover(|el| el.underline())
+                        .tooltip(|window, cx| {
+                            gpui_component::tooltip::Tooltip::new("Show in the Jobs panel")
+                                .build(window, cx)
+                        })
+                        .on_click(move |_, window, cx| {
+                            cx.stop_propagation();
+                            window.dispatch_action(Box::new(ShowJob { id: job }), cx);
+                        })
+                        .child(label),
+                )
             });
 
         // Collapsed rows have no body; an empty one would still add its bottom
@@ -1417,6 +1469,69 @@ mod view_tests {
             (bounds.left(), bounds.right())
         };
         assert_eq!(card("reasoning-card-2"), card("tool-card-c1"));
+    }
+
+    #[gpui::test]
+    fn a_background_shell_call_shows_the_state_of_its_job(cx: &mut TestAppContext) {
+        use loom_client::proto::{JobInfo, JobState, ToolResultDetails};
+
+        let (conversation, _, messages, cx) = open(0, cx);
+        conversation.update(cx, |conversation, cx| {
+            apply(
+                conversation,
+                SessionEvent::ToolCallRequested {
+                    call: ToolCall {
+                        call_id: "c1".into(),
+                        name: "shell".into(),
+                        arguments: r#"{"command":"npm start","background":true}"#.into(),
+                        risk: None,
+                    },
+                },
+            );
+            apply(
+                conversation,
+                SessionEvent::ToolCallFinished {
+                    call_id: "c1".into(),
+                    result: ToolResult {
+                        content: "Started job 3 in the background.".into(),
+                        is_error: false,
+                        details: Some(ToolResultDetails::Job { job: 3 }),
+                    },
+                },
+            );
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("job-label-c1").is_some());
+        let label = |cx: &mut VisualTestContext| {
+            messages.read_with(cx, |messages, cx| {
+                let item = conversation
+                    .read(cx)
+                    .items
+                    .iter()
+                    .find_map(|item| match item {
+                        Item::Tool(tool) => Some(tool.clone()),
+                        _ => None,
+                    });
+                messages.job_label(&item.unwrap())
+            })
+        };
+        assert_eq!(label(cx), Some((3, "job 3".into(), false)));
+
+        let mut job = JobInfo {
+            id: 3,
+            session: info().id,
+            command: "npm start".into(),
+            state: JobState::Running,
+            started_at: 0,
+            ended_at: None,
+            log: "/tmp/3.log".into(),
+        };
+        messages.update(cx, |messages, cx| messages.set_jobs(&[job.clone()], cx));
+        assert_eq!(label(cx), Some((3, "job 3 · running".into(), true)));
+        job.state = JobState::Exited { code: 1 };
+        messages.update(cx, |messages, cx| messages.set_jobs(&[job], cx));
+        assert_eq!(label(cx), Some((3, "job 3 · exit code 1".into(), false)));
     }
 
     /// The border color painted around the element with `selector`.

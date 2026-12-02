@@ -7,9 +7,10 @@ use std::time::{Duration, Instant};
 use gpui::{App, AppContext, AsyncApp, Context, Entity, EntityId, EventEmitter, Task, WeakEntity};
 use loom_client::proto::{
     AgentInfo, ApiError, ArchivedSessionInfo, Command, DirectoryListing, ErrorCode, FileContent,
-    FileDiff, FileVersion, ListeningPort, NotesContent, Notice, PolicyAction, ReasoningEffort,
-    SessionId, SessionInfo, SessionState, TaskChange, TasksContent, TelemetryStatus,
-    TerminalHolder, TerminalId, TerminalInfo, TerminalOwner, UsageLimits, WorkspaceChanges,
+    FileDiff, FileVersion, JobId, JobInfo, JobOutput, ListeningPort, NotesContent, Notice,
+    PolicyAction, ReasoningEffort, SessionId, SessionInfo, SessionState, TaskChange, TasksContent,
+    TelemetryStatus, TerminalHolder, TerminalId, TerminalInfo, TerminalOwner, UsageLimits,
+    WorkspaceChanges,
 };
 use loom_client::{Client, Notification, Notifications, PortForward, terminal_owner};
 use loom_config::HostEntry;
@@ -47,6 +48,7 @@ pub enum ConnectionEvent {
     TerminalsChanged {
         closed: Vec<EntityId>,
     },
+    JobsChanged,
     Closed,
 }
 
@@ -135,6 +137,7 @@ pub struct AgentConnection {
     pub status: LinkStatus,
     pub sessions: Vec<SessionInfo>,
     pub sessions_loaded: bool,
+    pub jobs: Vec<JobInfo>,
     conversations: HashMap<SessionId, Entity<Conversation>>,
     /// Sessions whose older events are being fetched.
     loading_history: HashSet<SessionId>,
@@ -215,6 +218,7 @@ impl AgentConnection {
             status: LinkStatus::Connected,
             sessions: Vec::new(),
             sessions_loaded: false,
+            jobs: Vec::new(),
             conversations: HashMap::new(),
             loading_history: HashSet::new(),
             loading_all_history: HashSet::new(),
@@ -379,6 +383,11 @@ impl AgentConnection {
             }
             Notification::Notice(Notice::TerminalsChanged(terminals)) => {
                 self.apply_terminals(terminals, cx)
+            }
+            Notification::Notice(Notice::JobsChanged(jobs)) => {
+                self.jobs = jobs;
+                cx.emit(ConnectionEvent::JobsChanged);
+                cx.notify();
             }
             Notification::Notice(notice) => cx.emit(ConnectionEvent::Notice(notice)),
             Notification::TerminalOutput { terminal, data } => {
@@ -829,6 +838,28 @@ impl AgentConnection {
     ) -> impl Future<Output = Option<loom_client::Result<Vec<ListeningPort>>>> + use<> {
         let client = self.client.clone();
         self.backend.run(async move { client.list_ports().await })
+    }
+
+    pub fn running_jobs(&self, session: Option<&SessionId>) -> usize {
+        loom_view_model::jobs::running_count(&self.jobs, session)
+    }
+
+    pub fn stop_job(
+        &self,
+        job: JobId,
+    ) -> impl Future<Output = Option<loom_client::Result<()>>> + use<> {
+        let client = self.client.clone();
+        self.backend.run(async move { client.stop_job(job).await })
+    }
+
+    pub fn read_job_output(
+        &self,
+        job: JobId,
+        max_bytes: u32,
+    ) -> impl Future<Output = Option<loom_client::Result<JobOutput>>> + use<> {
+        let client = self.client.clone();
+        self.backend
+            .run(async move { client.read_job_output(job, None, max_bytes).await })
     }
 
     pub fn forwards(&self) -> &[Forward] {

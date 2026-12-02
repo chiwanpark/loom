@@ -15,6 +15,7 @@ mod error;
 mod files;
 mod highlight;
 mod hosts;
+mod jobs;
 mod oracle;
 mod ports;
 mod records;
@@ -27,6 +28,7 @@ pub use error::LoomError;
 pub use files::{DirectoryListing, EntryKind, FileEntry, FileView};
 pub use highlight::{CodeLine, Highlight, Span};
 pub use hosts::{CLIENT_NAME, Loom};
+pub use jobs::{JobSummary, JobsStop, jobs_warning};
 pub use oracle::{
     BaseBranch, Codespace, CodespaceSession, CodespaceStatus, CreatedCodespace, FoundRepository,
     NewCodespaceForm, NewCodespaceRequest, NewWorkspaceForm, NewWorkspaceRequest, OracleConnection,

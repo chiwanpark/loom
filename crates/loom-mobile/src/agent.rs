@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use loom_client::proto::{ContentPart, InstanceId, SessionId, SessionInfo, TerminalOwner};
+use loom_client::proto::{ContentPart, InstanceId, JobInfo, SessionId, SessionInfo, TerminalOwner};
 use loom_client::{
     Client, ClientError, ClientIdentity, Notification, Notifications, RelayHost, terminal_owner,
 };
@@ -54,6 +54,8 @@ struct State {
     queue: Vec<AgentUpdate>,
     terminals: Terminals,
     directories: Vec<String>,
+    jobs: Vec<JobInfo>,
+    jobs_changed: bool,
 }
 
 struct Open {
@@ -114,6 +116,11 @@ impl State {
         if std::mem::take(&mut self.terminals.changed) {
             updates.push(AgentUpdate::Terminals {
                 terminals: self.terminals.summaries(),
+            });
+        }
+        if std::mem::take(&mut self.jobs_changed) {
+            updates.push(AgentUpdate::Jobs {
+                jobs: crate::jobs::summaries(&self.jobs, crate::jobs::now()),
             });
         }
         updates.append(&mut self.queue);
@@ -199,6 +206,10 @@ impl State {
                 loom_client::proto::Notice::TerminalsChanged(terminals) => {
                     self.terminals.listed(terminals);
                 }
+                loom_client::proto::Notice::JobsChanged(jobs) => {
+                    self.jobs = jobs;
+                    self.jobs_changed = true;
+                }
                 notice => {
                     if let Some((level, message)) = notice_message(&notice) {
                         self.queue.push(AgentUpdate::Notice { level, message });
@@ -232,6 +243,10 @@ impl Shared {
 
     pub(crate) fn client(&self) -> Result<Client> {
         self.lock().client.clone().ok_or(LoomError::Closed)
+    }
+
+    pub(crate) fn jobs(&self) -> Vec<JobInfo> {
+        self.lock().jobs.clone()
     }
 
     async fn connect(&self) -> Result<(Client, Notifications)> {
@@ -482,6 +497,8 @@ impl AgentConnection {
                 queue: Vec::new(),
                 terminals: Terminals::default(),
                 directories: Vec::new(),
+                jobs: Vec::new(),
+                jobs_changed: false,
             }),
             wake: Notify::new(),
         });

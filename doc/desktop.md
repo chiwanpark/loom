@@ -259,3 +259,19 @@ The forward uses the same port number if it is free on this machine. If not, it 
 Forwards work over all connections, also through a relay. They continue after the client connects to the agent again.
 
 The agent finds listening ports on Linux only. On other systems, type the port.
+
+## Jobs
+
+The **Jobs** tab of the right panel shows the [background jobs](sessions.md#background-jobs) of the agent. The tab label shows the number of jobs that run. To open it, you can also choose **panel: jobs** in the command palette.
+
+Each job shows its command, its state, how long it ran, and its session. Running jobs come first.
+
+- Click a job to see the last part of its output, at most 64 KiB. The client reads the output again every two seconds while the job runs. The copy button copies the output. The path of the full log file is above the output.
+- Click the stop button of a running job to stop it.
+
+The card of a `shell` call that started a job shows the job number and its state, for example `job 3 · running`. Click it to open the job in the Jobs tab.
+
+The client asks you before an action stops running jobs:
+
+- Archiving a session, also when you close its tab. Clearing a conversation.
+- **Stop codespace…** and **Close codespace…** in the codespace menu.

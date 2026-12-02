@@ -137,7 +137,7 @@ The menu of the top bar has three groups:
 1. The items of the tab that shows.
    - For a session: **System prompt**, **Compact the context**, **Clear the conversation**, **Rename the session**, and **Archive the session**.
    - For a terminal: **Paste**, **Copy the screen**, and **Close the terminal**.
-2. The panels: **Changes**, **Files**, **Ports**, **Notes**, and **Tasks**. See [Panels](#panels).
+2. The panels: **Changes**, **Files**, **Ports**, **Notes**, **Tasks**, and **Jobs**. See [Panels](#panels).
 3. The items of the codespace. See [Codespace menu](#codespace-menu).
 
 ### Resume a session
@@ -248,6 +248,20 @@ To forward a port of the phone to a port of the agent host, press **Forward** on
 - The forward listens on the loopback address of the phone. It uses the same port number if it is free. Thus, the browser and other apps of the phone can open the server at `localhost`.
 - Forwards continue when Loom is not on the screen. A notification shows the forwards and lets you stop them.
 - When the app connects again, it starts the forwards again on the same ports.
+
+## Jobs
+
+The **Jobs** panel shows the [background jobs](sessions.md#background-jobs) of the agent. The tab label shows the number of jobs that run. Running jobs come first. Each job shows its command, its state, how long it ran, and its session.
+
+- Tap a job to see the last part of its output. The app reads the output again every two seconds while the job runs. The copy button copies the output.
+- Press the stop button of a running job to stop it.
+
+The card of a `shell` call that started a job shows the job number and its state. Tap it to open the job in the Jobs panel.
+
+The app asks you before an action stops running jobs:
+
+- Archiving a session, also with **×** on its tab. Clearing a conversation. The clear dialog shows the number of jobs.
+- **Stop codespace** and **Close codespace**.
 
 ## Connections
 

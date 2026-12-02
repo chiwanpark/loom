@@ -25,9 +25,9 @@ use loom_llm::{
 };
 use loom_mobile::{
     AgentConnection, AgentUpdate, ApprovalDecision, ChangeKind, ConversationItem,
-    ConversationUpdate, Delivery, DiffKind, EntryKind, Highlight, KeyModifiers, Loom, LoomError,
-    Policy, PushKind, PushNotice, SessionStatus, Span, TaskEdit, TaskState, Terminal,
-    TerminalFrame, TerminalKey, TerminalPlace, TerminalSummary, ToolState,
+    ConversationUpdate, Delivery, DiffKind, EntryKind, Highlight, JobSummary, JobsStop,
+    KeyModifiers, Loom, LoomError, Policy, PushKind, PushNotice, SessionStatus, Span, TaskEdit,
+    TaskState, Terminal, TerminalFrame, TerminalKey, TerminalPlace, TerminalSummary, ToolState,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -278,6 +278,7 @@ struct App {
     sessions: Vec<loom_mobile::SessionSummary>,
     tasks: Option<Vec<loom_mobile::TaskItem>>,
     terminals: Vec<TerminalSummary>,
+    jobs: Vec<JobSummary>,
 }
 
 impl App {
@@ -308,6 +309,7 @@ impl App {
             }
             AgentUpdate::TasksChanged { tasks, .. } => self.tasks = Some(tasks),
             AgentUpdate::Terminals { terminals } => self.terminals = terminals,
+            AgentUpdate::Jobs { jobs } => self.jobs = jobs,
             AgentUpdate::NotesChanged { .. } | AgentUpdate::Notice { .. } => {}
         }
     }
@@ -1481,4 +1483,56 @@ async fn a_phone_forwards_a_port_of_the_agents_host_through_the_relay() {
             .await
             .is_err()
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_follows_reads_and_stops_background_jobs() {
+    let host = Host::start(Vec::new()).await;
+    let (_dir, _loom, conn) = phone(&host).await;
+    let mut app = App::default();
+    let local = host.local_client().await;
+    let session = local.create_session(None).await.unwrap().id;
+    let command = "printf 'one\\ntwo\\n'; sleep 30";
+    let job = host
+        .ctx
+        .agent
+        .jobs()
+        .start(loom_tools::jobs::JobSpawn {
+            session: session.clone(),
+            command: command.into(),
+            program: PathBuf::from("/bin/sh"),
+            args: vec!["-c".into(), command.into()],
+            cwd: host.root.join("ws"),
+            env: None,
+            redactor: loom_tools::env::Redactor::new(std::iter::empty()),
+            max_jobs: 8,
+            max_duration: None,
+            max_output: None,
+        })
+        .unwrap();
+    app.until(&conn, "the job", |app| app.jobs.iter().any(|j| j.running))
+        .await;
+    assert_eq!(app.jobs[0].id, job.id);
+    assert_eq!(app.jobs[0].session, session.0);
+    assert_eq!(app.jobs[0].title, command);
+    assert!(app.jobs[0].detail.starts_with("Job 1 · running for "));
+    assert_eq!(conn.running_jobs(Some(session.0.clone())), 1);
+    assert_eq!(conn.running_jobs(Some("other".into())), 0);
+    assert_eq!(conn.clone().list_jobs().await.unwrap(), conn.jobs());
+    assert_eq!(
+        loom_mobile::jobs_warning(1, JobsStop::ClearSession).as_deref(),
+        Some("1 background job runs in this session. Clearing the conversation stops it.")
+    );
+
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while conn.clone().read_job_output(job.id).await.unwrap() != "one\ntwo" {
+        assert!(tokio::time::Instant::now() < deadline, "no output");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    conn.clone().stop_job(job.id).await.unwrap();
+    app.until(&conn, "the stopped job", |app| {
+        app.jobs.iter().any(|j| !j.running && j.state == "stopped")
+    })
+    .await;
+    assert_eq!(conn.running_jobs(None), 0);
 }
