@@ -22,6 +22,7 @@ All notable changes to Loom are listed here, newest first. Versions follow [Sema
 
 - **Opening a codespace makes no extra session.** The desktop client and the Android app sometimes made a new session when you opened a codespace that had an open session. The desktop client did this when it was not connected to the agent yet. The Android app did this when the session list of the oracle did not show the open session. Now the clients ask the agent, and make a new session only when the codespace has no open session.
 - **Forwards start again on the same port.** When the Android app started a forward again on the port of a forward that it had just stopped, the port was sometimes still in use, and the forward failed. Now the app tries again for up to two seconds.
+- **Aligned codespace rows.** In the Codespaces panel of the desktop client, the text of a codespace with a spinner or an icon started more to the right than the text of a codespace with a dot. Now the text of all codespace rows starts at the same position.
 
 ## 0.8.0
 
