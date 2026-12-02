@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, Instant};
 
@@ -29,6 +29,7 @@ mod git;
 mod lifecycle;
 mod models;
 mod presets;
+mod update;
 mod volumes;
 
 pub use codespaces::{NewCodespaceArgs, valid_branch, validate_environment};
@@ -191,6 +192,10 @@ pub struct Oracle {
     transitions: Mutex<HashSet<String>>,
     deleting: Mutex<HashSet<String>>,
     archive_root: Option<PathBuf>,
+    updates: Mutex<update::UpdateSource>,
+    update_lock: tokio::sync::Mutex<()>,
+    shutdown: Mutex<Option<CancellationToken>>,
+    restart: AtomicBool,
 }
 
 impl Oracle {
@@ -245,6 +250,10 @@ impl Oracle {
             transitions: Mutex::new(HashSet::new()),
             deleting: Mutex::new(HashSet::new()),
             archive_root,
+            updates: Mutex::new(update::UpdateSource::default()),
+            update_lock: tokio::sync::Mutex::new(()),
+            shutdown: Mutex::new(None),
+            restart: AtomicBool::new(false),
         }))
     }
 
@@ -286,6 +295,7 @@ impl Oracle {
     }
 
     pub fn start(self: &Arc<Self>, shutdown: CancellationToken) -> JoinHandle<()> {
+        *self.shutdown.lock().unwrap_or_else(|e| e.into_inner()) = Some(shutdown.clone());
         tokio::spawn(lifecycle::run(self.clone(), shutdown.clone()));
         tokio::spawn(run_control_agent(self.clone(), shutdown))
     }

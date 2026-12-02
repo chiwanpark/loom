@@ -113,6 +113,10 @@ impl OracleLink {
         self.client.clone().filter(|c| !c.is_closed())
     }
 
+    pub fn oracle_version(&self) -> Option<String> {
+        self.client().map(|c| c.hello().oracle.version.clone())
+    }
+
     pub fn backend(&self) -> &Backend {
         &self.backend
     }

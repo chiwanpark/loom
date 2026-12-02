@@ -187,6 +187,43 @@ async fn codespaces_are_instances_of_a_built_image() {
     driver.start(ORACLE, "loom-c1").await.unwrap();
     assert!(fake.state().instances["loom-c1"].instance.running());
 
+    let newer = dir.path().join("loom-agent-0.6.0");
+    std::fs::write(&newer, b"agent 0.6.0").unwrap();
+    let newer = Agent {
+        path: newer,
+        version: Some("0.6.0".into()),
+    };
+    assert!(
+        driver
+            .update_agent("other", "loom-c1", &newer)
+            .await
+            .is_err()
+    );
+    driver
+        .update_agent(ORACLE, "loom-c1", &newer)
+        .await
+        .unwrap();
+    {
+        let state = fake.state();
+        let instance = &state.instances["loom-c1"];
+        let pushed = &instance.files["/usr/local/bin/.loom-agent.new"];
+        assert_eq!(
+            (pushed.content.as_slice(), pushed.uid),
+            (&b"agent 0.6.0"[..], 0)
+        );
+        assert_eq!(pushed.mode, "0755");
+        let restart = instance.execs.last().unwrap();
+        assert_eq!(restart, &loom_host::agent_restart_exec().command);
+        assert!(restart[2].contains("systemctl restart loom-agent.service"));
+    }
+    fake.state().exec = Some(Box::new(|_, _| (1, String::new(), "no systemd".into())));
+    let err = driver
+        .update_agent(ORACLE, "loom-c1", &newer)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("no systemd"), "{err}");
+    fake.state().exec = None;
+
     let (progress, mut rx) = steps();
     driver
         .create(

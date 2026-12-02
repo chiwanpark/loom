@@ -1,5 +1,6 @@
 pub mod close_codespace;
 pub mod code;
+pub mod component_update;
 pub mod dialogs;
 pub mod diff;
 pub mod download;

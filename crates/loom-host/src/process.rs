@@ -338,6 +338,20 @@ impl Driver for ProcessDriver {
         self.spawn(&mut file, &agent)
     }
 
+    async fn update_agent(
+        &self,
+        oracle: &str,
+        instance: &str,
+        agent: &Agent,
+    ) -> anyhow::Result<()> {
+        let mut file = self.owned(oracle, instance)?;
+        if !self.running(&file) {
+            bail!("the agent of {instance} does not run; resume the codespace first");
+        }
+        self.terminate(&file).await;
+        self.spawn(&mut file, &agent.path)
+    }
+
     async fn stdio(
         &self,
         oracle: &str,

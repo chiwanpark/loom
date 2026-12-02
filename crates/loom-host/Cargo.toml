@@ -37,5 +37,8 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 workspace = true
 
 [dev-dependencies]
+flate2 = "1.1.11"
 loom-incus = { path = "../loom-incus", features = ["fake"] }
+tar = "0.4"
 tempfile = "3.27.0"
+wiremock = "0.6.5"

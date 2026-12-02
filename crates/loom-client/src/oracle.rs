@@ -19,8 +19,8 @@ use loom_oracle_proto::{
     OracleError, OracleInfo, PROTOCOL_VERSION, Pairing, PairingLink, Pairings, Preset,
     PresetDetail, PresetFile, PresetResult, Presets, Reply, Repository, RepositorySearch, Request,
     Secret, SecretInfo, SecretResult, Secrets, ServerHello, ServerMessage, SessionSummary,
-    Sessions, Volume, VolumeInput, VolumeResult, VolumeUsage, VolumeUsages, Volumes, Warnings,
-    Workspace, WorkspaceNotes, WorkspaceResult, WorkspaceVolume, Workspaces, encode,
+    Sessions, UpdateResult, Volume, VolumeInput, VolumeResult, VolumeUsage, VolumeUsages, Volumes,
+    Warnings, Workspace, WorkspaceNotes, WorkspaceResult, WorkspaceVolume, Workspaces, encode,
     parse_server_message,
 };
 use loom_proto::relay::{AgentId, HostId};
@@ -494,6 +494,30 @@ impl OracleClient {
             .call::<VolumeUsages>(Command::HostVolumes { name })
             .await?
             .volumes)
+    }
+
+    pub async fn update_oracle(&self, version: &str) -> Result<String> {
+        let version = version.to_owned();
+        Ok(self
+            .call::<UpdateResult>(Command::UpdateOracle { version })
+            .await?
+            .version)
+    }
+
+    pub async fn update_host(&self, name: &str, version: &str) -> Result<String> {
+        let (name, version) = (name.to_owned(), version.to_owned());
+        Ok(self
+            .call::<UpdateResult>(Command::UpdateHost { name, version })
+            .await?
+            .version)
+    }
+
+    pub async fn update_codespace_agent(&self, id: &str, version: &str) -> Result<String> {
+        let (id, version) = (id.to_owned(), version.to_owned());
+        Ok(self
+            .call::<UpdateResult>(Command::UpdateCodespaceAgent { id, version })
+            .await?
+            .version)
     }
 
     pub async fn workspaces(&self) -> Result<Vec<Workspace>> {

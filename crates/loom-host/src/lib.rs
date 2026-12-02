@@ -19,11 +19,12 @@ pub use driver::{
 };
 pub use incus::{
     AGENT_UNIT, BASE_SCRIPT, DEFAULT_BASE_IMAGE, IMAGE_PREFIX, IncusDriver, KEY_CODESPACE,
-    KEY_ORACLE, SetupResult, environment_file, environment_hash, image_source, project_config,
-    stdio_exec,
+    KEY_ORACLE, SetupResult, agent_restart_exec, environment_file, environment_hash, image_source,
+    project_config, stdio_exec,
 };
 pub use link::{
-    CLIENT_NAME, Host, IDENTITY_FILE, JoinOptions, JoinedOracle, ORACLE_FILE, identity, join,
+    CLIENT_NAME, Host, IDENTITY_FILE, JoinOptions, JoinedOracle, ORACLE_FILE, Updates, identity,
+    join,
 };
 pub use process::ProcessDriver;
 
@@ -94,6 +95,7 @@ pub fn host(config: HostConfig, dirs: &Dirs) -> anyhow::Result<Host> {
         identity,
         http: loom_github::Http::new()?,
         archive_dir: data_dir.join(archive::ARCHIVE_DIR),
+        updates: Updates::default(),
     })
 }
 

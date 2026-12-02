@@ -263,7 +263,10 @@ impl SettingsView {
         let link = self.link.read(cx);
         let status = match &link.status {
             OracleStatus::Connecting => "connecting…".to_owned(),
-            OracleStatus::Connected => "connected".to_owned(),
+            OracleStatus::Connected => match link.oracle_version() {
+                Some(version) => format!("connected · loom-oracle {version}"),
+                None => "connected".to_owned(),
+            },
             OracleStatus::Offline(reason) => format!("offline: {reason}"),
         };
         let mut nav = v_flex()

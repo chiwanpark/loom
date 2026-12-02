@@ -113,11 +113,11 @@ impl Oracle {
         self.lock_transitions().contains(id)
     }
 
-    fn begin_transition(&self, id: &str) -> bool {
+    pub(super) fn begin_transition(&self, id: &str) -> bool {
         self.lock_transitions().insert(id.to_owned())
     }
 
-    fn end_transition(&self, id: &str) {
+    pub(super) fn end_transition(&self, id: &str) {
         self.lock_transitions().remove(id);
     }
 

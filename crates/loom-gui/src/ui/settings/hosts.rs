@@ -1,6 +1,6 @@
 use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString, Styled,
-    Window, div,
+    Window, div, prelude::FluentBuilder,
 };
 use gpui_component::button::ButtonVariants;
 use gpui_component::{ActiveTheme, Disableable, h_flex, v_flex};
@@ -17,6 +17,7 @@ use loom_view_model::settings::{
 use super::editor::TextFile;
 use super::form::{self, Field};
 use super::{SettingsView, card, danger, detail, empty, header, now_unix, small_button, warning};
+use crate::ui::component_update;
 use crate::ui::notify;
 
 fn report_line(host: &Host) -> Option<String> {
@@ -363,6 +364,7 @@ impl SettingsView {
         let now = now_unix();
         let name = host.name.clone();
         let checking = self.is_busy(&format!("check:{name}"));
+        let update = component_update::host_outdated(host);
         let mut el = card(cx)
             .debug_selector(move || format!("settings-host-{ix}"))
             .child(
@@ -389,6 +391,24 @@ impl SettingsView {
                                     }),
                             ),
                     )
+                    .when_some(update, |el, version| {
+                        let (link, host) = (self.link.clone(), host.clone());
+                        el.child(
+                            small_button(
+                                SharedString::from(format!("update-host-{ix}")),
+                                "Update…",
+                            )
+                            .tooltip(format!(
+                                "Update loom-host from {version} to {}",
+                                component_update::client_version()
+                            ))
+                            .on_click(cx.listener(
+                                move |_, _, window, cx| {
+                                    component_update::update_host(link.clone(), &host, window, cx)
+                                },
+                            )),
+                        )
+                    })
                     .child({
                         let name = name.clone();
                         small_button(SharedString::from(format!("check-host-{ix}")), "Check")

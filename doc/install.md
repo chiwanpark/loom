@@ -95,11 +95,31 @@ The desktop client looks for a newer release when it starts, and then one time e
 
 Debug builds do not look for releases automatically.
 
+### Oracle, hosts, and agents
+
+The desktop client can tell the oracle, a host, or the agent of a codespace to update itself to the version of the client. The client shows an update button only when the component has an earlier version. Each component downloads the release and checks it as the desktop client does. Components never update automatically.
+
+| Component | Button | What happens |
+| --- | --- | --- |
+| Oracle | The download button of the oracle under **Oracles** in the Codespaces panel. | The oracle replaces `loom-oracle` and starts the new binary in the same process. Clients, hosts, and agents connect again. |
+| Host | The download button of the host under **Oracles**, or **Update…** on the **Hosts** page of the oracle settings. | The host replaces `loom-host` and starts the new binary. If `agent.path` is `loom-agent` in the directory of `loom-host`, the host also replaces it, so that new codespaces get the new agent. Codespaces that run continue. |
+| Agent of a codespace | **Update agent…** in the menu of the codespace. | The host gets the agent of the version and restarts the agent of the codespace with it. The terminals of the codespace end. The sessions stay. |
+
+The oracle refuses an update in these cases:
+
+- The version is not newer than the version of the component.
+- A codespace on the same host is being created. For an update of the oracle, a codespace on any host prevents it.
+- The host is not connected, or the codespace is not running.
+- A session of the codespace works on a turn or waits for an approval. Update the agent after the turn ends.
+
+An oracle or a host of version 0.8.0 or earlier cannot do these updates. Update it one time by hand. An agent of version 0.8.0 or earlier does not tell its version, so the client offers an update for it.
+
 ### Limits
 
 - The updates do not change the desktop entry or the icons. To update them, run `scripts/install.sh` again.
-- The agent, the oracle, and `loom-host` do not update themselves. The agent of a codespace comes from `loom-host`. See `agent.path` in [Hosts and codespaces](host.md#hostyaml).
 - The directory of the binaries must be writable. For an installation for all users, run the install script as root.
+- The oracle and `loom-host` can replace their binaries only if their user can write the directory of the binaries. This is true in the [Incus images](incus.md). The systemd units in `contrib/systemd` run the services as users that cannot write `/usr/local/bin`. With these units, update the binaries by hand.
+- An update of the oracle or of `loom-host` in an Incus container changes the root file system of the container. `incus rebuild` with an earlier image puts the earlier version back.
 
 ## Build from source
 

@@ -3,7 +3,9 @@
 //! the release's `SHA256SUMS`, and every new binary must run before any of
 //! them replaces an old one.
 
+use std::ffi::OsString;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
@@ -56,6 +58,8 @@ pub enum Package {
     Agent,
     /// The desktop client `loom` with the `loom-agent` it starts.
     Desktop,
+    Oracle,
+    Host,
 }
 
 impl Package {
@@ -64,6 +68,8 @@ impl Package {
         match self {
             Self::Agent => "loom-agent",
             Self::Desktop => "loom",
+            Self::Oracle => "loom-oracle",
+            Self::Host => "loom-host",
         }
     }
 
@@ -72,6 +78,8 @@ impl Package {
         match self {
             Self::Agent => &["loom-agent"],
             Self::Desktop => &["loom", "loom-agent"],
+            Self::Oracle => &["loom-oracle"],
+            Self::Host => &["loom-host"],
         }
     }
 
@@ -79,8 +87,12 @@ impl Package {
     pub fn target(self) -> Result<&'static str> {
         use std::env::consts::{ARCH, OS};
         match (self, OS, ARCH) {
-            (Self::Agent, "linux", "x86_64") => Ok("x86_64-unknown-linux-musl"),
-            (Self::Agent, "linux", "aarch64") => Ok("aarch64-unknown-linux-musl"),
+            (Self::Agent | Self::Oracle | Self::Host, "linux", "x86_64") => {
+                Ok("x86_64-unknown-linux-musl")
+            }
+            (Self::Agent | Self::Oracle | Self::Host, "linux", "aarch64") => {
+                Ok("aarch64-unknown-linux-musl")
+            }
             (Self::Desktop, "linux", "x86_64") => Ok("x86_64-unknown-linux-gnu"),
             _ => Err(UpdateError::Unsupported(format!(
                 "the releases have no {} for {OS} {ARCH}; build it from source",
@@ -95,17 +107,41 @@ pub fn current_version() -> Version {
     Version::parse(env!("CARGO_PKG_VERSION")).unwrap_or_else(|_| Version::new(0, 0, 0))
 }
 
-/// The directory of the running binary, where its update goes.
-pub fn install_dir() -> Result<PathBuf> {
+pub fn parse_version(text: &str) -> Option<Version> {
+    text.split_whitespace()
+        .find_map(|word| Version::parse(word.strip_prefix('v').unwrap_or(word)).ok())
+}
+
+pub fn current_exe() -> Result<PathBuf> {
     let exe = std::env::current_exe()?;
     // Linux names a binary that was replaced while it runs so.
-    let exe = match exe.to_str().and_then(|s| s.strip_suffix(" (deleted)")) {
-        Some(path) => PathBuf::from(path),
-        None => exe,
-    };
+    Ok(
+        match exe.to_str().and_then(|s| s.strip_suffix(" (deleted)")) {
+            Some(path) => PathBuf::from(path),
+            None => exe,
+        },
+    )
+}
+
+/// The directory of the running binary, where its update goes.
+pub fn install_dir() -> Result<PathBuf> {
+    let exe = current_exe()?;
     exe.parent()
         .map(Path::to_path_buf)
         .ok_or_else(|| UpdateError::Unsupported(format!("{} has no directory", exe.display())))
+}
+
+pub fn restart() -> std::io::Error {
+    let exe = match current_exe() {
+        Ok(exe) => exe,
+        Err(err) => return std::io::Error::other(err.to_string()),
+    };
+    let mut args = std::env::args_os();
+    let arg0: OsString = args.next().unwrap_or_else(|| exe.clone().into_os_string());
+    std::process::Command::new(&exe)
+        .arg0(arg0)
+        .args(args)
+        .exec()
 }
 
 /// A release's archive of a package for this machine.
@@ -284,6 +320,16 @@ impl Updater {
         Ok(installed)
     }
 
+    pub async fn install_version(
+        &self,
+        package: Package,
+        version: &Version,
+        dir: &Path,
+    ) -> Result<Vec<Installed>> {
+        let release = self.release(package, Some(version)).await?;
+        self.install(package, &release, dir, |_, _| {}).await
+    }
+
     async fn get(&self, url: &str) -> Result<reqwest::Response> {
         self.http
             .get(url)
@@ -357,7 +403,7 @@ fn extract(archive: &Path, stem: &str, binaries: &[&str], out: &Path) -> Result<
 }
 
 /// What the binary at `path` prints for `--version`.
-async fn version_of(path: &Path) -> Result<String, String> {
+pub async fn version_of(path: &Path) -> Result<String, String> {
     let mut tries = 0;
     let output = loop {
         let run = tokio::process::Command::new(path)

@@ -228,7 +228,9 @@ The log of the SSH server is `/var/lib/loom-host/log/sshd.log`.
 
 ## Updates
 
-Import the new image with the same alias, and rebuild the container. The volumes stay:
+The desktop client can update `loom-oracle` and `loom-host` in their containers, and the agents of the codespaces. The new binaries replace the binaries in `/usr/local/bin` of the container. See [Oracle, hosts, and agents](install.md#oracle-hosts-and-agents).
+
+To update the image too, import the new image with the same alias, and rebuild the container. The volumes stay:
 
 ```sh
 incus image import loom-host-<version>-incus-<arch>.metadata.tar.xz loom-host-<version>-incus-<arch>.rootfs.tar.xz --alias loom-host --reuse
@@ -239,4 +241,6 @@ incus start loom-host
 
 The same steps update `loom-oracle`. The proxy devices, `boot.autostart`, and the volumes are part of the container configuration, so they stay.
 
-The image of `loom-host` contains the agent of new codespaces. When the protocol version changes, update the oracle, the `loom-host` containers, and the clients together. Codespaces that exist keep their agent.
+A rebuild puts the binaries of the image back. Do not rebuild with an image that is older than the binaries that the client installed.
+
+The image of `loom-host` contains the agent of new codespaces. An update of `loom-host` from the client also replaces this agent. When the protocol version changes, update the oracle, the `loom-host` containers, and the clients together. Codespaces that exist keep their agent until you use **Update agent…**.

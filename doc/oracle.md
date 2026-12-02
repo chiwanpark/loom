@@ -338,6 +338,9 @@ Commands of devices:
 | `set_host_environment` | `name`, `environment` | `host` |
 | `set_host_ssh` | `name`, optional `destination` | `host` |
 | `check_host` | `name`, optional `docker` | `host` with `checks` and `checked_at` |
+| `update_oracle` | `version` | `version`. The oracle installs the release of `version` and restarts. See [Oracle, hosts, and agents](install.md#oracle-hosts-and-agents). |
+| `update_host` | `name`, `version` | `version`. The host installs the release of `version` and restarts. |
+| `update_codespace_agent` | `id`, `version` | `version`. The host restarts the agent of the codespace with the release of `version`. |
 | `host_volumes` | `name` | `volumes`, each with `name`, `used_bytes`, `total_bytes`, or `error` |
 | `list_git_providers` | | `providers` |
 | `set_git_provider` | `name`, `web_url`, optional `api_url`, `git_name`, `git_email`, `route` | `provider` |
@@ -397,6 +400,8 @@ Calls to hosts:
 - `delete_volume` sends `volume`, the name of the custom volume to remove.
 - `check` sends `docker`. The reply has `checks`, each with `name`, `status` (`ok`, `warning`, or `failed`), and `detail`.
 - `volume_usage` sends `volumes`, the names of custom volumes. The reply has the used space of each volume.
+- `update` sends `version`. The host installs `loom-host` of this release, and also `loom-agent` if `agent.path` is in the directory of `loom-host`. It replies with `version` and then restarts.
+- `update_agent` sends `codespace`, `instance`, and `version`. The host puts the agent of this release in the instance and restarts the agent. The reply has `version`.
 
 Commands of codespace agents:
 
@@ -404,7 +409,7 @@ Commands of codespace agents:
 | --- | --- | --- |
 | `subscribe` | | The agent gets `device_keys_changed`, `git_changed`, and `config_changed`. |
 | `codespace_bundle` | | The repositories, the branch, the keys and the push tokens of the devices, the relay URL, the preset, the Git setup of each provider, the agent configuration with the secret values, and the notes. |
-| `codespace_agent` | `address`: `host_id`, `host_key`, `instance` | The relay of the oracle accepts this agent. |
+| `codespace_agent` | `address`: `host_id`, `host_key`, `instance`, `version` | The relay of the oracle accepts this agent. The `agent` of the codespace shows the `version` of the agent. |
 | `codespace_progress` | `step` | |
 | `codespace_ready` | | |
 | `codespace_failed` | `error` | |

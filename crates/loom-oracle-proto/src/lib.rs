@@ -313,6 +313,17 @@ pub enum Command {
         codespace: String,
         session: String,
     },
+    UpdateOracle {
+        version: String,
+    },
+    UpdateHost {
+        name: String,
+        version: String,
+    },
+    UpdateCodespaceAgent {
+        id: String,
+        version: String,
+    },
 }
 
 pub const DEFAULT_AUDIT_LIMIT: u32 = 100;

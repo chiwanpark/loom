@@ -7,7 +7,7 @@ use bytes::Bytes;
 use loom_client::oracle_proto::{
     AgentAddress, ArchiveFile, Codespace, CodespaceConnection, CodespaceMetrics, CodespaceState,
     ErrorCode, Event, HostCall, HostLimits, HostReport, InstanceReport, OracleError, Repository,
-    Role, ssh_command,
+    Role, SessionSummary, ssh_command,
 };
 use loom_client::{
     ClientError, ClientIdentity, NewCodespace, OracleCalls, OracleClient, OracleEndpoint,
@@ -662,6 +662,7 @@ async fn hosts_make_codespaces_whose_agents_report_to_the_oracle() {
             host_id: relay_agent.host.host_id().to_string(),
             host_key: loom_crypto::encode_key(&relay_agent.host.static_public()),
             instance: Some("codespace".into()),
+            version: Some("0.1.0".into()),
         })
         .await
         .unwrap();
@@ -1319,4 +1320,252 @@ fn archive_store(dir: &std::path::Path, session: &str, texts: &[&str]) -> Vec<u8
     }
     drop(conn);
     std::fs::read(&path).unwrap()
+}
+
+fn release_archive(name: &str, version: &str, target: &str) -> (String, Vec<u8>) {
+    let stem = format!("{name}-{version}-{target}");
+    let script = format!("#!/bin/sh\necho '{name} {version}'\n");
+    let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(
+        Vec::new(),
+        flate2::Compression::fast(),
+    ));
+    let mut header = tar::Header::new_gnu();
+    header.set_size(script.len() as u64);
+    header.set_mode(0o755);
+    header.set_cksum();
+    tar.append_data(&mut header, format!("{stem}/{name}"), script.as_bytes())
+        .unwrap();
+    let data = tar.into_inner().unwrap().finish().unwrap();
+    (format!("{stem}.tar.gz"), data)
+}
+
+fn summary(id: &str, state: &str) -> SessionSummary {
+    SessionSummary {
+        id: id.into(),
+        title: None,
+        state: state.into(),
+        archived: false,
+        model: None,
+        created_at: 1,
+        updated_at: 2,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn devices_update_hosts_and_the_agents_of_codespaces() {
+    let oracle = start_oracle().await;
+    let (laptop, _events) = oracle.device("laptop").await;
+    let link = laptop.create_host_pairing(None).await.unwrap();
+    let host_key = ClientIdentity::generate().unwrap();
+    let endpoint = pair_oracle(&link.link, &host_key, "box", None)
+        .await
+        .unwrap();
+    let (host, _host_events, mut calls) =
+        OracleClient::connect_with_calls(&endpoint, &host_key, "test-host")
+            .await
+            .unwrap();
+    host.host_report(HostReport {
+        version: "0.1.0 (abc 2026-11-01)".into(),
+        driver: "process".into(),
+        cpus: 4,
+        memory_mib: 8192,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    host.host_instances(Vec::new()).await.unwrap();
+
+    for (name, version, expected) in [
+        ("box", "0.1.0", ErrorCode::Conflict),
+        ("box", "0.0.9", ErrorCode::Conflict),
+        ("box", "latest", ErrorCode::BadRequest),
+        ("nobox", "9.0.0", ErrorCode::NotFound),
+    ] {
+        assert_eq!(
+            code(laptop.update_host(name, version).await.unwrap_err()),
+            expected,
+            "{name} {version}"
+        );
+    }
+    let updating = tokio::spawn({
+        let laptop = laptop.clone();
+        async move { laptop.update_host("box", "9.0.0").await }
+    });
+    let (call_id, call) = next_call(&mut calls).await;
+    assert_eq!(
+        call,
+        HostCall::Update {
+            version: "9.0.0".into()
+        }
+    );
+    host.reply(call_id, Ok(serde_json::json!({"version": "9.0.0"})))
+        .await
+        .unwrap();
+    assert_eq!(updating.await.unwrap().unwrap(), "9.0.0");
+
+    laptop
+        .create_workspace(
+            "acme",
+            "box",
+            vec![Repository {
+                url: "https://github.com/acme/server.git".into(),
+                provider: None,
+                directory: None,
+                base_branch: None,
+            }],
+        )
+        .await
+        .unwrap();
+    let created = laptop
+        .create_codespace(NewCodespace {
+            workspace: "acme".into(),
+            cpus: Some(1),
+            memory_mib: Some(512),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        code(laptop.update_host("box", "9.1.0").await.unwrap_err()),
+        ErrorCode::Conflict
+    );
+    assert_eq!(
+        code(
+            laptop
+                .update_codespace_agent(&created.id, "9.0.0")
+                .await
+                .unwrap_err()
+        ),
+        ErrorCode::Conflict
+    );
+    let (call_id, call) = next_call(&mut calls).await;
+    let HostCall::CreateInstance(create) = call else {
+        panic!("expected a create call, got {call:?}");
+    };
+    host.reply(call_id, Ok(serde_json::json!({})))
+        .await
+        .unwrap();
+    let agent_key = ClientIdentity::generate().unwrap();
+    let agent_endpoint = pair_oracle(&create.bootstrap.link, &agent_key, "agent", None)
+        .await
+        .unwrap();
+    let (agent, _agent_events) = OracleClient::connect(&agent_endpoint, &agent_key, "test-agent")
+        .await
+        .unwrap();
+    let relay_agent = start_agent(&oracle.url, "codespace");
+    agent
+        .codespace_agent(AgentAddress {
+            host_id: relay_agent.host.host_id().to_string(),
+            host_key: loom_crypto::encode_key(&relay_agent.host.static_public()),
+            instance: Some("codespace".into()),
+            version: Some("0.1.0 (abc 2026-11-01)".into()),
+        })
+        .await
+        .unwrap();
+    agent.codespace_ready().await.unwrap();
+    let ready = wait_codespace(&laptop, &created.id, |c| c.state == CodespaceState::Ready).await;
+    assert_eq!(
+        ready.agent.unwrap().version.as_deref(),
+        Some("0.1.0 (abc 2026-11-01)")
+    );
+
+    agent
+        .session_summaries(
+            vec![summary("s1", "completed"), summary("s2", "running_tool")],
+            Vec::new(),
+            true,
+        )
+        .await
+        .unwrap();
+    let err = laptop
+        .update_codespace_agent(&created.id, "9.0.0")
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("1 session"), "{err}");
+    assert_eq!(code(err), ErrorCode::Conflict);
+    assert_eq!(
+        code(
+            laptop
+                .update_codespace_agent(&created.id, "0.1.0")
+                .await
+                .unwrap_err()
+        ),
+        ErrorCode::Conflict
+    );
+    agent
+        .session_summaries(vec![summary("s2", "idle")], Vec::new(), false)
+        .await
+        .unwrap();
+    let updating = tokio::spawn({
+        let laptop = laptop.clone();
+        let id = created.id.clone();
+        async move { laptop.update_codespace_agent(&id, "9.0.0").await }
+    });
+    let (call_id, call) = next_call(&mut calls).await;
+    assert_eq!(
+        call,
+        HostCall::UpdateAgent {
+            codespace: created.id.clone(),
+            instance: created.instance.clone(),
+            version: "9.0.0".into(),
+        }
+    );
+    host.reply(call_id, Ok(serde_json::json!({"version": "9.0.0"})))
+        .await
+        .unwrap();
+    assert_eq!(updating.await.unwrap().unwrap(), "9.0.0");
+    let audit = laptop.audit(None, None).await.unwrap();
+    let actions: Vec<&str> = audit.entries.iter().map(|e| e.action.as_str()).collect();
+    assert!(actions.contains(&"host_updated"), "{actions:?}");
+    assert!(actions.contains(&"codespace_agent_updated"), "{actions:?}");
+    oracle.shutdown.cancel();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_updates_the_oracle_which_then_restarts() {
+    let Ok(target) = loom_update::Package::Oracle.target() else {
+        return;
+    };
+    let oracle = start_oracle().await;
+    let (laptop, _events) = oracle.device("laptop").await;
+    let server = wiremock::MockServer::start().await;
+    let (name, data) = release_archive("loom-oracle", "99.0.0", target);
+    wiremock::Mock::given(wiremock::matchers::path(format!(
+        "/download/v99.0.0/{name}"
+    )))
+    .respond_with(wiremock::ResponseTemplate::new(200).set_body_bytes(data.clone()))
+    .mount(&server)
+    .await;
+    wiremock::Mock::given(wiremock::matchers::path("/download/v99.0.0/SHA256SUMS"))
+        .respond_with(
+            wiremock::ResponseTemplate::new(200)
+                .set_body_string(format!("{}  {name}\n", sha256_hex(&data))),
+        )
+        .mount(&server)
+        .await;
+    let bin = tempfile::tempdir().unwrap();
+    oracle
+        .oracle
+        .set_update_source(server.uri(), bin.path().to_path_buf());
+
+    assert_eq!(
+        code(laptop.update_oracle("0.0.1").await.unwrap_err()),
+        ErrorCode::Conflict
+    );
+    assert_eq!(
+        code(laptop.update_oracle("98.0.0").await.unwrap_err()),
+        ErrorCode::Unavailable
+    );
+    assert!(!oracle.oracle.restart_requested());
+    assert!(!oracle.shutdown.is_cancelled());
+
+    assert_eq!(laptop.update_oracle("99.0.0").await.unwrap(), "99.0.0");
+    let installed = std::fs::read_to_string(bin.path().join("loom-oracle")).unwrap();
+    assert!(installed.contains("loom-oracle 99.0.0"));
+    assert!(oracle.oracle.restart_requested());
+    tokio::time::timeout(WAIT, oracle.shutdown.cancelled())
+        .await
+        .expect("the oracle did not stop to restart");
+    let audit = oracle.oracle.store().audit_log(10).unwrap();
+    assert!(audit.iter().any(|e| e.action == "oracle_updated"));
 }
