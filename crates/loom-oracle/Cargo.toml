@@ -27,6 +27,7 @@ loom-oracle-proto = { path = "../loom-oracle-proto" }
 loom-proto = { path = "../loom-proto" }
 loom-relay = { path = "../loom-relay" }
 loom-transport = { path = "../loom-transport" }
+loom-update = { path = "../loom-update" }
 loom-version = { path = "../loom-version" }
 qrcode = { version = "0.14.1", default-features = false }
 rand = "0.10.3"
@@ -44,6 +45,8 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 workspace = true
 
 [dev-dependencies]
+flate2 = "1.1.11"
 loom-client = { path = "../loom-client" }
+tar = "0.4"
 tempfile = "3.27.0"
 wiremock = "0.6.5"

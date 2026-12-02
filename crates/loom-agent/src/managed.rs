@@ -561,6 +561,7 @@ pub async fn serve_managed(options: ManagedOptions) -> anyhow::Result<i32> {
         host_id: host.host_id().to_string(),
         host_key: encode_key(&host.static_public()),
         instance: None,
+        version: Some(loom_version::VERSION.to_owned()),
     };
     let (client, events) = connect(&endpoint, &identity).await;
     client

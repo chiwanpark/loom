@@ -53,6 +53,8 @@ Click a codespace to show its tabs. The row of the codespace with the tabs that 
 
 Under **Oracles**, the panel shows each oracle and its status. Under each oracle, it shows the hosts of the oracle, and if each host is connected. See [Codespaces](#codespaces).
 
+When the oracle or a host has an earlier version than the client, its row has a download button. Click it to update the component to the version of the client. See [Oracle, hosts, and agents](install.md#oracle-hosts-and-agents).
+
 ### Host colors
 
 You can give each host a color. The color helps you to identify the codespaces of each host.
@@ -141,6 +143,7 @@ The **…** button of a codespace opens its menu:
 - **New session** adds a session in the codespace.
 - **Open pull request…** asks for a title, a body, and the draft mark. For each repository with commits, the agent pushes the branch and opens a pull request to the base branch. The client opens the first pull request in the browser.
 - **Show start progress** opens the progress view of a codespace that starts or that failed.
+- **Update agent…** updates the agent of a running codespace to the version of the client. It is available when the agent has an earlier version. The agent restarts, its terminals end, and its sessions stay. The oracle refuses the update while a session works on a turn. See [Oracle, hosts, and agents](install.md#oracle-hosts-and-agents).
 - **Stop codespace…** stops the codespace. Its sessions and terminals end, and its files stay.
 - **Resume codespace…** starts a stopped codespace again and shows the start progress. A click on a stopped codespace also does this.
 - **Close codespace…** shows the close guard. For each repository with unsaved work, select **Push** or **Discard**. A push of changed files needs a commit message. The client pushes the selected repositories and then tells the oracle to close the codespace. If a push fails, the codespace stays open.
@@ -155,12 +158,12 @@ When the host of a codespace has an SSH destination, the client connects to the 
 
 ### Oracle settings
 
-You do all configuration of an oracle in the desktop client. Click the gear button next to the oracle under **Oracles**, or run **oracle: settings** in the command palette. The settings replace the panes until you open a codespace or click the close button. Unsaved changes stay when you close the settings.
+You do all configuration of an oracle in the desktop client. Click the gear button next to the oracle under **Oracles**, or run **oracle: settings** in the command palette. The settings replace the panes until you open a codespace or click the close button. Unsaved changes stay when you close the settings. Below the name of the oracle, the settings show its status and its version.
 
 | Page | Contents |
 | --- | --- |
 | Devices | The paired devices. **Add device…** shows a pairing link and a QR code. You can rename and revoke a device, and cancel an open link. |
-| Hosts | The hosts with their status, their report, and the results of `loom-host check`. **Add host…** shows a join link. **Check** runs the check again, and **Check with Docker** also tests Docker. You can set the environment, the setup script, and the SSH destination of each host. **Limits…** sets the maximum codespaces, the maximum running codespaces, the idle stop, and the retention of a host. See [Codespace limits](oracle.md#codespace-limits). The page shows the volumes on each host with their sizes. |
+| Hosts | The hosts with their status, their report, and the results of `loom-host check`. **Add host…** shows a join link. **Check** runs the check again, and **Check with Docker** also tests Docker. **Update…** shows when a host has an earlier version than the client, and updates `loom-host`. You can set the environment, the setup script, and the SSH destination of each host. **Limits…** sets the maximum codespaces, the maximum running codespaces, the idle stop, and the retention of a host. See [Codespace limits](oracle.md#codespace-limits). The page shows the volumes on each host with their sizes. |
 | Git providers | The URLs, the Git name and email, and the route of each provider. The Git credentials of each provider with their scope, login, and expiry date. You can check a token and replace it. The page shows a warning for a token that expires in 14 days or less. |
 | Models | The model accounts with their provider, kind, email, and organization. **Add account…** signs in with the browser or a device code, or adds an API key. The client catches the redirect of the browser when the provider uses a local URL. Otherwise, paste the code or the URL. |
 | Secrets | The names of the secrets, and the presets, variables, and files that use each secret. You can set, replace, and delete a value. You cannot read a value. A value is one line in **Value**, or the content of a file in **File content**. **Add from file…** reads a file on this computer, for example `~/.kube/config`, as the value of a new secret. |

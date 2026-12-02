@@ -122,7 +122,12 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             }
             let config = OracleConfig::load(&path, &dirs)?;
             init_logging(config.logging.level);
-            runtime.block_on(serve_main(config, dirs))?;
+            let restart = runtime.block_on(serve_main(config, dirs))?;
+            if restart {
+                runtime.shutdown_timeout(Duration::from_secs(5));
+                let err = loom_update::restart();
+                anyhow::bail!("cannot start the new loom-oracle: {err}");
+            }
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -250,7 +255,7 @@ fn pair(
     Ok(ExitCode::FAILURE)
 }
 
-async fn serve_main(config: OracleConfig, dirs: Dirs) -> anyhow::Result<()> {
+async fn serve_main(config: OracleConfig, dirs: Dirs) -> anyhow::Result<bool> {
     let addr = config.relay_config().listen_addr()?;
     let handshake = config.limits.handshake_timeout.as_duration();
     if config.cloudflare_access.is_none() {
@@ -294,7 +299,7 @@ async fn serve_main(config: OracleConfig, dirs: Dirs) -> anyhow::Result<()> {
             let acceptor = load_tls(&tls.cert, &tls.key)?;
             tracing::info!(%addr, "listening with TLS");
             serve_tls(
-                oracle,
+                oracle.clone(),
                 TlsListener::new(listener, acceptor, handshake)?,
                 shutdown,
             )
@@ -302,8 +307,8 @@ async fn serve_main(config: OracleConfig, dirs: Dirs) -> anyhow::Result<()> {
         }
         None => {
             tracing::info!(%addr, "listening");
-            serve(oracle, listener, shutdown).await?;
+            serve(oracle.clone(), listener, shutdown).await?;
         }
     }
-    Ok(())
+    Ok(oracle.restart_requested())
 }

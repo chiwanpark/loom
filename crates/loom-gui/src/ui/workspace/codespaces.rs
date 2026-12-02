@@ -21,6 +21,7 @@ use super::{AgentConnection, LinkStatus, Workspace, notify};
 use crate::connection::{AgentSummary, CodespaceRoute, SshRoute};
 use crate::oracle::{OracleEvent, OracleLink, OracleStatus};
 use crate::ui::close_codespace;
+use crate::ui::component_update;
 use crate::ui::new_codespace::{self, NewCodespaceForm, NewCodespaceRequest};
 use crate::ui::picker::{PickerItem, open_picker};
 use crate::ui::settings::{Page, SettingsView};
@@ -883,6 +884,7 @@ impl Workspace {
             let oracle_status = read.status.clone();
             let connecting = read.is_connecting();
             let machines = read.hosts.clone();
+            let oracle_update = component_update::oracle_outdated(read);
             let status = match &oracle_status {
                 OracleStatus::Connecting => "connecting…".to_owned(),
                 OracleStatus::Connected => {
@@ -922,6 +924,26 @@ impl Workspace {
                                             .child(status),
                                     ),
                             )
+                            .when_some(oracle_update, |el, version| {
+                                let link = link.clone();
+                                el.child(
+                                    Button::new(("update-oracle", hix))
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(Icon::new(gpui_kit_assets::IconName::Download))
+                                        .tooltip(format!(
+                                            "Update the oracle from {version} to {}",
+                                            component_update::client_version()
+                                        ))
+                                        .on_click(cx.listener(move |_, _, window, cx| {
+                                            component_update::update_oracle(
+                                                link.clone(),
+                                                window,
+                                                cx,
+                                            )
+                                        })),
+                                )
+                            })
                             .child(
                                 Button::new(("refresh-oracle", hix))
                                     .ghost()
@@ -971,7 +993,7 @@ impl Workspace {
                         },
                     )
                     .children(machines.iter().enumerate().map(|(mix, machine)| {
-                        self.render_oracle_host((hix, mix), host.entry.name(), machine, cx)
+                        self.render_oracle_host((hix, mix), &link, host.entry.name(), machine, cx)
                     })),
             );
         }
@@ -981,12 +1003,14 @@ impl Workspace {
     fn render_oracle_host(
         &self,
         (hix, mix): (usize, usize),
+        link: &Entity<OracleLink>,
         oracle: &str,
         host: &Host,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
         let color = self.host_color(oracle, &host.name);
+        let update = component_update::host_outdated(host);
         let status = if host.connected {
             format!(
                 "connected · {} codespace{}",
@@ -1024,6 +1048,22 @@ impl Workspace {
                             .child(status),
                     ),
             )
+            .when_some(update, |el, version| {
+                let (link, host) = (link.clone(), host.clone());
+                el.child(
+                    Button::new(SharedString::from(format!("update-host-{hix}-{mix}")))
+                        .ghost()
+                        .xsmall()
+                        .icon(Icon::new(gpui_kit_assets::IconName::Download))
+                        .tooltip(format!(
+                            "Update loom-host from {version} to {}",
+                            component_update::client_version()
+                        ))
+                        .on_click(cx.listener(move |_, _, window, cx| {
+                            component_update::update_host(link.clone(), &host, window, cx)
+                        })),
+                )
+            })
             .child(self.render_host_color_menu((hix, mix), &host.name, cx))
             .into_any_element()
     }
@@ -1088,6 +1128,7 @@ impl Workspace {
         let ready = codespace.state == CodespaceState::Ready;
         let stopped = codespace.state == CodespaceState::Stopped;
         let stoppable = can_stop(codespace);
+        let agent_update = component_update::agent_outdated(codespace).is_some();
         let starting = is_starting(codespace.state) || codespace.state == CodespaceState::Failed;
         let active = self.active_group().is_some_and(|group| {
             self.codespace_connection(&oracle, codespace, cx)
@@ -1162,6 +1203,7 @@ impl Workspace {
                     starting,
                     stopped,
                     stoppable,
+                    agent_update,
                 },
                 cx,
             ))
@@ -1181,6 +1223,7 @@ impl Workspace {
             starting,
             stopped,
             stoppable,
+            agent_update,
         } = state;
         let this = cx.entity().downgrade();
         div()
@@ -1224,6 +1267,13 @@ impl Workspace {
                                     ws.show_progress(link, id.to_owned(), window, cx)
                                 })),
                         )
+                        .item(
+                            PopupMenuItem::new("Update agent…")
+                                .disabled(!agent_update)
+                                .on_click(action(|_, link, id, window, cx| {
+                                    component_update::update_agent(link, id, window, cx)
+                                })),
+                        )
                         .separator()
                         .item(
                             PopupMenuItem::new("Stop codespace…")
@@ -1251,6 +1301,7 @@ struct MenuState {
     starting: bool,
     stopped: bool,
     stoppable: bool,
+    agent_update: bool,
 }
 
 #[derive(Clone, Copy)]

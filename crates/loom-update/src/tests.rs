@@ -89,6 +89,53 @@ fn archives_are_found_in_the_checksums() {
     assert!(find_archive(&sums, "loom-relay", "x86_64-unknown-linux-musl").is_none());
 }
 
+#[test]
+fn versions_are_read_from_version_lines() {
+    assert_eq!(
+        parse_version("0.8.0 (30e45f51e 2026-11-28)"),
+        Some(Version::new(0, 8, 0))
+    );
+    assert_eq!(
+        parse_version("loom-agent 0.9.1"),
+        Some(Version::new(0, 9, 1))
+    );
+    assert_eq!(parse_version("v1.2.3"), Some(Version::new(1, 2, 3)));
+    assert_eq!(parse_version("unknown"), None);
+    assert_eq!(parse_version(""), None);
+}
+
+#[tokio::test]
+async fn the_oracle_and_the_host_have_their_own_archives() {
+    let Ok(target) = Package::Oracle.target() else {
+        return;
+    };
+    assert_eq!(Package::Host.target().unwrap(), target);
+    let server = MockServer::start().await;
+    let mut archives = Vec::new();
+    for name in ["loom-oracle", "loom-host"] {
+        let stem = format!("{name}-0.9.0-{target}");
+        archives.push((
+            format!("{stem}.tar.gz"),
+            archive(&stem, &[(name, stub(name, "0.9.0"))]),
+        ));
+    }
+    serve(&server, "download/v0.9.0", &archives).await;
+    let updater = Updater::with_releases_url(server.uri());
+    let dir = tempfile::tempdir().unwrap();
+    let version = Version::new(0, 9, 0);
+    let installed = updater
+        .install_version(Package::Oracle, &version, dir.path())
+        .await
+        .unwrap();
+    assert_eq!(installed.len(), 1);
+    assert_eq!(installed[0].new, "loom-oracle 0.9.0 (stub)");
+    updater
+        .install_version(Package::Host, &version, dir.path())
+        .await
+        .unwrap();
+    assert_eq!(files(dir.path()), ["loom-host", "loom-oracle"]);
+}
+
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[tokio::test]
 async fn the_latest_release_replaces_the_binaries() {

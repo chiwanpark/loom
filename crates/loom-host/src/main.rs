@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Duration;
 
 use anyhow::{Context, bail};
 use clap::{Parser, Subcommand};
@@ -192,7 +193,11 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             }
             let config = HostConfig::load(&path, &dirs)?;
             init_logging(config.logging.level);
-            runtime.block_on(serve(config, dirs))?;
+            if runtime.block_on(serve(config, dirs))? {
+                runtime.shutdown_timeout(Duration::from_secs(5));
+                let err = loom_update::restart();
+                bail!("cannot start the new loom-host: {err}");
+            }
         }
         Command::Stdio { codespace } => {
             let config = HostConfig::load(&path, &dirs)?;
@@ -497,7 +502,7 @@ async fn stdio(config: HostConfig, dirs: Dirs, codespace: &str) -> anyhow::Resul
     Ok(ExitCode::from(u8::try_from(code).unwrap_or(1)))
 }
 
-async fn serve(config: HostConfig, dirs: Dirs) -> anyhow::Result<()> {
+async fn serve(config: HostConfig, dirs: Dirs) -> anyhow::Result<bool> {
     let host = loom_host::host(config, &dirs)?;
     tracing::info!(
         oracle = %host.oracle.url,

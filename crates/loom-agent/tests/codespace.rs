@@ -411,6 +411,7 @@ async fn start(root: &Path) -> Env {
         )),
         http: loom_github::Http::new().unwrap(),
         archive_dir: host_dir.join("archive"),
+        updates: Default::default(),
     };
     tokio::spawn(host.run(shutdown.clone()));
     for _ in 0..200 {
@@ -1199,5 +1200,70 @@ async fn a_codespace_starts_its_first_turn_with_the_model_account_of_its_preset(
     let summaries = device.sessions(Some(&created.id)).await.unwrap();
     assert_eq!(summaries.len(), 1);
     assert!(!env.codespaces.join(&created.instance).exists());
+    env.shutdown.cancel();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_updates_the_agent_of_a_codespace() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let public = root.join("public");
+    bare_repository(&root, &public, "app", "README.md").await;
+    let files = serve_git(public, None).await;
+    let env = start(&root).await;
+    let (device, url, laptop) = (&env.device, &env.url, &env.laptop);
+    device
+        .create_workspace("acme", "box", vec![repository(format!("{files}/app.git"))])
+        .await
+        .unwrap();
+    let created = device
+        .create_codespace(NewCodespace {
+            workspace: "acme".into(),
+            cpus: Some(1),
+            memory_mib: Some(512),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let ready = wait_codespace(device, &created.id, |c| c.state == CodespaceState::Ready).await;
+    let reported = ready.agent.as_ref().and_then(|a| a.version.clone());
+    assert_eq!(reported.as_deref(), Some(loom_version::VERSION));
+
+    let err = device
+        .update_codespace_agent(&created.id, "0.0.1")
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("newer version"), "{err}");
+
+    let cached = root.join("agents/99.0.0/loom-agent");
+    std::fs::create_dir_all(cached.parent().unwrap()).unwrap();
+    std::fs::copy(BIN, &cached).unwrap();
+    let instance_file = env.codespaces.join(&created.instance).join("instance.json");
+    let read = || {
+        serde_json::from_slice::<serde_json::Value>(&std::fs::read(&instance_file).unwrap())
+            .unwrap()
+    };
+    let before = read();
+    let version = device
+        .update_codespace_agent(&created.id, "99.0.0")
+        .await
+        .unwrap();
+    assert_eq!(version, "99.0.0");
+    let after = read();
+    assert_eq!(after["agent"], json!(cached));
+    assert_ne!(after["pid"], before["pid"]);
+
+    let ready = wait_codespace(device, &created.id, |c| c.state == CodespaceState::Ready).await;
+    let mut reached = false;
+    for _ in 0..100 {
+        if connect_agent(url, &ready, laptop).await.is_ok() {
+            reached = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(reached, "the updated agent is not reachable");
+    device.close_codespace(&created.id).await.unwrap();
+    wait_codespace(device, &created.id, |c| c.state == CodespaceState::Closed).await;
     env.shutdown.cancel();
 }

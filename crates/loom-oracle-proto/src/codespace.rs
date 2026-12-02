@@ -257,6 +257,8 @@ pub struct AgentAddress {
     pub host_key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -462,8 +464,21 @@ pub enum HostCall {
         #[serde(default)]
         offset: u64,
     },
+    Update {
+        version: String,
+    },
+    UpdateAgent {
+        codespace: String,
+        instance: String,
+        version: String,
+    },
     #[serde(other)]
     Unknown,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateResult {
+    pub version: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

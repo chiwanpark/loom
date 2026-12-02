@@ -270,6 +270,7 @@ mod tests {
             host_id: "h".into(),
             host_key: "k".into(),
             instance: Some("i1".into()),
+            version: None,
         };
         let ssh = SshRoute {
             destination: "dev@box".into(),

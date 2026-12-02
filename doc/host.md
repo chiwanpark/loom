@@ -92,7 +92,7 @@ The members of `incus-admin` have full control of Incus. If you do not want this
 | `incus.pool` | The storage pool. The default is `default`. |
 | `incus.network` | The bridge network. The default is `incusbr0`. |
 | `process.root` | The directory of the codespaces of the `process` driver. The default is `codespaces` in `data_dir`. |
-| `agent.path` | The `loom-agent` binary for the codespaces. If it is not set, the host downloads the release of the version of each client and keeps it in `agents/` in the data directory. |
+| `agent.path` | The `loom-agent` binary for the codespaces. If it is not set, the host downloads the release of the version of each client and keeps it in `agents/` in the data directory. To update the agent of a codespace, the host uses this binary if it has the requested version, and otherwise downloads the release to `agents/`. |
 | `rules.max_codespaces` | The maximum number of codespaces on this host. The oracle cannot change this rule. |
 | `rules.directories` | The allowed absolute paths for host directory volumes. Each path allows that directory and its descendants. |
 | `rules.host_user` | The non-root host `uid` and `gid` that Incus maps to `dev` (1000:1000). |

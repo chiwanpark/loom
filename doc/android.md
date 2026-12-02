@@ -255,7 +255,7 @@ The app keeps its connections to the agents while it runs. If a connection stops
 
 When the app comes back on the screen or the phone changes networks, the app examines each connection immediately. It does not wait for the heartbeat timeout.
 
-If the app and an agent use different protocol versions, the app tells you which of the two to update. An agent cannot update itself. A new codespace gets a new `loom-agent`. See `agent.path` in [Hosts and codespaces](host.md#hostyaml).
+If the app and an agent use different protocol versions, the app tells you which of the two to update. To update the agent, use **Update agent…** in the menu of the codespace in the desktop client. A new codespace gets a new `loom-agent`. See [Oracle, hosts, and agents](install.md#oracle-hosts-and-agents).
 
 ## Notifications
 

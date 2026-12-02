@@ -88,6 +88,9 @@ pub trait Driver: Send + Sync {
 
     async fn start(&self, oracle: &str, instance: &str) -> anyhow::Result<()>;
 
+    async fn update_agent(&self, oracle: &str, instance: &str, agent: &Agent)
+    -> anyhow::Result<()>;
+
     async fn stdio(
         &self,
         oracle: &str,

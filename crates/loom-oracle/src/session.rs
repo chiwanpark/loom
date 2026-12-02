@@ -400,6 +400,15 @@ impl Session {
             Command::ListModels { preset } => {
                 Box::pin(async move { ok(oracle.list_models(&preset).await?) })
             }
+            Command::UpdateOracle { version } => {
+                Box::pin(async move { ok(oracle.update_oracle(&version, me).await?) })
+            }
+            Command::UpdateHost { name, version } => {
+                Box::pin(async move { ok(oracle.update_host(&name, &version, me).await?) })
+            }
+            Command::UpdateCodespaceAgent { id, version } => {
+                Box::pin(async move { ok(oracle.update_codespace_agent(&id, &version, me).await?) })
+            }
             other => return Err(Box::new(other)),
         })
     }

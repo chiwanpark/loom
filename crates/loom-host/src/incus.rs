@@ -30,6 +30,7 @@ pub const DEFAULT_BASE_IMAGE: &str = "images:debian/13";
 pub const BASE_SCRIPT: &str = include_str!("incus/base.sh");
 pub const AGENT_UNIT: &str = include_str!("incus/loom-agent.service");
 const AGENT_PATH: &str = "/usr/local/bin/loom-agent";
+const NEW_AGENT_PATH: &str = "/usr/local/bin/.loom-agent.new";
 const UNIT_PATH: &str = "/etc/systemd/system/loom-agent.service";
 const UNIT_LINK: &str = "/etc/systemd/system/multi-user.target.wants/loom-agent.service";
 const BOOTSTRAP_PATH: &str = "/home/dev/.config/loom/bootstrap.json";
@@ -40,6 +41,7 @@ const CREATE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const SCRIPT_TIMEOUT: Duration = Duration::from_secs(45 * 60);
 const NETWORK_TIMEOUT: Duration = Duration::from_secs(120);
 const COPY_TIMEOUT: Duration = Duration::from_secs(120);
+const RESTART_TIMEOUT: Duration = Duration::from_secs(120);
 const PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
 pub struct IncusDriver {
@@ -213,6 +215,19 @@ pub fn stdio_exec() -> Exec {
         user: DEV,
         group: DEV,
         cwd: Some(DEV_HOME.into()),
+    }
+}
+
+pub fn agent_restart_exec() -> Exec {
+    Exec {
+        command: vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            format!("mv -f {NEW_AGENT_PATH} {AGENT_PATH} && systemctl restart loom-agent.service"),
+        ],
+        environment: BTreeMap::from([("PATH".to_owned(), PATH.to_owned())]),
+        cwd: Some("/root".into()),
+        ..Exec::default()
     }
 }
 
@@ -1042,6 +1057,37 @@ impl Driver for IncusDriver {
             .set_state(instance, StateAction::Start, false)
             .await
             .map_err(incus_error)
+    }
+
+    async fn update_agent(
+        &self,
+        oracle: &str,
+        instance: &str,
+        agent: &Agent,
+    ) -> anyhow::Result<()> {
+        if !self.owned(oracle, instance).await?.running() {
+            bail!("the instance {instance} does not run; resume the codespace first");
+        }
+        let binary = tokio::fs::read(&agent.path)
+            .await
+            .with_context(|| format!("cannot read {}", agent.path.display()))?;
+        self.incus
+            .push_file(instance, NEW_AGENT_PATH, binary, FileOwner::root(0o755))
+            .await
+            .map_err(incus_error)?;
+        let output = self
+            .incus
+            .exec(instance, &agent_restart_exec(), RESTART_TIMEOUT)
+            .await
+            .map_err(incus_error)?;
+        if !output.success() {
+            bail!(
+                "cannot restart the agent (exit code {}):\n{}",
+                output.code,
+                output.stderr_tail(10)
+            );
+        }
+        Ok(())
     }
 
     async fn stdio(
