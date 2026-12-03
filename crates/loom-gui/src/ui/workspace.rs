@@ -4902,6 +4902,7 @@ mod tests {
                     repository("https://github.com/acme/web.git"),
                 ],
                 &[],
+                &Default::default(),
             )
             .unwrap();
         test.oracle.set_preset("dev", "", None, None, None).unwrap();
@@ -4979,7 +4980,9 @@ mod tests {
         let _host = test.pair_host("box");
         let store = test.oracle.store();
         let host = store.peers(Some(Role::Host)).unwrap()[0].id;
-        let workspace = store.create_workspace("acme", host, &[], &[]).unwrap();
+        let workspace = store
+            .create_workspace("acme", host, &[], &[], &Default::default())
+            .unwrap();
         let row = CodespaceRow {
             id: "k3x9".into(),
             workspace: workspace.id,

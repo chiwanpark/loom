@@ -467,9 +467,11 @@ async fn a_host_starts_a_codespace_that_a_device_reaches_through_the_relay() {
         .create_workspace("acme", "box", vec![repository(format!("{files}/app.git"))])
         .await
         .unwrap();
+    device.set_preset("dev", "{}").await.unwrap();
     let created = device
         .create_codespace(NewCodespace {
             workspace: "acme".into(),
+            preset: Some("dev".into()),
             cpus: Some(1),
             memory_mib: Some(512),
             ..Default::default()
@@ -1221,9 +1223,11 @@ async fn a_device_updates_the_agent_of_a_codespace() {
         .create_workspace("acme", "box", vec![repository(format!("{files}/app.git"))])
         .await
         .unwrap();
+    device.set_preset("dev", "{}").await.unwrap();
     let created = device
         .create_codespace(NewCodespace {
             workspace: "acme".into(),
+            preset: Some("dev".into()),
             cpus: Some(1),
             memory_mib: Some(512),
             ..Default::default()

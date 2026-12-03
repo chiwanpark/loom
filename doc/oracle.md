@@ -302,6 +302,16 @@ The oracle keeps the notes of each workspace, with a revision number. A new code
 
 The agent sends its notes with the revision that its notes started from. If a different codespace or a device changed the notes of the workspace after that revision, the oracle refuses the notes. Then the agent gets the latest notes, merges them into its notes with one model call, and sends them again. After 3 refusals, the oracle keeps its notes. When a codespace resumes, the agent gets the latest notes of the workspace if its own notes did not change. The agent also sends a summary of each session: the title, the state, and the model.
 
+## Workspace defaults
+
+A workspace can have a default preset, a default number of CPUs, and a default memory limit. Set them in the workspace form of the desktop client or of the Android app.
+
+- When a `create_codespace` request has no `preset`, the codespace gets the default preset of the workspace. If the workspace has no default preset, `create_codespace` refuses the request.
+- When a request has no `cpus` or `memory_mib`, the codespace gets the default of the workspace. If the workspace has no default, the oracle uses 2 CPUs and 4096 MiB.
+- The new codespace dialogs start with the defaults of the workspace. For a value that the workspace does not set, they use the value of the last codespace of the workspace. Each new codespace must select a preset.
+
+When you save a workspace, the oracle checks that the preset exists and that the limits fit the host. The oracle does this check again when the host of the workspace changes. You cannot delete a preset while a workspace uses it as its default.
+
 ## Workspace volumes
 
 A volume keeps data after a codespace closes. Define volumes and mount them in workspaces on the **Workspaces** page of the oracle settings in the desktop client.
@@ -384,8 +394,8 @@ Commands of devices:
 | `search_repositories` | `provider`, `query` | `repositories`, `more`, `errors` |
 | `list_branches` | `provider`, `owner`, `repository` | `branches`, `default_branch`, `more` |
 | `list_workspaces` | | `workspaces` |
-| `create_workspace` | `name`, `host`, `repositories` (each with `url`, optional `provider`, `directory`, and `base_branch`), optional `volumes` | `workspace` |
-| `update_workspace` | `name`, optional `host`, `repositories`, and `volumes` | `workspace` |
+| `create_workspace` | `name`, `host`, `repositories` (each with `url`, optional `provider`, `directory`, and `base_branch`), optional `volumes` and `defaults` | `workspace` |
+| `update_workspace` | `name`, optional `host`, `repositories`, `volumes`, and `defaults` | `workspace` |
 | `delete_workspace` | `name` | |
 | `list_volumes` | | `volumes` |
 | `create_volume` | `name`, `kind` (`incus` or `directory`), optional `size_mib` or `path` | `volume` |
@@ -396,6 +406,8 @@ Commands of devices:
 | `close_codespace` | `id` | `codespace` |
 
 The environment of a host has `base_image`, `setup_script`, `variables`, `ca_certificates`, and `docker.registry_mirrors`. All are optional.
+
+The `defaults` of a workspace have optional `preset`, `cpus`, and `memory_mib`. In `update_workspace`, `defaults` replaces all three values. Without `defaults`, the workspace keeps its defaults.
 
 Each workspace mount has `volume`, `path`, and optional `read_only`. The volume list includes `hosts` and `deleting`.
 

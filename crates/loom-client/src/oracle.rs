@@ -21,7 +21,8 @@ use loom_oracle_proto::{
     Secret, SecretInfo, SecretResult, Secrets, ServerHello, ServerMessage, SessionSummary,
     Sessions, SharedNotes, Skill, SkillDetail, SkillFile, SkillResult, Skills, UpdateResult,
     Volume, VolumeInput, VolumeResult, VolumeUsage, VolumeUsages, Volumes, Warnings, Workspace,
-    WorkspaceNotes, WorkspaceResult, WorkspaceVolume, Workspaces, encode, parse_server_message,
+    WorkspaceDefaults, WorkspaceNotes, WorkspaceResult, WorkspaceVolume, Workspaces, encode,
+    parse_server_message,
 };
 use loom_proto::relay::{AgentId, HostId};
 use loom_proto::{InstanceId, SequencedEvent};
@@ -533,8 +534,14 @@ impl OracleClient {
         host: &str,
         repositories: Vec<Repository>,
     ) -> Result<Workspace> {
-        self.create_workspace_with_volumes(name, host, repositories, Vec::new())
-            .await
+        self.create_workspace_with(
+            name,
+            host,
+            repositories,
+            Vec::new(),
+            WorkspaceDefaults::default(),
+        )
+        .await
     }
 
     pub async fn create_workspace_with_volumes(
@@ -544,6 +551,24 @@ impl OracleClient {
         repositories: Vec<Repository>,
         volumes: Vec<WorkspaceVolume>,
     ) -> Result<Workspace> {
+        self.create_workspace_with(
+            name,
+            host,
+            repositories,
+            volumes,
+            WorkspaceDefaults::default(),
+        )
+        .await
+    }
+
+    pub async fn create_workspace_with(
+        &self,
+        name: &str,
+        host: &str,
+        repositories: Vec<Repository>,
+        volumes: Vec<WorkspaceVolume>,
+        defaults: WorkspaceDefaults,
+    ) -> Result<Workspace> {
         let (name, host) = (name.to_owned(), host.to_owned());
         Ok(self
             .call::<WorkspaceResult>(Command::CreateWorkspace {
@@ -551,6 +576,7 @@ impl OracleClient {
                 host,
                 repositories,
                 volumes,
+                defaults,
             })
             .await?
             .workspace)
@@ -563,12 +589,25 @@ impl OracleClient {
         repositories: Option<Vec<Repository>>,
         volumes: Option<Vec<WorkspaceVolume>>,
     ) -> Result<Workspace> {
+        self.update_workspace_with(name, host, repositories, volumes, None)
+            .await
+    }
+
+    pub async fn update_workspace_with(
+        &self,
+        name: &str,
+        host: Option<&str>,
+        repositories: Option<Vec<Repository>>,
+        volumes: Option<Vec<WorkspaceVolume>>,
+        defaults: Option<WorkspaceDefaults>,
+    ) -> Result<Workspace> {
         Ok(self
             .call::<WorkspaceResult>(Command::UpdateWorkspace {
                 name: name.to_owned(),
                 host: host.map(str::to_owned),
                 repositories,
                 volumes,
+                defaults,
             })
             .await?
             .workspace)

@@ -545,6 +545,16 @@ impl Store {
                 open.join(", ")
             )));
         }
+        let defaults = tx
+            .prepare("SELECT name FROM workspaces WHERE preset = ?1 ORDER BY name")?
+            .query_map([id], |r| r.get(0))?
+            .collect::<Result<Vec<String>, _>>()?;
+        if !defaults.is_empty() {
+            return Err(StoreError::Conflict(format!(
+                "the workspaces {} use this preset as their default",
+                defaults.join(", ")
+            )));
+        }
         tx.execute("DELETE FROM presets WHERE id = ?1", [id])?;
         tx.commit()?;
         Ok(true)
@@ -575,7 +585,7 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
-    use loom_oracle_proto::{Repository, Role};
+    use loom_oracle_proto::{Repository, Role, WorkspaceDefaults};
 
     use super::*;
     use crate::seal::MasterKey;
@@ -801,10 +811,35 @@ mod tests {
             directory: Some("server".into()),
             base_branch: None,
         };
+        let defaults = WorkspaceDefaults {
+            preset: Some("dev".into()),
+            cpus: Some(4),
+            memory_mib: Some(8192),
+        };
         let workspace = store
-            .create_workspace("acme", host.id, std::slice::from_ref(&repository), &[])
+            .create_workspace(
+                "acme",
+                host.id,
+                std::slice::from_ref(&repository),
+                &[],
+                &defaults,
+            )
             .unwrap();
         assert_eq!(workspace.repositories, vec![repository]);
+        assert_eq!(workspace.defaults, defaults);
+        let Err(StoreError::Conflict(message)) = store.delete_preset("dev") else {
+            panic!("a default preset must stay");
+        };
+        assert!(message.contains("acme"), "{message}");
+        let cleared = WorkspaceDefaults {
+            preset: None,
+            ..defaults
+        };
+        let workspace = store
+            .update_workspace("acme", None, None, None, Some(&cleared))
+            .unwrap()
+            .unwrap();
+        assert_eq!(workspace.defaults, cleared);
         assert!(store.delete_preset("dev").unwrap());
         assert!(store.preset_by_name("dev").unwrap().is_none());
         assert!(matches!(

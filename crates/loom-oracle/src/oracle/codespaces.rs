@@ -8,14 +8,14 @@ use loom_oracle_proto::{
     CreateInstance, DEFAULT_CPUS, DEFAULT_MEMORY_MIB, DeviceKey, Environment, ErrorCode, Event,
     FirstMessage, Host, HostCall, HostChecks, HostReport, InstanceReport, OracleError, Reply,
     Repository, Role, ServerMessage, VolumeKind, VolumeUsage, VolumeUsages, Workspace,
-    WorkspaceVolume, valid_name, valid_ssh_destination,
+    WorkspaceDefaults, WorkspaceVolume, valid_name, valid_ssh_destination,
 };
 use loom_proto::relay::HostId;
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
 use super::{Oracle, bad_request, not_found, pairing_link};
-use crate::store::{CodespaceRow, HostRow, WorkspaceRow, now_unix};
+use crate::store::{CodespaceRow, HostRow, PresetRow, WorkspaceRow, now_unix};
 
 #[derive(Debug, Clone, Default)]
 pub struct NewCodespaceArgs {
@@ -160,12 +160,45 @@ pub fn validate_environment(environment: &Environment) -> Result<(), OracleError
     Ok(())
 }
 
+fn check_limits(
+    host: &HostRow,
+    cpus: Option<u32>,
+    memory_mib: Option<u64>,
+) -> Result<(), OracleError> {
+    let name = &host.peer.label;
+    let report = host.report.as_ref();
+    if let Some(cpus) = cpus
+        && (cpus == 0 || report.is_some_and(|r| cpus > r.cpus))
+    {
+        return Err(bad_request(match report {
+            Some(report) => format!(
+                "the CPU limit must be 1 to {}, the CPUs of the host {name}",
+                report.cpus
+            ),
+            None => "the CPU limit must be 1 or more".to_owned(),
+        }));
+    }
+    if let Some(memory_mib) = memory_mib
+        && (memory_mib < MIN_MEMORY_MIB || report.is_some_and(|r| memory_mib > r.memory_mib))
+    {
+        return Err(bad_request(match report {
+            Some(report) => format!(
+                "the memory limit must be {MIN_MEMORY_MIB} to {} MiB, the memory of the host {name}",
+                report.memory_mib
+            ),
+            None => format!("the memory limit must be {MIN_MEMORY_MIB} MiB or more"),
+        }));
+    }
+    Ok(())
+}
+
 fn workspace(row: &WorkspaceRow) -> Workspace {
     Workspace {
         name: row.name.clone(),
         host: row.host_name.clone(),
         repositories: row.repositories.clone(),
         volumes: row.volumes.clone(),
+        defaults: row.defaults.clone(),
         created_at: row.created_at,
     }
 }
@@ -479,12 +512,41 @@ impl Oracle {
         self.check_volumes(id, name, volumes, required).await
     }
 
+    pub(super) fn chosen_preset(
+        &self,
+        workspace: &WorkspaceRow,
+        preset: Option<String>,
+    ) -> Result<PresetRow, OracleError> {
+        let name = preset
+            .or_else(|| workspace.defaults.preset.clone())
+            .ok_or_else(|| {
+                bad_request(format!(
+                    "select a preset: the workspace {} has no default preset",
+                    workspace.name
+                ))
+            })?;
+        self.preset_by_name(&name)
+    }
+
+    fn check_defaults(
+        &self,
+        host: &HostRow,
+        defaults: &WorkspaceDefaults,
+    ) -> Result<(), OracleError> {
+        if let Some(preset) = &defaults.preset {
+            self.preset_by_name(preset)?;
+        }
+        check_limits(host, defaults.cpus, defaults.memory_mib)
+            .map_err(|err| bad_request(format!("the default of the workspace: {}", err.message)))
+    }
+
     pub async fn create_workspace(
         &self,
         name: &str,
         host: &str,
         repositories: &[Repository],
         volumes: &[WorkspaceVolume],
+        defaults: &WorkspaceDefaults,
         by: Option<u64>,
     ) -> Result<Workspace, OracleError> {
         let _workspace_guard = self.workspace_lock.lock().await;
@@ -499,11 +561,12 @@ impl Oracle {
         let repositories = self.resolve_repositories(repositories)?;
         let volumes = self.resolve_volumes(&repositories, volumes)?;
         let host = self.host_by_name(host)?;
+        self.check_defaults(&host, defaults)?;
         self.check_host(&host, &repositories, &volumes, false)
             .await?;
-        let row = self
-            .store
-            .create_workspace(name, host.peer.id, &repositories, &volumes)?;
+        let row =
+            self.store
+                .create_workspace(name, host.peer.id, &repositories, &volumes, defaults)?;
         self.audit(by, "workspace_created", &format!("workspace {name}"));
         let workspace = workspace(&row);
         self.emit(Event::WorkspaceChanged {
@@ -518,6 +581,7 @@ impl Oracle {
         host: Option<&str>,
         repositories: Option<&[Repository]>,
         volumes: Option<&[WorkspaceVolume]>,
+        defaults: Option<&WorkspaceDefaults>,
         by: Option<u64>,
     ) -> Result<Workspace, OracleError> {
         let _workspace_guard = self.workspace_lock.lock().await;
@@ -539,6 +603,9 @@ impl Oracle {
                 .host(current.host)?
                 .ok_or_else(|| not_found("the host of the workspace is gone"))?,
         };
+        if defaults.is_some() || host.peer.id != current.host {
+            self.check_defaults(&host, defaults.unwrap_or(&current.defaults))?;
+        }
         self.check_host(&host, checked, &mounts, false).await?;
         let row = self
             .store
@@ -547,6 +614,7 @@ impl Oracle {
                 Some(host.peer.id),
                 repositories.as_deref(),
                 volumes.is_some().then_some(mounts.as_slice()),
+                defaults,
             )?
             .ok_or_else(|| not_found(format!("no workspace has the name {name}")))?;
         self.audit(by, "workspace_changed", &format!("workspace {name}"));
@@ -657,7 +725,7 @@ impl Oracle {
             .store
             .workspace_by_name(&workspace)?
             .ok_or_else(|| not_found(format!("no workspace has the name {workspace}")))?;
-        let preset = preset.map(|name| self.preset_by_name(&name)).transpose()?;
+        let preset = self.chosen_preset(&workspace, preset)?;
         let first_message = first_message
             .as_ref()
             .map(Oracle::check_first_message)
@@ -670,9 +738,9 @@ impl Oracle {
         if !self.host_connected(host.peer.id) {
             return Err(unavailable(format!("the host {name} is not connected")));
         }
-        let Some(report) = &host.report else {
+        if host.report.is_none() {
             return Err(unavailable(format!("the host {name} has not reported yet")));
-        };
+        }
         if let Some(branch) = &base_branch
             && !valid_branch(branch)
         {
@@ -693,24 +761,15 @@ impl Oracle {
         }) {
             return Err(bad_request("the client version is not a version"));
         }
-        let cpus = cpus.unwrap_or(DEFAULT_CPUS);
-        let memory_mib = memory_mib.unwrap_or(DEFAULT_MEMORY_MIB);
-        if cpus == 0 || cpus > report.cpus {
-            return Err(bad_request(format!(
-                "the CPU limit must be 1 to {}, the CPUs of the host {name}",
-                report.cpus
-            )));
-        }
-        if memory_mib < MIN_MEMORY_MIB || memory_mib > report.memory_mib {
-            return Err(bad_request(format!(
-                "the memory limit must be {MIN_MEMORY_MIB} to {} MiB, the memory of the host {name}",
-                report.memory_mib
-            )));
-        }
+        let cpus = cpus.or(workspace.defaults.cpus).unwrap_or(DEFAULT_CPUS);
+        let memory_mib = memory_mib
+            .or(workspace.defaults.memory_mib)
+            .unwrap_or(DEFAULT_MEMORY_MIB);
+        check_limits(&host, Some(cpus), Some(memory_mib))?;
         self.check_host(&host, &repositories, &workspace.volumes, true)
             .await?;
         let volumes = self.instance_volumes(&workspace.volumes)?;
-        let warnings = self.credential_warnings(&repositories, preset.as_ref())?;
+        let warnings = self.credential_warnings(&repositories, &preset)?;
         let guard = self
             .codespace_lock
             .lock()
@@ -739,8 +798,8 @@ impl Oracle {
             workspace_name: workspace.name.clone(),
             host: host.peer.id,
             host_name: name.clone(),
-            preset: preset.as_ref().map(|p| p.id),
-            preset_name: preset.as_ref().map(|p| p.name.clone()),
+            preset: Some(preset.id),
+            preset_name: Some(preset.name.clone()),
             peer: None,
             state: CodespaceState::Provisioning,
             cpus,

@@ -7,7 +7,7 @@ use bytes::Bytes;
 use loom_client::oracle_proto::{
     AgentAddress, ArchiveFile, Codespace, CodespaceConnection, CodespaceMetrics, CodespaceState,
     ErrorCode, Event, HostCall, HostLimits, HostReport, InstanceReport, OracleError, Repository,
-    Role, SavedNotes, SessionSummary, SharedNotes, ssh_command,
+    Role, SavedNotes, SessionSummary, SharedNotes, WorkspaceDefaults, ssh_command,
 };
 use loom_client::{
     ClientError, ClientIdentity, NewCodespace, OracleCalls, OracleClient, OracleEndpoint,
@@ -589,6 +589,7 @@ async fn hosts_make_codespaces_whose_agents_report_to_the_oracle() {
         code(laptop.remove_host("box").await.unwrap_err()),
         ErrorCode::Conflict
     );
+    laptop.set_preset("dev", "{}").await.unwrap();
 
     let too_big = NewCodespace {
         workspace: "acme".into(),
@@ -602,6 +603,7 @@ async fn hosts_make_codespaces_whose_agents_report_to_the_oracle() {
     let created = laptop
         .create_codespace(NewCodespace {
             workspace: "acme".into(),
+            preset: Some("dev".into()),
             client_version: Some("0.5.0".into()),
             ..Default::default()
         })
@@ -612,6 +614,7 @@ async fn hosts_make_codespaces_whose_agents_report_to_the_oracle() {
     assert_eq!(created.branch, format!("loom/{}", created.id));
     let again = NewCodespace {
         workspace: "acme".into(),
+        preset: Some("dev".into()),
         ..Default::default()
     };
     assert_eq!(
@@ -785,8 +788,10 @@ async fn codespaces_use_the_branch_that_the_device_names() {
         )
         .await
         .unwrap();
+    laptop.set_preset("dev", "{}").await.unwrap();
     let new = |branch: Option<&str>| NewCodespace {
         workspace: "acme".into(),
+        preset: Some("dev".into()),
         cpus: Some(1),
         memory_mib: Some(512),
         branch: branch.map(str::to_owned),
@@ -816,6 +821,164 @@ async fn codespaces_use_the_branch_that_the_device_names() {
     );
     let plain = laptop.create_codespace(new(None)).await.unwrap();
     assert_eq!(plain.branch, format!("loom/{}", plain.id));
+    oracle.shutdown.cancel();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn codespaces_take_the_defaults_of_their_workspace() {
+    let oracle = start_oracle().await;
+    let (laptop, _events) = oracle.device("laptop").await;
+    let link = laptop.create_host_pairing(None).await.unwrap();
+    let host_key = ClientIdentity::generate().unwrap();
+    let endpoint = pair_oracle(&link.link, &host_key, "box", None)
+        .await
+        .unwrap();
+    let (host, _host_events, _calls) =
+        OracleClient::connect_with_calls(&endpoint, &host_key, "test-host")
+            .await
+            .unwrap();
+    host.host_report(HostReport {
+        version: "test".into(),
+        driver: "process".into(),
+        cpus: 4,
+        memory_mib: 8192,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    host.host_instances(Vec::new()).await.unwrap();
+    laptop.set_preset("dev", "{}").await.unwrap();
+    laptop.set_preset("other", "{}").await.unwrap();
+    let repository = Repository {
+        url: "https://github.com/acme/server.git".into(),
+        provider: None,
+        directory: None,
+        base_branch: None,
+    };
+    let defaults = WorkspaceDefaults {
+        preset: Some("dev".into()),
+        cpus: Some(3),
+        memory_mib: Some(2048),
+    };
+    for (bad, expected) in [
+        (
+            WorkspaceDefaults {
+                preset: Some("missing".into()),
+                ..WorkspaceDefaults::default()
+            },
+            ErrorCode::NotFound,
+        ),
+        (
+            WorkspaceDefaults {
+                cpus: Some(8),
+                ..WorkspaceDefaults::default()
+            },
+            ErrorCode::BadRequest,
+        ),
+        (
+            WorkspaceDefaults {
+                memory_mib: Some(128),
+                ..WorkspaceDefaults::default()
+            },
+            ErrorCode::BadRequest,
+        ),
+    ] {
+        let err = laptop
+            .create_workspace_with("acme", "box", vec![repository.clone()], Vec::new(), bad)
+            .await
+            .unwrap_err();
+        assert_eq!(code(err), expected);
+    }
+    let workspace = laptop
+        .create_workspace_with(
+            "acme",
+            "box",
+            vec![repository.clone()],
+            Vec::new(),
+            defaults.clone(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(workspace.defaults, defaults);
+    assert_eq!(laptop.workspaces().await.unwrap()[0].defaults, defaults);
+    assert_eq!(
+        code(laptop.delete_preset("dev").await.unwrap_err()),
+        ErrorCode::Conflict
+    );
+
+    let taken = laptop
+        .create_codespace(NewCodespace {
+            workspace: "acme".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(taken.preset.as_deref(), Some("dev"));
+    assert_eq!((taken.cpus, taken.memory_mib), (3, 2048));
+    let chosen = laptop
+        .create_codespace(NewCodespace {
+            workspace: "acme".into(),
+            preset: Some("other".into()),
+            cpus: Some(1),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(chosen.preset.as_deref(), Some("other"));
+    assert_eq!((chosen.cpus, chosen.memory_mib), (1, 2048));
+
+    let kept = laptop
+        .update_workspace("acme", None, None, Some(Vec::new()))
+        .await
+        .unwrap();
+    assert_eq!(kept.defaults, defaults);
+    let link = laptop.create_host_pairing(None).await.unwrap();
+    let small_key = ClientIdentity::generate().unwrap();
+    let endpoint = pair_oracle(&link.link, &small_key, "small", None)
+        .await
+        .unwrap();
+    let (small, _small_events, _small_calls) =
+        OracleClient::connect_with_calls(&endpoint, &small_key, "test-host")
+            .await
+            .unwrap();
+    small
+        .host_report(HostReport {
+            version: "test".into(),
+            driver: "process".into(),
+            cpus: 2,
+            memory_mib: 8192,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let err = laptop
+        .update_workspace("acme", Some("small"), None, None)
+        .await
+        .unwrap_err();
+    assert_eq!(code(err), ErrorCode::BadRequest);
+    let cleared = laptop
+        .update_workspace_with("acme", None, None, None, Some(WorkspaceDefaults::default()))
+        .await
+        .unwrap();
+    assert!(cleared.defaults.is_empty());
+    let err = laptop
+        .create_codespace(NewCodespace {
+            workspace: "acme".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(code(err), ErrorCode::BadRequest);
+    let plain = laptop
+        .create_codespace(NewCodespace {
+            workspace: "acme".into(),
+            preset: Some("dev".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(plain.preset.as_deref(), Some("dev"));
+    assert_eq!((plain.cpus, plain.memory_mib), (2, 4096));
     oracle.shutdown.cancel();
 }
 
@@ -866,6 +1029,7 @@ async fn codespaces_stop_when_idle_resume_and_expire() {
     };
     let updated = laptop.set_host_limits("box", limits).await.unwrap();
     assert_eq!(updated.limits, limits);
+    laptop.set_preset("dev", "{}").await.unwrap();
     laptop
         .create_workspace(
             "acme",
@@ -883,6 +1047,7 @@ async fn codespaces_stop_when_idle_resume_and_expire() {
     let created = laptop
         .create_codespace(NewCodespace {
             workspace: "acme".into(),
+            preset: Some("dev".into()),
             ..Default::default()
         })
         .await
@@ -908,6 +1073,7 @@ async fn codespaces_stop_when_idle_resume_and_expire() {
             laptop
                 .create_codespace(NewCodespace {
                     workspace: "acme".into(),
+                    preset: Some("dev".into()),
                     ..Default::default()
                 })
                 .await
@@ -1096,6 +1262,7 @@ async fn codespaces_stop_when_idle_resume_and_expire() {
     let next = laptop
         .create_codespace(NewCodespace {
             workspace: "acme".into(),
+            preset: Some("dev".into()),
             ..Default::default()
         })
         .await
@@ -1417,9 +1584,11 @@ async fn devices_update_hosts_and_the_agents_of_codespaces() {
         )
         .await
         .unwrap();
+    laptop.set_preset("dev", "{}").await.unwrap();
     let created = laptop
         .create_codespace(NewCodespace {
             workspace: "acme".into(),
+            preset: Some("dev".into()),
             cpus: Some(1),
             memory_mib: Some(512),
             ..Default::default()

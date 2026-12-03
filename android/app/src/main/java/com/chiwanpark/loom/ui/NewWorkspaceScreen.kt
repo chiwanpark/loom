@@ -88,6 +88,10 @@ fun NewWorkspaceScreen(app: LoomApplication, oracle: OracleLink) {
     var editing by remember { mutableStateOf<Int?>(null) }
     var addingVolume by remember { mutableStateOf(false) }
     var hostMenu by remember { mutableStateOf(false) }
+    var preset by remember { mutableStateOf<String?>(null) }
+    var presetMenu by remember { mutableStateOf(false) }
+    var cpus by remember { mutableStateOf("") }
+    var memory by remember { mutableStateOf("") }
     var creating by remember { mutableStateOf(false) }
     val connected = oracle.state == LinkState.Connected
 
@@ -115,6 +119,12 @@ fun NewWorkspaceScreen(app: LoomApplication, oracle: OracleLink) {
 
     fun create() {
         val chosen = host ?: return
+        val cpuText = cpus.trim()
+        val cpuCount = if (cpuText.isEmpty()) null else cpuText.toUIntOrNull()
+        if (cpuText.isNotEmpty() && (cpuCount == null || cpuCount == 0u)) {
+            scope.launch { snackbar.showSnackbar("\"$cpuText\" is not a number of CPUs.") }
+            return
+        }
         creating = true
         scope.launch {
             try {
@@ -124,6 +134,9 @@ fun NewWorkspaceScreen(app: LoomApplication, oracle: OracleLink) {
                         host = chosen,
                         repositories = repositories.toList(),
                         volumes = volumes.toList(),
+                        preset = preset,
+                        cpus = cpuCount,
+                        memory = memory.trim().ifEmpty { null },
                     ),
                 )
                 app.navigator.replace(Screen.NewCodespace(oracle.host, made.name))
@@ -243,6 +256,50 @@ fun NewWorkspaceScreen(app: LoomApplication, oracle: OracleLink) {
                     )
                 }
             }
+            HorizontalDivider()
+            Text("Defaults (optional)", style = MaterialTheme.typography.titleSmall)
+            Box {
+                OutlinedButton(onClick = { presetMenu = true }) { Text(preset ?: "No default preset") }
+                DropdownMenu(expanded = presetMenu, onDismissRequest = { presetMenu = false }) {
+                    for (choice in loaded.presets) {
+                        MenuEntry(
+                            choice,
+                            if (choice == preset) LoomIcons.Check else LoomIcons.Circle,
+                            { presetMenu = false },
+                        ) { preset = choice }
+                    }
+                    MenuEntry(
+                        "No default preset",
+                        if (preset == null) LoomIcons.Check else LoomIcons.Circle,
+                        { presetMenu = false },
+                    ) { preset = null }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = cpus,
+                    onValueChange = { cpus = it },
+                    label = { Text("CPUs") },
+                    placeholder = { Text("2") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedTextField(
+                    value = memory,
+                    onValueChange = { memory = it },
+                    label = { Text("Memory") },
+                    placeholder = { Text("4 GiB") },
+                    singleLine = true,
+                    keyboardOptions = codeKeyboard,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Text(
+                "A new codespace of the workspace starts with these values.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 Button(enabled = !creating && connected && host != null, onClick = ::create) {
                     if (creating) {

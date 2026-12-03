@@ -297,6 +297,11 @@ CREATE INDEX preset_skills_skill ON preset_skills (skill);
     "
 ALTER TABLE notes ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;
 ",
+    "
+ALTER TABLE workspaces ADD COLUMN preset INTEGER REFERENCES presets (id);
+ALTER TABLE workspaces ADD COLUMN cpus INTEGER;
+ALTER TABLE workspaces ADD COLUMN memory_mib INTEGER;
+",
 ];
 
 const SKILLS_MIGRATION: usize = 10;
@@ -864,6 +869,45 @@ mod tests {
             Store::open(&path),
             Err(StoreError::TooNew { found: 99, .. })
         ));
+    }
+
+    #[test]
+    fn workspaces_keep_their_data_and_get_no_defaults() {
+        const WORKSPACE_DEFAULTS_MIGRATION: usize = 12;
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        let tx = conn.transaction().unwrap();
+        for (index, migration) in MIGRATIONS[..WORKSPACE_DEFAULTS_MIGRATION]
+            .iter()
+            .enumerate()
+        {
+            tx.execute_batch(migration).unwrap();
+            if index == SKILLS_MIGRATION {
+                skills::move_preset_files(&tx).unwrap();
+            }
+        }
+        tx.pragma_update(None, "user_version", WORKSPACE_DEFAULTS_MIGRATION as i64)
+            .unwrap();
+        tx.execute_batch(
+            "INSERT INTO peers (id, role, label, pubkey, added_at) VALUES (1, 'host', 'box', x'01', 0);
+             INSERT INTO hosts (peer) VALUES (1);
+             INSERT INTO workspaces (id, name, host, created_at) VALUES (1, 'acme', 1, 5);
+             INSERT INTO workspace_repositories (workspace, position, url, directory)
+                 VALUES (1, 0, 'https://github.com/acme/server.git', 'server');",
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        let store = Store::setup(conn).unwrap();
+        let workspace = store.workspace_by_name("acme").unwrap().unwrap();
+        assert_eq!(workspace.host_name, "box");
+        assert_eq!(workspace.created_at, 5);
+        assert_eq!(workspace.repositories.len(), 1);
+        assert!(workspace.defaults.is_empty());
+        let version: i64 = store
+            .conn()
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, MIGRATIONS.len() as i64);
     }
 
     #[test]

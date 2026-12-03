@@ -17,6 +17,7 @@ use loom_client::oracle_proto::{
 use loom_view_model::codespaces::{
     NewCodespaceDefaults, directory, format_memory, parse_memory, state_label, title,
 };
+use loom_view_model::settings::defaults_label;
 
 use crate::backend::Backend;
 use crate::oracle::OracleLink;
@@ -24,7 +25,7 @@ use crate::oracle::OracleLink;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewCodespaceRequest {
     pub workspace: String,
-    pub preset: Option<String>,
+    pub preset: String,
     pub cpus: u32,
     pub memory_mib: u64,
     pub base_branches: BTreeMap<String, String>,
@@ -63,13 +64,8 @@ pub struct NewCodespaceView {
 }
 
 impl NewCodespaceView {
-    fn choose_preset(
-        &mut self,
-        preset: Option<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.preset = preset;
+    fn choose_preset(&mut self, preset: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.preset = Some(preset.clone());
         self.model = None;
         self.models = None;
         self.warnings.clear();
@@ -77,16 +73,12 @@ impl NewCodespaceView {
         let generation = self.generation;
         let client = self.client.clone();
         let workspace = self.form.workspace.name.clone();
-        let preset = self.preset.clone();
         let task = self.backend.run(async move {
             let warnings = client
-                .codespace_warnings(&workspace, preset.as_deref())
+                .codespace_warnings(&workspace, Some(&preset))
                 .await
                 .unwrap_or_default();
-            let models = match &preset {
-                Some(preset) => client.models(preset).await.ok(),
-                None => None,
-            };
+            let models = client.models(&preset).await.ok();
             (warnings, models)
         });
         cx.spawn_in(window, async move |this, cx: &mut AsyncWindowContext| {
@@ -108,6 +100,11 @@ impl NewCodespaceView {
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(preset) = self.preset.clone() else {
+            self.error = Some("Select a preset.".to_owned());
+            cx.notify();
+            return;
+        };
         let cpus = self.cpus.read(cx).value().trim().to_owned();
         let Some(cpus) = cpus.parse::<u32>().ok().filter(|n| *n > 0) else {
             self.error = Some(format!("{cpus:?} is not a number of CPUs."));
@@ -139,7 +136,7 @@ impl NewCodespaceView {
         });
         let request = NewCodespaceRequest {
             workspace: self.form.workspace.name.clone(),
-            preset: self.preset.clone(),
+            preset,
             cpus,
             memory_mib,
             base_branches,
@@ -158,14 +155,16 @@ impl NewCodespaceView {
     fn render_preset_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let names: Vec<String> = self.form.presets.iter().map(|p| p.name.clone()).collect();
         let current = self.preset.clone();
-        let label = current.clone().unwrap_or_else(|| "No preset".to_owned());
+        let label = current
+            .clone()
+            .unwrap_or_else(|| "Select a preset".to_owned());
         let this = cx.entity().downgrade();
         Button::new("codespace-preset")
             .outline()
             .small()
             .label(label)
             .dropdown_menu(move |mut menu, _, _| {
-                let pick = |preset: Option<String>| {
+                let pick = |preset: String| {
                     let this = this.clone();
                     move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
                         let _ = this.update(cx, |view, cx| {
@@ -177,14 +176,10 @@ impl NewCodespaceView {
                     menu = menu.item(
                         PopupMenuItem::new(name.clone())
                             .checked(current.as_deref() == Some(name))
-                            .on_click(pick(Some(name.clone()))),
+                            .on_click(pick(name.clone())),
                     );
                 }
-                menu.separator().item(
-                    PopupMenuItem::new("No preset")
-                        .checked(current.is_none())
-                        .on_click(pick(None)),
-                )
+                menu
             })
     }
 
@@ -294,6 +289,8 @@ impl Render for NewCodespaceView {
             .as_ref()
             .map(|m| m.errors.clone())
             .unwrap_or_default();
+        let defaults = defaults_label(&self.form.workspace.defaults);
+        let no_presets = self.form.presets.is_empty();
         v_flex()
             .gap_3()
             .child(
@@ -306,12 +303,24 @@ impl Render for NewCodespaceView {
                         self.form.workspace.name, self.form.oracle
                     )),
             )
+            .when_some(defaults, |el, defaults| {
+                el.child(note(format!("Defaults of the workspace: {defaults}.")))
+            })
             .child(
                 v_flex()
                     .gap_1()
                     .child(label("Preset"))
                     .child(h_flex().child(self.render_preset_menu(cx)))
-                    .when_some(accounts, |el, text| el.child(note(text))),
+                    .when_some(accounts, |el, text| el.child(note(text)))
+                    .when(no_presets, |el| {
+                        el.child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.warning)
+                                .whitespace_normal()
+                                .child("The oracle has no presets. Make a preset in the oracle settings first."),
+                        )
+                    }),
             )
             .children(self.warnings.iter().map(|warning| {
                 div()
@@ -400,6 +409,7 @@ impl Render for NewCodespaceView {
                         Button::new("create-codespace")
                             .primary()
                             .label("Create")
+                            .disabled(self.preset.is_none())
                             .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
                     ),
             )
@@ -472,7 +482,9 @@ pub fn open(
             generation: 0,
             _subscriptions: Vec::new(),
         };
-        view.choose_preset(preset, window, cx);
+        if let Some(preset) = preset {
+            view.choose_preset(preset, window, cx);
+        }
         view
     });
     let dialog_view = view.clone();

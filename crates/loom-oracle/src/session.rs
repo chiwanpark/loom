@@ -290,10 +290,11 @@ impl Session {
                 host,
                 repositories,
                 volumes,
+                defaults,
             } => Box::pin(async move {
                 ok(WorkspaceResult {
                     workspace: oracle
-                        .create_workspace(&name, &host, &repositories, &volumes, me)
+                        .create_workspace(&name, &host, &repositories, &volumes, &defaults, me)
                         .await?,
                 })
             }),
@@ -302,6 +303,7 @@ impl Session {
                 host,
                 repositories,
                 volumes,
+                defaults,
             } => Box::pin(async move {
                 ok(WorkspaceResult {
                     workspace: oracle
@@ -310,6 +312,7 @@ impl Session {
                             host.as_deref(),
                             repositories.as_deref(),
                             volumes.as_deref(),
+                            defaults.as_ref(),
                             me,
                         )
                         .await?,
@@ -596,7 +599,7 @@ impl Session {
             }),
             Command::ListAudit { limit, before } => ok(oracle.audit_entries(limit, before)?),
             Command::CodespaceWarnings { workspace, preset } => ok(Warnings {
-                warnings: oracle.codespace_warnings(&workspace, preset.as_deref())?,
+                warnings: oracle.codespace_warnings(&workspace, preset)?,
             }),
             Command::ListGitProviders => ok(GitProviders {
                 providers: oracle.git_providers()?,
