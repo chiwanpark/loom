@@ -1,6 +1,7 @@
 use std::str::FromStr;
 
 use loom_config::{AgentConfig, ByteSize, ConfigDocument, HumanDuration, PolicyAction, PolicyRule};
+use loom_oracle_proto::ModelEntry;
 use serde_json::{Map, Value};
 
 pub const EFFORTS: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh"];
@@ -17,6 +18,7 @@ pub enum Kind {
     Check,
     Choice(&'static [&'static str]),
     OptionalChoice(&'static [&'static str]),
+    Model(Option<&'static str>),
     List,
     Map,
     Accounts,
@@ -97,12 +99,11 @@ pub const SECTIONS: &[Section] = &[
         title: "Model",
         help: "The model of new sessions and the model accounts of the oracle. Set custom providers in llm.providers in the YAML view.",
         fields: &[
-            hint(
+            field(
                 "llm.default_model",
                 "Default model",
-                Kind::Text,
-                "anthropic/claude-sonnet-4-5",
-                "The model of new sessions, in the form <provider>/<model>.",
+                Kind::Model(None),
+                "The model of new sessions. The list shows the models of the model accounts of the saved preset.",
             ),
             field(
                 "llm.default_reasoning_effort",
@@ -271,7 +272,12 @@ pub const SECTIONS: &[Section] = &[
         title: "Web search",
         help: "The search_web tool uses an OpenAI model to search the web. It needs an openai-codex account.",
         fields: &[
-            field("tools.web_search.model", "Model", Kind::Text, ""),
+            field(
+                "tools.web_search.model",
+                "Model",
+                Kind::Model(Some("openai-codex")),
+                "The list shows the models of the openai-codex account of the saved preset.",
+            ),
             field(
                 "tools.web_search.max_sources",
                 "Sources",
@@ -781,6 +787,59 @@ pub fn choice_of(field: &Field, doc: &ConfigDocument, defaults: &ConfigDocument)
         .unwrap_or_default()
 }
 
+fn listed(choices: &[(Option<String>, String)], value: &str) -> bool {
+    choices.iter().any(|(v, _)| v.as_deref() == Some(value))
+}
+
+pub fn model_choices(
+    provider: Option<&str>,
+    models: &[ModelEntry],
+    current: Option<&str>,
+    default: Option<&str>,
+) -> Vec<(Option<String>, String)> {
+    let mut choices: Vec<(Option<String>, String)> = Vec::new();
+    if default.is_none() {
+        choices.push((None, "Not set".to_owned()));
+    }
+    for model in models {
+        let value = match provider {
+            Some(provider) if model.provider != provider => continue,
+            Some(provider) => model
+                .id
+                .strip_prefix(&format!("{provider}/"))
+                .unwrap_or(&model.id)
+                .to_owned(),
+            None => model.id.clone(),
+        };
+        let name = model.display_name.clone().unwrap_or_else(|| value.clone());
+        let mut label = match provider {
+            Some(_) => name,
+            None => format!("{name} ({})", model.provider),
+        };
+        if default == Some(value.as_str()) {
+            label.push_str(" (default)");
+        }
+        if !listed(&choices, &value) {
+            choices.push((Some(value), label));
+        }
+    }
+    if let Some(default) = default
+        && !listed(&choices, default)
+    {
+        choices.insert(
+            0,
+            (Some(default.to_owned()), format!("{default} (default)")),
+        );
+    }
+    if let Some(current) = current
+        && !listed(&choices, current)
+    {
+        let label = format!("{current} (not in the list)");
+        choices.push((Some(current.to_owned()), label));
+    }
+    choices
+}
+
 pub fn placeholder(field: &Field, defaults: &ConfigDocument) -> String {
     match defaults.get(field.path) {
         Some(value) if !matches!(value, Value::Array(_) | Value::Object(_)) => {
@@ -1009,6 +1068,60 @@ mod tests {
             "2000",
             "{}",
             SECTIONS[3].fields[1].path
+        );
+    }
+
+    #[test]
+    fn models_become_choices() {
+        let entry = |id: &str, provider: &str, name: Option<&str>| ModelEntry {
+            id: id.into(),
+            provider: provider.into(),
+            display_name: name.map(str::to_owned),
+            account: Some("work".into()),
+        };
+        let models = [
+            entry("anthropic/claude", "anthropic", Some("Claude")),
+            entry("openai-codex/gpt-a", "openai-codex", None),
+            entry("openai-codex/gpt-b", "openai-codex", None),
+        ];
+        assert_eq!(
+            model_choices(None, &models, Some("old/model"), None),
+            vec![
+                (None, "Not set".to_owned()),
+                (
+                    Some("anthropic/claude".to_owned()),
+                    "Claude (anthropic)".to_owned()
+                ),
+                (
+                    Some("openai-codex/gpt-a".to_owned()),
+                    "openai-codex/gpt-a (openai-codex)".to_owned()
+                ),
+                (
+                    Some("openai-codex/gpt-b".to_owned()),
+                    "openai-codex/gpt-b (openai-codex)".to_owned()
+                ),
+                (
+                    Some("old/model".to_owned()),
+                    "old/model (not in the list)".to_owned()
+                ),
+            ]
+        );
+        assert_eq!(
+            model_choices(Some("openai-codex"), &models, None, Some("gpt-b")),
+            vec![
+                (Some("gpt-a".to_owned()), "gpt-a".to_owned()),
+                (Some("gpt-b".to_owned()), "gpt-b (default)".to_owned()),
+            ]
+        );
+        assert_eq!(
+            model_choices(Some("openai-codex"), &[], Some("gpt-a"), Some("gpt-c")),
+            vec![
+                (Some("gpt-c".to_owned()), "gpt-c (default)".to_owned()),
+                (
+                    Some("gpt-a".to_owned()),
+                    "gpt-a (not in the list)".to_owned()
+                ),
+            ]
         );
     }
 

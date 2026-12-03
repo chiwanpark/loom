@@ -11,6 +11,7 @@ use gpui_component::input::{EditorState, Input, InputEvent, InputState, Textarea
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::{ActiveTheme, Disableable, Icon, Selectable, Sizable, h_flex, v_flex};
 use gpui_kit_assets::IconName;
+use loom_client::oracle_proto::Models;
 use loom_config::{ConfigDocument, PolicyRule, valid_secret_file_path, valid_variable_name};
 use loom_view_model::agent_settings::{self as settings, Field, Kind, POLICY_ACTIONS, SECTIONS};
 use serde_json::Value;
@@ -24,6 +25,13 @@ enum TextControl {
     Lines(Entity<TextareaState>),
 }
 
+enum ModelList {
+    Unsaved,
+    Loading,
+    Ready(Models),
+    Failed(String),
+}
+
 pub struct AgentForm {
     link: Entity<OracleLink>,
     yaml: Entity<EditorState>,
@@ -33,6 +41,8 @@ pub struct AgentForm {
     section: usize,
     texts: HashMap<&'static str, TextControl>,
     errors: HashMap<&'static str, String>,
+    models: ModelList,
+    models_generation: u64,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -143,6 +153,7 @@ impl AgentForm {
     pub fn new(
         link: Entity<OracleLink>,
         yaml: Entity<EditorState>,
+        preset: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -155,10 +166,38 @@ impl AgentForm {
             section: 0,
             texts: HashMap::new(),
             errors: HashMap::new(),
+            models: ModelList::Unsaved,
+            models_generation: 0,
             _subscriptions: Vec::new(),
         };
         form.reload(window, cx);
+        form.load_models(preset, cx);
         form
+    }
+
+    pub fn load_models(&mut self, preset: Option<String>, cx: &mut Context<Self>) {
+        self.models_generation += 1;
+        let generation = self.models_generation;
+        let Some(preset) = preset else {
+            self.models = ModelList::Unsaved;
+            cx.notify();
+            return;
+        };
+        self.models = ModelList::Loading;
+        let task = super::call(&self.link, cx, move |client| async move {
+            client.models(&preset).await
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |form, cx| {
+                if form.models_generation == generation {
+                    form.models = result.map_or_else(ModelList::Failed, ModelList::Ready);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     pub fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -528,6 +567,122 @@ impl AgentForm {
         )
     }
 
+    fn type_model(
+        &mut self,
+        path: &'static str,
+        current: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let label = find_field(path).map_or("Model", |field| field.label);
+        let placeholder = match find_field(path).map(|field| field.kind) {
+            Some(Kind::Model(None)) => "provider/model",
+            _ => "model",
+        };
+        let this = cx.entity().downgrade();
+        form::open(
+            label,
+            Some("Give a model that is not in the list.".to_owned()),
+            vec![
+                FormField::text("Model")
+                    .value(current.unwrap_or_default())
+                    .placeholder(placeholder),
+            ],
+            "Save",
+            move |values, done, window, cx| {
+                let model = values.text(0);
+                if model.is_empty() {
+                    return done.fail("Give the name of a model.", window, cx);
+                }
+                let _ = this.update(cx, |form, cx| {
+                    form.set(path, Some(Value::from(model)), window, cx)
+                });
+                done.finish(Ok(()), window, cx);
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn render_model(
+        &self,
+        field: &'static Field,
+        provider: Option<&'static str>,
+        doc: &ConfigDocument,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let path = field.path;
+        let default = self.defaults.get(path).map(settings::scalar_text);
+        let current = settings::current(doc, &self.defaults, path)
+            .map(settings::scalar_text)
+            .filter(|value| !value.is_empty());
+        let listed = match &self.models {
+            ModelList::Ready(models) => models.models.as_slice(),
+            _ => &[],
+        };
+        let choices =
+            settings::model_choices(provider, listed, current.as_deref(), default.as_deref());
+        let label = choices
+            .iter()
+            .find(|(value, _)| *value == current)
+            .map(|(_, label)| label.clone())
+            .unwrap_or_else(|| "Not set".to_owned());
+        let this = cx.entity().downgrade();
+        let menu = Button::new(id("model", path))
+            .outline()
+            .xsmall()
+            .label(label)
+            .dropdown_menu(move |mut menu, _, _| {
+                menu = menu.scrollable(true).max_h(px(360.));
+                for (value, label) in &choices {
+                    let (this, value) = (this.clone(), value.clone());
+                    menu = menu.item(
+                        PopupMenuItem::new(label.clone())
+                            .checked(value == current)
+                            .on_click(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                                let _ = this.update(cx, |form, cx| {
+                                    form.set(path, value.clone().map(Value::from), window, cx)
+                                });
+                            }),
+                    );
+                }
+                let (this, current) = (this.clone(), current.clone());
+                menu.separator()
+                    .item(PopupMenuItem::new("Other model…").on_click(
+                        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                            let _ = this.update(cx, |form, cx| {
+                                form.type_model(path, current.clone(), window, cx)
+                            });
+                        },
+                    ))
+            });
+        let status = match &self.models {
+            ModelList::Unsaved => Some(detail(
+                "Save the preset to list the models of its accounts.",
+                cx,
+            )),
+            ModelList::Loading => Some(detail("Loading the models…", cx)),
+            ModelList::Failed(error) => Some(danger(
+                format!("The oracle cannot list the models: {error}"),
+                cx,
+            )),
+            ModelList::Ready(models) => {
+                let errors: Vec<&str> = models
+                    .errors
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|error| provider.is_none_or(|provider| error.contains(provider)))
+                    .collect();
+                (!errors.is_empty()).then(|| danger(errors.join("\n"), cx))
+            }
+        };
+        v_flex()
+            .gap_1()
+            .child(h_flex().child(menu))
+            .children(status)
+            .into_any_element()
+    }
+
     fn render_accounts(&self, doc: &ConfigDocument, cx: &mut Context<Self>) -> AnyElement {
         let accounts: Vec<(String, String)> = self
             .link
@@ -841,6 +996,7 @@ impl AgentForm {
                     .into_any_element()
             }
             Kind::Choice(_) | Kind::OptionalChoice(_) => self.render_choice(field, doc, cx),
+            Kind::Model(provider) => self.render_model(field, provider, doc, cx),
             Kind::Accounts => self.render_accounts(doc, cx),
             Kind::Credentials => self.render_credentials(doc, cx),
             Kind::Secrets => self.render_secrets(SecretUse::Variable, doc, cx),
@@ -959,6 +1115,44 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_form_lists_the_models_of_the_saved_preset(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let test = TestOracle::start(&root);
+        test.oracle.set_preset("dev", "", None, None, None).unwrap();
+        cx.update(gpui_component::init);
+        let (entry, env, backend) = (test.entry.clone(), test.env.clone(), test.backend.clone());
+        let link = cx.new(|cx| OracleLink::new(entry, env, backend, cx));
+        wait(cx, |cx| link.read(cx).client().is_some());
+        let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let (_, cx) = cx.add_window_view({
+            let (slot, link) = (slot.clone(), link.clone());
+            move |window, cx| {
+                let yaml = cx.new(|cx| {
+                    let mut editor = EditorState::new(window, cx);
+                    editor.set_value("llm:\n  default_model: a/b\n", window, cx);
+                    editor
+                });
+                let form =
+                    cx.new(|cx| AgentForm::new(link, yaml.clone(), Some("dev".into()), window, cx));
+                *slot.borrow_mut() = Some(form.clone());
+                Root::new(form, window, cx)
+            }
+        });
+        let form = slot.borrow_mut().take().unwrap();
+        wait(cx, |cx| !matches!(form.read(cx).models, ModelList::Loading));
+        form.read_with(cx, |form, _| match &form.models {
+            ModelList::Ready(models) => assert!(models.errors.is_empty(), "{:?}", models.errors),
+            _ => panic!("the models are not ready"),
+        });
+        for ix in [0, 4] {
+            form.update(cx, |form, cx| form.show_section(ix, cx));
+            cx.run_until_parked();
+        }
+        assert!(form.read_with(cx, |form, _| !form.texts.contains_key("llm.default_model")));
+    }
+
+    #[gpui::test]
     fn the_form_names_the_secrets_and_the_rules(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
@@ -979,7 +1173,7 @@ mod tests {
                     editor.set_value("policy:\n  default: ask\n", window, cx);
                     editor
                 });
-                let form = cx.new(|cx| AgentForm::new(link, yaml.clone(), window, cx));
+                let form = cx.new(|cx| AgentForm::new(link, yaml.clone(), None, window, cx));
                 *slot.borrow_mut() = Some((form.clone(), yaml));
                 Root::new(form, window, cx)
             }
