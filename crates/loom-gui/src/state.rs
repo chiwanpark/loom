@@ -855,11 +855,12 @@ impl AgentConnection {
     pub fn read_job_output(
         &self,
         job: JobId,
+        offset: Option<u64>,
         max_bytes: u32,
     ) -> impl Future<Output = Option<loom_client::Result<JobOutput>>> + use<> {
         let client = self.client.clone();
         self.backend
-            .run(async move { client.read_job_output(job, None, max_bytes).await })
+            .run(async move { client.read_job_output(job, offset, max_bytes).await })
     }
 
     pub fn forwards(&self) -> &[Forward] {
