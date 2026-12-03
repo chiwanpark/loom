@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use loom_oracle_proto::{
     AuditEntry, Environment, GitCredential, HostCheck, HostCheckStatus, HostLimits, Preset,
-    Repository, Volume, VolumeKind, VolumeUsage, WorkspaceVolume,
+    Repository, Volume, VolumeKind, VolumeUsage, WorkspaceDefaults, WorkspaceVolume,
 };
 
 pub const SIGN_IN_PROVIDERS: &[&str] = &["anthropic", "openai", "openai-codex"];
@@ -290,6 +290,22 @@ pub fn mount_label(mount: &WorkspaceVolume) -> String {
     }
 }
 
+pub fn defaults_label(defaults: &WorkspaceDefaults) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(preset) = &defaults.preset {
+        parts.push(format!("preset {preset}"));
+    }
+    match defaults.cpus {
+        Some(1) => parts.push("1 CPU".to_owned()),
+        Some(cpus) => parts.push(format!("{cpus} CPUs")),
+        None => {}
+    }
+    if let Some(mib) = defaults.memory_mib {
+        parts.push(crate::codespaces::format_memory(mib));
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
 pub fn repository_label(repository: &Repository) -> String {
     let mut text = repository.url.clone();
     let directory = crate::codespaces::directory(repository);
@@ -529,6 +545,20 @@ mod tests {
         let taken = vec!["work".to_owned(), "work-2".to_owned()];
         assert_eq!(copy_name("work", &taken), "work-3");
         assert_eq!(copy_name("work-2", &taken), "work-3");
+    }
+
+    #[test]
+    fn workspace_defaults_read_as_one_line() {
+        assert_eq!(defaults_label(&WorkspaceDefaults::default()), None);
+        let defaults = WorkspaceDefaults {
+            preset: Some("dev".into()),
+            cpus: Some(1),
+            memory_mib: Some(4096),
+        };
+        assert_eq!(
+            defaults_label(&defaults).as_deref(),
+            Some("preset dev · 1 CPU · 4 GiB")
+        );
     }
 
     #[test]

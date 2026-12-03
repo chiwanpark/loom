@@ -380,7 +380,7 @@ impl Workspace {
         let form = NewCodespaceForm {
             oracle: read.name().to_owned(),
             host: read.hosts.iter().find(|h| h.name == found.host).cloned(),
-            defaults: new_codespace_defaults(&read.codespaces, workspace),
+            defaults: new_codespace_defaults(&read.codespaces, &found),
             presets: read.presets.clone(),
             workspace: found,
         };
@@ -416,7 +416,7 @@ impl Workspace {
             client
                 .create_codespace_with_warnings(NewCodespace {
                     workspace: request.workspace,
-                    preset: request.preset,
+                    preset: Some(request.preset),
                     cpus: Some(request.cpus),
                     memory_mib: Some(request.memory_mib),
                     base_branch: None,

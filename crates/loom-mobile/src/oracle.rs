@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use loom_client::oracle_proto::{
-    self as oracle, AgentAddress, CodespaceState, Event, FirstMessage, Repository, WorkspaceVolume,
-    valid_name,
+    self as oracle, AgentAddress, CodespaceState, Event, FirstMessage, Repository,
+    WorkspaceDefaults, WorkspaceVolume, valid_name,
 };
 use loom_client::proto::{InstanceId, PushRepositories, RepositoryStatus};
 use loom_client::{
@@ -222,7 +222,7 @@ pub struct BaseBranch {
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct NewCodespaceRequest {
     pub workspace: String,
-    pub preset: Option<String>,
+    pub preset: String,
     pub cpus: u32,
     pub memory: String,
     pub base_branches: Vec<BaseBranch>,
@@ -256,6 +256,7 @@ pub struct NewWorkspaceForm {
     pub host: Option<String>,
     pub providers: Vec<String>,
     pub volumes: Vec<String>,
+    pub presets: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -295,6 +296,9 @@ pub struct NewWorkspaceRequest {
     pub host: String,
     pub repositories: Vec<WorkspaceRepository>,
     pub volumes: Vec<WorkspaceMount>,
+    pub preset: Option<String>,
+    pub cpus: Option<u32>,
+    pub memory: Option<String>,
 }
 
 fn trimmed(text: Option<String>) -> Option<String> {
@@ -842,7 +846,7 @@ impl OracleConnection {
             .ok_or_else(|| {
                 LoomError::invalid(format!("the oracle has no workspace {workspace}"))
             })?;
-        let defaults = new_codespace_defaults(&lists.codespaces, &workspace);
+        let defaults = new_codespace_defaults(&lists.codespaces, found);
         let mut presets: Vec<OraclePreset> = lists.presets.iter().map(OraclePreset::from).collect();
         presets.sort_by(|a, b| a.name.cmp(&b.name));
         let preset = defaults
@@ -887,12 +891,12 @@ impl OracleConnection {
     pub async fn codespace_warnings(
         self: Arc<Self>,
         workspace: String,
-        preset: Option<String>,
+        preset: String,
     ) -> Result<Vec<String>> {
         let client = self.shared.client()?;
         run(async move {
             client
-                .codespace_warnings(&workspace, preset.as_deref())
+                .codespace_warnings(&workspace, Some(&preset))
                 .await
                 .map_err(oracle_error)
         })
@@ -962,7 +966,7 @@ impl OracleConnection {
             });
         let new = NewCodespace {
             workspace: request.workspace,
-            preset: request.preset,
+            preset: Some(request.preset),
             cpus: Some(request.cpus),
             memory_mib: Some(memory_mib),
             base_branch: None,
@@ -997,7 +1001,8 @@ impl OracleConnection {
 
     pub async fn new_workspace_form(self: Arc<Self>) -> Result<NewWorkspaceForm> {
         let client = self.shared.client()?;
-        let hosts = self.shared.lists().hosts;
+        let lists = self.shared.lists();
+        let hosts = lists.hosts;
         if hosts.is_empty() {
             return Err(LoomError::invalid(
                 "The oracle has no hosts. Add a host in the oracle settings of the desktop client first.",
@@ -1008,6 +1013,8 @@ impl OracleConnection {
             .find(|h| h.connected)
             .or(hosts.first())
             .map(|h| h.name.clone());
+        let mut presets: Vec<String> = lists.presets.into_iter().map(|p| p.name).collect();
+        presets.sort();
         run(async move {
             let providers = client.git_providers().await.map_err(oracle_error)?;
             let volumes = client.volumes().await.map_err(oracle_error)?;
@@ -1020,6 +1027,7 @@ impl OracleConnection {
                     .filter(|v| !v.deleting)
                     .map(|v| v.name)
                     .collect(),
+                presets,
             })
         })
         .await
@@ -1111,11 +1119,27 @@ impl OracleConnection {
                 read_only: mount.read_only,
             });
         }
+        let memory_mib = match trimmed(request.memory) {
+            Some(text) => Some(parse_memory(&text).ok_or_else(|| {
+                LoomError::invalid(format!(
+                    "{text:?} is not an amount of memory, such as 4 GiB or 512 MiB."
+                ))
+            })?),
+            None => None,
+        };
+        if request.cpus == Some(0) {
+            return Err(LoomError::invalid("A codespace needs one CPU or more."));
+        }
+        let defaults = WorkspaceDefaults {
+            preset: trimmed(request.preset),
+            cpus: request.cpus,
+            memory_mib,
+        };
         let client = self.shared.client()?;
         let shared = self.shared.clone();
         run(async move {
             let workspace = client
-                .create_workspace_with_volumes(&name, &request.host, repositories, volumes)
+                .create_workspace_with(&name, &request.host, repositories, volumes, defaults)
                 .await
                 .map_err(oracle_error)?;
             let mut state = shared.lock();

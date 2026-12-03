@@ -610,9 +610,9 @@ fun NewCodespaceScreen(app: LoomApplication, oracle: OracleLink, workspace: Stri
         warnings.clear()
         models = null
         model = null
+        val chosen = preset ?: return@LaunchedEffect
         try {
-            warnings.addAll(oracle.connection().codespaceWarnings(workspace, preset))
-            val chosen = preset ?: return@LaunchedEffect
+            warnings.addAll(oracle.connection().codespaceWarnings(workspace, chosen))
             val loaded = oracle.connection().models(chosen)
             models = loaded
             model = loaded.defaultModel
@@ -623,6 +623,10 @@ fun NewCodespaceScreen(app: LoomApplication, oracle: OracleLink, workspace: Stri
 
     fun create() {
         val loaded = form ?: return
+        val chosen = preset ?: run {
+            scope.launch { snackbar.showSnackbar("Select a preset.") }
+            return
+        }
         val count = cpus.trim().toUIntOrNull()
         if (count == null || count == 0u) {
             scope.launch { snackbar.showSnackbar("“$cpus” is not a number of CPUs.") }
@@ -634,7 +638,7 @@ fun NewCodespaceScreen(app: LoomApplication, oracle: OracleLink, workspace: Stri
                 val created = oracle.connection().createCodespace(
                     NewCodespaceRequest(
                         workspace = loaded.workspace,
-                        preset = preset,
+                        preset = chosen,
                         cpus = count,
                         memory = memory,
                         baseBranches = loaded.repositories.map { BaseBranch(it.directory, branches[it.directory].orEmpty()) },
@@ -679,17 +683,21 @@ fun NewCodespaceScreen(app: LoomApplication, oracle: OracleLink, workspace: Stri
             )
             Text("Preset", style = MaterialTheme.typography.titleSmall)
             Box {
-                OutlinedButton(onClick = { presetMenu = true }) { Text(preset ?: "No preset") }
+                OutlinedButton(onClick = { presetMenu = true }) { Text(preset ?: "Select a preset") }
                 DropdownMenu(expanded = presetMenu, onDismissRequest = { presetMenu = false }) {
                     for (choice in loaded.presets) {
                         MenuEntry(choice.name, if (choice.name == preset) LoomIcons.Check else LoomIcons.Circle, { presetMenu = false }) {
                             preset = choice.name
                         }
                     }
-                    MenuEntry("No preset", if (preset == null) LoomIcons.Check else LoomIcons.Circle, { presetMenu = false }) {
-                        preset = null
-                    }
                 }
+            }
+            if (loaded.presets.isEmpty()) {
+                Text(
+                    "The oracle has no presets. Make a preset in the oracle settings of the desktop client first.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = LoomColors.warning,
+                )
             }
             loaded.presets.firstOrNull { it.name == preset }?.let { chosen ->
                 Text(
@@ -782,7 +790,7 @@ fun NewCodespaceScreen(app: LoomApplication, oracle: OracleLink, workspace: Stri
                 Text("Models: $error", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                Button(enabled = !creating && connected, onClick = ::create) {
+                Button(enabled = !creating && connected && preset != null, onClick = ::create) {
                     if (creating) {
                         CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                         Box(Modifier.width(8.dp))

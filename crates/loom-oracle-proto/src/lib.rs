@@ -93,6 +93,8 @@ pub enum Command {
         repositories: Vec<Repository>,
         #[serde(default)]
         volumes: Vec<WorkspaceVolume>,
+        #[serde(default)]
+        defaults: WorkspaceDefaults,
     },
     DeleteWorkspace {
         name: String,
@@ -105,6 +107,8 @@ pub enum Command {
         repositories: Option<Vec<Repository>>,
         #[serde(default)]
         volumes: Option<Vec<WorkspaceVolume>>,
+        #[serde(default)]
+        defaults: Option<WorkspaceDefaults>,
     },
     ListCodespaces,
     CreateCodespace {

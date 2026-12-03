@@ -1,6 +1,6 @@
 use loom_oracle_proto::{
     AgentAddress, CodespaceMetrics, CodespaceState, Environment, HostCheck, HostLimits, HostReport,
-    InstanceVolume, Repository, Role, WorkspaceVolume,
+    InstanceVolume, Repository, Role, WorkspaceDefaults, WorkspaceVolume,
 };
 use rusqlite::{OptionalExtension, Row, Transaction, params};
 use serde::Serialize;
@@ -31,6 +31,7 @@ pub struct WorkspaceRow {
     pub host_name: String,
     pub repositories: Vec<Repository>,
     pub volumes: Vec<WorkspaceVolume>,
+    pub defaults: WorkspaceDefaults,
     pub created_at: u64,
 }
 
@@ -316,6 +317,33 @@ fn put_repositories(
     Ok(())
 }
 
+fn put_workspace_defaults(
+    tx: &Transaction<'_>,
+    workspace: i64,
+    defaults: &WorkspaceDefaults,
+) -> StoreResult<()> {
+    let preset = match &defaults.preset {
+        Some(name) => Some(
+            tx.query_row("SELECT id FROM presets WHERE name = ?1", [name], |r| {
+                r.get::<_, i64>(0)
+            })
+            .optional()?
+            .ok_or_else(|| StoreError::Conflict(format!("there is no preset {name}")))?,
+        ),
+        None => None,
+    };
+    tx.execute(
+        "UPDATE workspaces SET preset = ?1, cpus = ?2, memory_mib = ?3 WHERE id = ?4",
+        params![
+            preset,
+            defaults.cpus.map(i64::from),
+            defaults.memory_mib.map(to_i64),
+            workspace
+        ],
+    )?;
+    Ok(())
+}
+
 fn open_codespaces(conn: &rusqlite::Connection, column: &str, id: u64) -> StoreResult<Vec<String>> {
     let ids = conn
         .prepare(&format!(
@@ -457,8 +485,9 @@ impl Store {
         let conn = self.conn();
         let rows = conn
             .prepare(&format!(
-                "SELECT w.id, w.name, w.host, p.label, w.created_at
-                 FROM workspaces w JOIN peers p ON p.id = w.host {filter} ORDER BY w.name"
+                "SELECT w.id, w.name, w.host, p.label, w.created_at, s.name, w.cpus, w.memory_mib
+                 FROM workspaces w JOIN peers p ON p.id = w.host
+                 LEFT JOIN presets s ON s.id = w.preset {filter} ORDER BY w.name"
             ))?
             .query_map(args, |row| {
                 Ok(WorkspaceRow {
@@ -468,6 +497,13 @@ impl Store {
                     host_name: row.get(3)?,
                     repositories: Vec::new(),
                     volumes: Vec::new(),
+                    defaults: WorkspaceDefaults {
+                        preset: row.get(5)?,
+                        cpus: row
+                            .get::<_, Option<i64>>(6)?
+                            .and_then(|cpus| u32::try_from(cpus).ok()),
+                        memory_mib: row.get::<_, Option<i64>>(7)?.map(to_u64),
+                    },
                     created_at: to_u64(row.get(4)?),
                 })
             })?
@@ -498,6 +534,7 @@ impl Store {
         host: u64,
         repositories: &[Repository],
         volumes: &[WorkspaceVolume],
+        defaults: &WorkspaceDefaults,
     ) -> StoreResult<WorkspaceRow> {
         {
             let mut conn = self.conn();
@@ -519,6 +556,7 @@ impl Store {
             let id = tx.last_insert_rowid();
             put_repositories(&tx, id, repositories)?;
             put_workspace_volumes(&tx, id, volumes)?;
+            put_workspace_defaults(&tx, id, defaults)?;
             tx.commit()?;
         }
         self.workspace_by_name(name)?
@@ -531,6 +569,7 @@ impl Store {
         host: Option<u64>,
         repositories: Option<&[Repository]>,
         volumes: Option<&[WorkspaceVolume]>,
+        defaults: Option<&WorkspaceDefaults>,
     ) -> StoreResult<Option<WorkspaceRow>> {
         {
             let mut conn = self.conn();
@@ -554,6 +593,9 @@ impl Store {
             }
             if let Some(volumes) = volumes {
                 put_workspace_volumes(&tx, id, volumes)?;
+            }
+            if let Some(defaults) = defaults {
+                put_workspace_defaults(&tx, id, defaults)?;
             }
             tx.commit()?;
         }
@@ -866,12 +908,18 @@ mod tests {
             base_branch: Some("main".into()),
         };
         let workspace = store
-            .create_workspace("acme", host.id, std::slice::from_ref(&repository), &[])
+            .create_workspace(
+                "acme",
+                host.id,
+                std::slice::from_ref(&repository),
+                &[],
+                &WorkspaceDefaults::default(),
+            )
             .unwrap();
         assert_eq!(workspace.repositories, vec![repository.clone()]);
         assert_eq!(workspace.host_name, "box");
         assert!(matches!(
-            store.create_workspace("acme", host.id, &[], &[]),
+            store.create_workspace("acme", host.id, &[], &[], &WorkspaceDefaults::default()),
             Err(StoreError::Conflict(_))
         ));
         assert!(matches!(
@@ -887,21 +935,47 @@ mod tests {
             },
         ];
         let changed = store
-            .update_workspace("acme", Some(host.id), Some(&two), None)
+            .update_workspace("acme", Some(host.id), Some(&two), None, None)
             .unwrap()
             .unwrap();
         assert_eq!(changed.repositories, two.to_vec());
         assert!(
             store
-                .update_workspace("none", None, None, None)
+                .update_workspace("none", None, None, None, None)
                 .unwrap()
                 .is_none()
         );
+        let limits = WorkspaceDefaults {
+            preset: None,
+            cpus: Some(3),
+            memory_mib: Some(6144),
+        };
+        let changed = store
+            .update_workspace("acme", None, None, None, Some(&limits))
+            .unwrap()
+            .unwrap();
+        assert_eq!(changed.defaults, limits);
+        assert_eq!(changed.repositories, two.to_vec());
+        let missing = WorkspaceDefaults {
+            preset: Some("none".into()),
+            ..WorkspaceDefaults::default()
+        };
+        assert!(matches!(
+            store.update_workspace("acme", None, None, None, Some(&missing)),
+            Err(StoreError::Conflict(_))
+        ));
         let workspace = store
-            .update_workspace("acme", None, Some(std::slice::from_ref(&repository)), None)
+            .update_workspace(
+                "acme",
+                None,
+                Some(std::slice::from_ref(&repository)),
+                None,
+                None,
+            )
             .unwrap()
             .unwrap();
         assert_eq!(workspace.repositories, vec![repository.clone()]);
+        assert_eq!(workspace.defaults, limits);
 
         let mut row = codespace("c1", &workspace);
         store.insert_codespace(&row, &[]).unwrap();
@@ -947,7 +1021,9 @@ mod tests {
     fn closed_codespaces_with_an_archive_stay_for_the_archive_retention() {
         let store = store();
         let (host, _) = store.add_peer(Role::Host, "box", &[1; 32], None).unwrap();
-        let workspace = store.create_workspace("acme", host.id, &[], &[]).unwrap();
+        let workspace = store
+            .create_workspace("acme", host.id, &[], &[], &WorkspaceDefaults::default())
+            .unwrap();
         for (id, archive) in [
             ("plain", None),
             (

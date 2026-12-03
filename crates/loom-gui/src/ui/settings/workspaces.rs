@@ -10,10 +10,13 @@ use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::{ActiveTheme, Disableable, Sizable, WindowExt, h_flex, v_flex};
 use loom_client::oracle_proto::{
-    RemoteRepository, Repository, VolumeInput, VolumeKind, Workspace, WorkspaceVolume, valid_name,
+    DEFAULT_CPUS, DEFAULT_MEMORY_MIB, RemoteRepository, Repository, VolumeInput, VolumeKind,
+    Workspace, WorkspaceDefaults, WorkspaceVolume, valid_name,
 };
-use loom_view_model::codespaces::{directory, parse_memory};
-use loom_view_model::settings::{age, mount_label, repository_label, suggest_name, volume_label};
+use loom_view_model::codespaces::{directory, format_memory, parse_memory};
+use loom_view_model::settings::{
+    age, defaults_label, mount_label, repository_label, suggest_name, volume_label,
+};
 
 use super::form::{self, Field};
 use super::{SettingsView, card, danger, detail, empty, header, now_unix, small_button, subheader};
@@ -26,7 +29,11 @@ pub struct WorkspaceDraft {
     pub host: String,
     pub repositories: Vec<Repository>,
     pub volumes: Vec<WorkspaceVolume>,
+    pub preset: Option<String>,
+    pub cpus: Entity<InputState>,
+    pub memory: Entity<InputState>,
     pub original: Option<Workspace>,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl WorkspaceDraft {
@@ -41,17 +48,57 @@ impl WorkspaceDraft {
         }
     }
 
+    fn typed_defaults(&self, cx: &App) -> Result<WorkspaceDefaults, String> {
+        let cpus = self.cpus.read(cx).value().trim().to_owned();
+        let cpus = match cpus.as_str() {
+            "" => None,
+            text => Some(
+                text.parse::<u32>()
+                    .ok()
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| format!("{text:?} is not a number of CPUs."))?,
+            ),
+        };
+        let memory = self.memory.read(cx).value().trim().to_owned();
+        let memory_mib = match memory.as_str() {
+            "" => None,
+            text => Some(parse_memory(text).ok_or_else(|| {
+                format!("{text:?} is not an amount of memory, such as 4 GiB or 512 MiB.")
+            })?),
+        };
+        Ok(WorkspaceDefaults {
+            preset: self.preset.clone(),
+            cpus,
+            memory_mib,
+        })
+    }
+
+    fn defaults_changed(&self, cx: &App) -> bool {
+        let original = self
+            .original
+            .as_ref()
+            .map(|w| w.defaults.clone())
+            .unwrap_or_default();
+        let cpus = original.cpus.map(|n| n.to_string()).unwrap_or_default();
+        let memory = original.memory_mib.map(format_memory).unwrap_or_default();
+        self.preset != original.preset
+            || self.cpus.read(cx).value().trim() != cpus
+            || self.memory.read(cx).value().trim() != memory
+    }
+
     pub fn is_dirty(&self, cx: &App) -> bool {
         match &self.original {
             Some(w) => {
                 w.host != self.host
                     || w.repositories != self.repositories
                     || w.volumes != self.volumes
+                    || self.defaults_changed(cx)
             }
             None => {
                 !self.repositories.is_empty()
                     || !self.volumes.is_empty()
                     || !self.typed_name(cx).is_empty()
+                    || self.defaults_changed(cx)
             }
         }
     }
@@ -302,6 +349,64 @@ fn draft_update(
 }
 
 impl SettingsView {
+    fn workspace_draft(
+        &mut self,
+        original: Option<Workspace>,
+        host: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> WorkspaceDraft {
+        let defaults = original
+            .as_ref()
+            .map(|w| w.defaults.clone())
+            .unwrap_or_default();
+        let mut limit = |value: Option<String>, placeholder: String| {
+            cx.new(|cx| {
+                let mut state = InputState::new(window, cx).placeholder(placeholder);
+                if let Some(value) = value {
+                    state.set_value(value, window, cx);
+                }
+                state
+            })
+        };
+        let cpus = limit(
+            defaults.cpus.map(|n| n.to_string()),
+            DEFAULT_CPUS.to_string(),
+        );
+        let memory = limit(
+            defaults.memory_mib.map(format_memory),
+            format_memory(DEFAULT_MEMORY_MIB),
+        );
+        let name_input = original
+            .is_none()
+            .then(|| cx.new(|cx| InputState::new(window, cx).placeholder("acme")));
+        let _subscriptions = vec![
+            cx.subscribe(&cpus, |_, _, _: &InputEvent, cx| cx.notify()),
+            cx.subscribe(&memory, |_, _, _: &InputEvent, cx| cx.notify()),
+        ];
+        WorkspaceDraft {
+            name: original
+                .as_ref()
+                .map(|w| w.name.clone())
+                .unwrap_or_default(),
+            name_input,
+            host,
+            repositories: original
+                .as_ref()
+                .map(|w| w.repositories.clone())
+                .unwrap_or_default(),
+            volumes: original
+                .as_ref()
+                .map(|w| w.volumes.clone())
+                .unwrap_or_default(),
+            preset: defaults.preset,
+            cpus,
+            memory,
+            original,
+            _subscriptions,
+        }
+    }
+
     fn with_workspace_closed(
         &mut self,
         run: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
@@ -339,15 +444,7 @@ impl SettingsView {
                 let Some(host) = host else {
                     return notify::error(window, cx, "Add a host first.");
                 };
-                let input = cx.new(|cx| InputState::new(window, cx).placeholder("acme"));
-                this.workspace = Some(WorkspaceDraft {
-                    name: String::new(),
-                    name_input: Some(input),
-                    host,
-                    repositories: Vec::new(),
-                    volumes: Vec::new(),
-                    original: None,
-                });
+                this.workspace = Some(this.workspace_draft(None, host, window, cx));
                 cx.notify();
                 this.add_repository(window, cx);
             },
@@ -363,15 +460,10 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) {
         self.with_workspace_closed(
-            move |this, _, cx| {
-                this.workspace = Some(WorkspaceDraft {
-                    name: workspace.name.clone(),
-                    name_input: None,
-                    host: workspace.host.clone(),
-                    repositories: workspace.repositories.clone(),
-                    volumes: workspace.volumes.clone(),
-                    original: Some(workspace.clone()),
-                });
+            move |this, window, cx| {
+                let host = workspace.host.clone();
+                this.workspace =
+                    Some(this.workspace_draft(Some(workspace.clone()), host, window, cx));
                 cx.notify();
             },
             window,
@@ -400,17 +492,27 @@ impl SettingsView {
         if draft.repositories.is_empty() {
             return notify::error(window, cx, "Add a repository.");
         }
+        let defaults = match draft.typed_defaults(cx) {
+            Ok(defaults) => defaults,
+            Err(error) => return notify::error(window, cx, error),
+        };
         let host = draft.host.clone();
         let (repositories, volumes) = (draft.repositories.clone(), draft.volumes.clone());
         let workspace = name.clone();
         let task = self.call(cx, move |client| async move {
             if new {
                 client
-                    .create_workspace_with_volumes(&workspace, &host, repositories, volumes)
+                    .create_workspace_with(&workspace, &host, repositories, volumes, defaults)
                     .await
             } else {
                 client
-                    .update_workspace(&workspace, Some(&host), Some(repositories), Some(volumes))
+                    .update_workspace_with(
+                        &workspace,
+                        Some(&host),
+                        Some(repositories),
+                        Some(volumes),
+                        Some(defaults),
+                    )
                     .await
             }
         });
@@ -732,6 +834,7 @@ impl SettingsView {
                     ),
             );
         }
+        el = el.child(self.render_workspace_defaults(draft, cx));
         el = el.child(detail(
             if new {
                 "Each codespace of the workspace clones the repositories and mounts the volumes."
@@ -741,6 +844,67 @@ impl SettingsView {
             cx,
         ));
         Some(el.into_any_element())
+    }
+
+    fn render_workspace_defaults(&self, draft: &WorkspaceDraft, cx: &Context<Self>) -> AnyElement {
+        let mut el = v_flex().gap_2().child(subheader("Defaults", Vec::new()));
+        let presets: Vec<String> = self
+            .link
+            .read(cx)
+            .presets
+            .iter()
+            .map(|p| p.name.clone())
+            .collect();
+        let current = draft.preset.clone();
+        let this = cx.entity().downgrade();
+        let preset_menu = Button::new("workspace-preset")
+            .outline()
+            .xsmall()
+            .label(current.clone().unwrap_or_else(|| "No default".to_owned()))
+            .dropdown_menu(move |mut menu, _, _| {
+                let pick = |preset: Option<String>| {
+                    let this = this.clone();
+                    move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                        let preset = preset.clone();
+                        draft_update(&this, cx, |draft| draft.preset = preset)
+                    }
+                };
+                for name in &presets {
+                    menu = menu.item(
+                        PopupMenuItem::new(name.clone())
+                            .checked(current.as_deref() == Some(name))
+                            .on_click(pick(Some(name.clone()))),
+                    );
+                }
+                menu.separator().item(
+                    PopupMenuItem::new("No default")
+                        .checked(current.is_none())
+                        .on_click(pick(None)),
+                )
+            });
+        el = el
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().w_12().text_sm().child("Preset"))
+                    .child(preset_menu),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().w_12().text_sm().child("CPUs"))
+                    .child(div().w(px(120.)).child(Input::new(&draft.cpus).small()))
+                    .child(div().w_16().text_sm().child("Memory"))
+                    .child(div().w(px(120.)).child(Input::new(&draft.memory).small())),
+            )
+            .child(detail(
+                format!(
+                    "A new codespace starts with these values. Without a default preset, each new codespace must select a preset. For an empty value, the new codespace dialog uses the value of the last codespace of the workspace, or the oracle default ({DEFAULT_CPUS} CPUs, {}).",
+                    format_memory(DEFAULT_MEMORY_MIB)
+                ),
+                cx,
+            ));
+        el.into_any_element()
     }
 
     fn new_volume(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -889,6 +1053,9 @@ impl SettingsView {
             }
             for mount in &workspace.volumes {
                 el = el.child(detail(format!("volume {}", mount_label(mount)), cx));
+            }
+            if let Some(defaults) = defaults_label(&workspace.defaults) {
+                el = el.child(detail(format!("defaults: {defaults}"), cx));
             }
             page = page.child(el);
         }

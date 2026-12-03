@@ -80,7 +80,7 @@ The menu of the start screen has **Oracles** and **Font**.
 ### New codespace
 
 1. Press **+** on the start screen and select a workspace.
-2. Select the preset. The screen starts with the preset and the limits of the last codespace of the workspace. It shows the host of the workspace and the model accounts of the preset. It shows a warning for each repository that has no Git credential in the preset.
+2. Select the preset. The screen starts with the defaults of the workspace. For a value that the workspace does not set, it uses the value of the last codespace of the workspace. Each codespace needs a preset. The screen shows the host of the workspace and the model accounts of the preset. It shows a warning for each repository that has no Git credential in the preset.
 3. Set the CPU limit and the memory limit, for example `4 GiB`.
 4. Optional: type a base branch for each repository.
 5. Optional: type the name of the branch, for example `feature/login`. The agent makes this branch from the base branch in each repository. An empty field uses `loom/<codespace>`. Two open codespaces of a workspace cannot use the same branch.
@@ -97,7 +97,8 @@ A progress screen shows the steps of the start. When the codespace is ready, pre
 4. Make sure that the name is correct. The app suggests a name from the first repository. A name has lowercase letters, digits, and dashes, and starts with a letter.
 5. Select the host. The codespaces of the workspace run on this host.
 6. Optional: press **Add volume** to mount a volume of the oracle at an absolute path in the codespace.
-7. Press **Create**.
+7. Optional: under **Defaults**, select a preset and type the CPUs and the memory, for example `4 GiB`. A new codespace of the workspace starts with these values.
+8. Press **Create**.
 
 The app then opens the **New codespace** screen for the new workspace.
 

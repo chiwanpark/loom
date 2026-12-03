@@ -178,6 +178,22 @@ pub struct Repository {
     pub base_branch: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceDefaults {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpus: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_mib: Option<u64>,
+}
+
+impl WorkspaceDefaults {
+    pub fn is_empty(&self) -> bool {
+        self.preset.is_none() && self.cpus.is_none() && self.memory_mib.is_none()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Workspace {
     pub name: String,
@@ -185,6 +201,8 @@ pub struct Workspace {
     pub repositories: Vec<Repository>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub volumes: Vec<WorkspaceVolume>,
+    #[serde(default, skip_serializing_if = "WorkspaceDefaults::is_empty")]
+    pub defaults: WorkspaceDefaults,
     pub created_at: u64,
 }
 

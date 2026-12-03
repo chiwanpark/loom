@@ -1,7 +1,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use loom_client::oracle_proto::{GitProviderInput, Repository, Role, VolumeInput};
+use loom_client::oracle_proto::{
+    GitProviderInput, Repository, Role, VolumeInput, WorkspaceDefaults,
+};
 use loom_client::{ClientIdentity, pair_oracle};
 use loom_config::{Dirs, OracleConfig};
 use loom_mobile::{
@@ -103,6 +105,7 @@ async fn the_app_pairs_with_an_oracle_and_follows_its_lists() {
                 repository("https://github.com/acme/web.git", Some("client")),
             ],
             &[],
+            &WorkspaceDefaults::default(),
         )
         .unwrap();
     oracle.set_preset("dev", "", None, None, None).unwrap();
@@ -149,14 +152,14 @@ async fn the_app_pairs_with_an_oracle_and_follows_its_lists() {
 
     let warnings = connection
         .clone()
-        .codespace_warnings("acme".into(), Some("dev".into()))
+        .codespace_warnings("acme".into(), "dev".into())
         .await
         .unwrap();
     assert!(warnings.is_empty(), "{warnings:?}");
     assert!(
         connection
             .clone()
-            .codespace_warnings("missing".into(), None)
+            .codespace_warnings("missing".into(), "dev".into())
             .await
             .is_err()
     );
@@ -216,6 +219,7 @@ async fn the_app_makes_a_workspace() {
             host,
             &[repository("https://github.com/acme/server.git", None)],
             &[],
+            &WorkspaceDefaults::default(),
         )
         .unwrap();
     oracle
@@ -288,6 +292,9 @@ async fn the_app_makes_a_workspace() {
             path: path.into(),
             read_only: true,
         }],
+        preset: None,
+        cpus: Some(1),
+        memory: Some(" 2 GiB ".into()),
     };
     for (name, path) in [
         ("Web", "/home/dev/.cache"),
@@ -305,6 +312,21 @@ async fn the_app_makes_a_workspace() {
     let mut empty = request("web", "/home/dev/.cache");
     empty.repositories.clear();
     assert!(connection.clone().create_workspace(empty).await.is_err());
+    let mut no_memory = request("web", "/home/dev/.cache");
+    no_memory.memory = Some("lots".into());
+    assert!(matches!(
+        connection.clone().create_workspace(no_memory).await,
+        Err(loom_mobile::LoomError::Invalid { .. })
+    ));
+    let mut no_preset = request("web", "/home/dev/.cache");
+    no_preset.preset = Some("missing".into());
+    assert!(
+        connection
+            .clone()
+            .create_workspace(no_preset)
+            .await
+            .is_err()
+    );
 
     let made = connection
         .clone()
@@ -322,6 +344,8 @@ async fn the_app_makes_a_workspace() {
     assert_eq!(stored.repositories[0].provider.as_deref(), Some("acme"));
     assert_eq!(stored.volumes[0].path, "/home/dev/.cache");
     assert!(stored.volumes[0].read_only);
+    assert_eq!(stored.defaults.cpus, Some(1));
+    assert_eq!(stored.defaults.memory_mib, Some(2048));
 
     let found = connection
         .clone()

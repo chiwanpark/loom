@@ -739,26 +739,23 @@ impl Oracle {
     pub fn codespace_warnings(
         &self,
         workspace: &str,
-        preset: Option<&str>,
+        preset: Option<String>,
     ) -> Result<Vec<String>, OracleError> {
         let workspace = self
             .store
             .workspace_by_name(workspace)?
             .ok_or_else(|| not_found(format!("no workspace has the name {workspace}")))?;
-        let preset = preset.map(|name| self.preset_by_name(name)).transpose()?;
-        self.credential_warnings(&workspace.repositories, preset.as_ref())
+        let preset = self.chosen_preset(&workspace, preset)?;
+        self.credential_warnings(&workspace.repositories, &preset)
     }
 
     pub(super) fn credential_warnings(
         &self,
         repositories: &[Repository],
-        preset: Option<&PresetRow>,
+        preset: &PresetRow,
     ) -> Result<Vec<String>, OracleError> {
         let providers = self.repository_providers(repositories)?;
-        let credentials = match preset {
-            Some(preset) => self.store.preset_credentials(preset.id)?,
-            None => Vec::new(),
-        };
+        let credentials = self.store.preset_credentials(preset.id)?;
         let mut warnings = Vec::new();
         for repository in repositories {
             let Some(provider) = providers
@@ -771,10 +768,9 @@ impl Oracle {
                 continue;
             };
             if select_credential(&credentials, provider.id, &owner, &name).is_none() {
-                let preset =
-                    preset.map_or("no preset".to_owned(), |p| format!("the preset {}", p.name));
                 warnings.push(format!(
-                    "{preset} has no Git credential for {owner}/{name} on {}; the codespace can only read it if it is public",
+                    "the preset {} has no Git credential for {owner}/{name} on {}; the codespace can only read it if it is public",
+                    preset.name,
                     provider.name
                 ));
             }

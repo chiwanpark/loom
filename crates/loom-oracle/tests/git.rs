@@ -470,8 +470,10 @@ async fn providers_credentials_and_presets_set_up_the_git_of_a_codespace() {
         .unwrap();
     assert_eq!(warnings.len(), 2, "{warnings:?}");
     assert!(warnings[0].contains("no Git credential for team/app on ghe"));
-    let warnings = laptop.codespace_warnings("acme", None).await.unwrap();
-    assert!(warnings[0].contains("no preset"), "{warnings:?}");
+    assert_eq!(
+        code(laptop.codespace_warnings("acme", None).await.unwrap_err()),
+        ErrorCode::BadRequest
+    );
     assert_eq!(
         code(
             laptop
@@ -611,6 +613,7 @@ async fn volumes_require_host_confirmation_and_stay_reserved_until_close() {
     laptop.subscribe().await.unwrap();
     let (host, mut calls) = connect_host(&oracle, "box").await;
     let (other, mut other_calls) = connect_host(&oracle, "other").await;
+    laptop.set_preset("dev", "{}").await.unwrap();
     let cache = VolumeInput {
         name: "cache".into(),
         kind: VolumeKind::Incus,
@@ -691,6 +694,7 @@ async fn volumes_require_host_confirmation_and_stay_reserved_until_close() {
         }
         let create = laptop.create_codespace_with_warnings(NewCodespace {
             workspace: "acme".into(),
+            preset: Some("dev".into()),
             ..Default::default()
         });
         let answer = async {
