@@ -3,9 +3,10 @@ use gpui::{
     SharedString, Styled, Window, div, prelude::FluentBuilder,
 };
 use gpui_component::button::ButtonVariants;
+use gpui_component::checkbox::Checkbox;
 use gpui_component::{Disableable, Selectable, h_flex, v_flex};
-use loom_client::import_local_preset;
-use loom_client::oracle_proto::{PresetDetail, PresetFile, SKILLS_DIR, valid_name};
+use loom_client::oracle_proto::{PresetDetail, valid_name};
+use loom_client::{ImportedSkill, import_local_preset};
 use loom_config::AgentConfig;
 use loom_view_model::settings::{age, copy_name};
 
@@ -22,7 +23,9 @@ pub struct PresetDraft {
     pub name: String,
     pub new: bool,
     pub files: Vec<TextFile>,
-    pub removed: Vec<String>,
+    pub skills: Vec<String>,
+    pub saved_skills: Vec<String>,
+    pub new_skills: Vec<ImportedSkill>,
     pub selected: usize,
     pub notice: Option<String>,
     pub form: Entity<AgentForm>,
@@ -31,7 +34,7 @@ pub struct PresetDraft {
 
 impl PresetDraft {
     pub fn is_dirty(&self, cx: &App) -> bool {
-        self.new || !self.removed.is_empty() || self.files.iter().any(|f| f.is_dirty(cx))
+        self.new || self.skills != self.saved_skills || self.files.iter().any(|f| f.is_dirty(cx))
     }
 
     pub(super) fn text_of(&self, path: &str, cx: &App) -> String {
@@ -41,28 +44,6 @@ impl PresetDraft {
             .map(|f| f.text(cx))
             .unwrap_or_default()
     }
-
-    fn skill_files(&self, cx: &App) -> Vec<PresetFile> {
-        self.files
-            .iter()
-            .filter(|f| f.path != AGENT_YAML && f.path != AGENTS_MD)
-            .map(|f| PresetFile {
-                path: f.path.clone(),
-                content: f.text(cx),
-            })
-            .collect()
-    }
-}
-
-fn valid_skill_path(path: &str) -> bool {
-    let Some(rest) = path.strip_prefix(&format!("{SKILLS_DIR}/")) else {
-        return false;
-    };
-    let parts: Vec<&str> = rest.split('/').collect();
-    parts.len() >= 2
-        && parts
-            .iter()
-            .all(|p| !p.is_empty() && *p != "." && *p != ".." && !p.starts_with('.'))
 }
 
 struct DraftSource {
@@ -70,7 +51,8 @@ struct DraftSource {
     new: bool,
     yaml: String,
     agents_md: String,
-    files: Vec<PresetFile>,
+    skills: Vec<String>,
+    new_skills: Vec<ImportedSkill>,
     notice: Option<String>,
 }
 
@@ -81,7 +63,8 @@ impl SettingsView {
             new,
             yaml,
             agents_md,
-            files,
+            skills,
+            new_skills,
             notice,
         } = source;
         let saved = |text: &str| if new { String::new() } else { text.to_owned() };
@@ -89,9 +72,6 @@ impl SettingsView {
             TextFile::new(AGENT_YAML, &yaml, window, cx),
             TextFile::new(AGENTS_MD, &agents_md, window, cx),
         ];
-        for file in files {
-            texts.push(TextFile::new(file.path, &file.content, window, cx));
-        }
         for file in &mut texts {
             file.saved = saved(&file.saved);
         }
@@ -101,7 +81,9 @@ impl SettingsView {
             name,
             new,
             files: texts,
-            removed: Vec::new(),
+            saved_skills: if new { Vec::new() } else { skills.clone() },
+            skills,
+            new_skills,
             selected: 0,
             notice,
             form,
@@ -170,7 +152,8 @@ impl SettingsView {
                                 new: false,
                                 yaml: p.yaml,
                                 agents_md: p.agents_md,
-                                files: detail.files,
+                                skills: p.skills,
+                                new_skills: Vec::new(),
                                 notice: None,
                             },
                             window,
@@ -243,7 +226,8 @@ impl SettingsView {
                                 new: true,
                                 yaml: String::new(),
                                 agents_md: String::new(),
-                                files: Vec::new(),
+                                skills: Vec::new(),
+                                new_skills: Vec::new(),
                                 notice: None,
                             },
                             window,
@@ -277,20 +261,46 @@ impl SettingsView {
                     )),
                     String::from("local"),
                     move |this, name, window, cx| {
-                        let notice = (!imported.removed.is_empty()).then(|| {
-                            format!(
-                                "Loom removed the sections that the codespace sets itself: {}.",
+                        let known: Vec<String> = this
+                            .link
+                            .read(cx)
+                            .config
+                            .skills
+                            .iter()
+                            .map(|s| s.name.clone())
+                            .collect();
+                        let (existing, new_skills): (Vec<ImportedSkill>, Vec<ImportedSkill>) =
+                            imported
+                                .skills
+                                .iter()
+                                .cloned()
+                                .partition(|skill| known.contains(&skill.name));
+                        let mut notices = Vec::new();
+                        if !imported.removed.is_empty() {
+                            notices.push(format!(
+                                "Loom removed the sections that a preset cannot set: {}.",
                                 imported.removed.join(", ")
-                            )
-                        });
+                            ));
+                        }
+                        if !existing.is_empty() {
+                            notices.push(format!(
+                                "The oracle has the skills {} already. The preset uses the skills of the oracle, not the local copies.",
+                                existing.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", ")
+                            ));
+                        }
+                        let mut skills: Vec<String> =
+                            imported.skills.iter().map(|s| s.name.clone()).collect();
+                        skills.sort();
+                        skills.dedup();
                         this.open_draft(
                             DraftSource {
                                 name,
                                 new: true,
                                 yaml: imported.yaml.clone(),
                                 agents_md: imported.agents_md.clone(),
-                                files: imported.files.clone(),
-                                notice,
+                                skills,
+                                new_skills,
+                                notice: (!notices.is_empty()).then(|| notices.join(" ")),
                             },
                             window,
                             cx,
@@ -317,7 +327,7 @@ impl SettingsView {
                     let detail = client.preset(&source).await?;
                     let p = detail.preset;
                     client
-                        .set_full_preset(&copy, &p.yaml, Some(&p.agents_md), Some(detail.files))
+                        .set_full_preset(&copy, &p.yaml, Some(&p.agents_md), Some(p.skills))
                         .await
                 });
                 this.act(
@@ -371,11 +381,28 @@ impl SettingsView {
         let name = draft.name.clone();
         let yaml = draft.text_of(AGENT_YAML, cx);
         let agents_md = draft.text_of(AGENTS_MD, cx);
-        let files = draft.skill_files(cx);
+        let skills = draft.skills.clone();
+        let new_skills: Vec<ImportedSkill> = draft
+            .new_skills
+            .iter()
+            .filter(|skill| skills.contains(&skill.name))
+            .cloned()
+            .collect();
+        let supported = self.link.read(cx).config.skills_supported;
         let preset = name.clone();
         let task = self.call(cx, move |client| async move {
+            for skill in new_skills {
+                if client.skill(&skill.name).await.is_err() {
+                    client.set_skill(&skill.name, skill.files).await?;
+                }
+            }
             client
-                .set_full_preset(&preset, &yaml, Some(&agents_md), Some(files))
+                .set_full_preset(
+                    &preset,
+                    &yaml,
+                    Some(&agents_md),
+                    supported.then_some(skills),
+                )
                 .await
         });
         self.act(
@@ -386,8 +413,9 @@ impl SettingsView {
                     && draft.name == preset.name
                 {
                     draft.new = false;
-                    draft.removed.clear();
+                    draft.new_skills.clear();
                     draft.notice = None;
+                    draft.saved_skills = draft.skills.clone();
                     for file in &mut draft.files {
                         file.mark_saved(cx);
                     }
@@ -403,58 +431,84 @@ impl SettingsView {
         self.with_draft_closed(|_, _, cx| cx.notify(), window, cx);
     }
 
-    fn add_skill_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let this = cx.entity().downgrade();
-        form::open(
-            "Add skill file",
-            Some("Each skill directory must have a SKILL.md file.".to_owned()),
-            vec![
-                Field::text("Path")
-                    .value(format!("{SKILLS_DIR}/"))
-                    .placeholder("skills/review/SKILL.md"),
-            ],
-            "Add",
-            move |values, done, window, cx| {
-                let path = values.text(0);
-                if !valid_skill_path(&path) {
-                    return done.fail("Give a path such as skills/review/SKILL.md.", window, cx);
-                }
-                let mut fail = None;
-                let _ = this.update(cx, |view, cx| {
-                    let Some(draft) = &mut view.preset else {
-                        return;
-                    };
-                    if draft.files.iter().any(|f| f.path == path) {
-                        fail = Some(format!("The preset has {path} already."));
-                        return;
-                    }
-                    let mut file = TextFile::new(path.clone(), "", window, cx);
-                    file.saved = "\u{0}".to_owned();
-                    let Some(draft) = &mut view.preset else {
-                        return;
-                    };
-                    draft.files.push(file);
-                    draft.selected = draft.files.len() - 1;
-                    cx.notify();
-                });
-                done.finish(fail.map_or(Ok(()), Err), window, cx);
-            },
-            window,
-            cx,
-        );
-    }
-
-    fn remove_skill_file(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn toggle_preset_skill(&mut self, skill: &str, on: bool, cx: &mut Context<Self>) {
         let Some(draft) = &mut self.preset else {
             return;
         };
-        if draft.selected < 2 || draft.selected >= draft.files.len() {
-            return;
+        draft.skills.retain(|s| s != skill);
+        if on {
+            draft.skills.push(skill.to_owned());
+            draft.skills.sort();
         }
-        let file = draft.files.remove(draft.selected);
-        draft.removed.push(file.path);
-        draft.selected = draft.selected.min(draft.files.len() - 1);
         cx.notify();
+    }
+
+    fn render_preset_skills(&self, draft: &PresetDraft, cx: &Context<Self>) -> AnyElement {
+        let link = self.link.read(cx);
+        if !link.config.skills_supported {
+            return warning(
+                "This oracle keeps skills in each preset. Update the oracle to select skills here.",
+                cx,
+            )
+            .into_any_element();
+        }
+        let mut entries: Vec<(String, String, bool)> = link
+            .config
+            .skills
+            .iter()
+            .map(|s| (s.name.clone(), s.description.clone(), false))
+            .collect();
+        for skill in &draft.new_skills {
+            if !entries.iter().any(|(name, _, _)| name == &skill.name) {
+                entries.push((skill.name.clone(), String::new(), true));
+            }
+        }
+        for name in &draft.skills {
+            if !entries.iter().any(|(known, _, _)| known == name) {
+                entries.push((
+                    name.clone(),
+                    "The oracle does not have this skill.".into(),
+                    false,
+                ));
+            }
+        }
+        entries.sort();
+        let mut list = v_flex()
+            .gap_1()
+            .debug_selector(|| "settings-preset-skills".into())
+            .child(div().text_sm().child("Skills"));
+        if entries.is_empty() {
+            list = list.child(detail(
+                "The oracle has no skills. Add skills on the Skills page, and then select them here.",
+                cx,
+            ));
+        }
+        for (ix, (name, description, new)) in entries.into_iter().enumerate() {
+            let checked = draft.skills.contains(&name);
+            let skill = name.clone();
+            let label = if new {
+                format!("{name} (new: saved with the preset)")
+            } else {
+                name
+            };
+            list = list.child(
+                h_flex()
+                    .gap_2()
+                    .items_start()
+                    .child(
+                        Checkbox::new(SharedString::from(format!("preset-skill-{ix}")))
+                            .label(label)
+                            .checked(checked)
+                            .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                                this.toggle_preset_skill(&skill, *checked, cx)
+                            })),
+                    )
+                    .when(!description.is_empty(), |el| {
+                        el.child(div().flex_1().min_w_0().child(detail(description, cx)))
+                    }),
+            );
+        }
+        list.into_any_element()
     }
 
     fn render_draft(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -480,18 +534,6 @@ impl SettingsView {
                     })),
             );
         }
-        tabs = tabs
-            .child(
-                small_button("preset-add-file", "Add skill file…")
-                    .on_click(cx.listener(|this, _, window, cx| this.add_skill_file(window, cx))),
-            )
-            .when(draft.selected >= 2, |el| {
-                el.child(
-                    small_button("preset-remove-file", "Remove file")
-                        .danger()
-                        .on_click(cx.listener(|this, _, _, cx| this.remove_skill_file(cx))),
-                )
-            });
         let names = |items: Vec<String>| {
             if items.is_empty() {
                 "none".to_owned()
@@ -547,7 +589,9 @@ impl SettingsView {
         };
         let problem = agent_yaml
             .then(|| {
-                AgentConfig::parse_preset(&draft.text_of(AGENT_YAML, cx), AGENT_YAML, &self.dirs)
+                let text = draft.text_of(AGENT_YAML, cx);
+                AgentConfig::parse_preset(&text, AGENT_YAML, &self.dirs)
+                    .and_then(|_| AgentConfig::check_new_preset(&text, AGENT_YAML))
                     .err()
             })
             .flatten()
@@ -580,6 +624,7 @@ impl SettingsView {
                 .children(modes)
                 .children(editor)
                 .children(problem)
+                .child(self.render_preset_skills(draft, cx))
                 .when(!form_view, |el| {
                     el.child(detail(
                         "agent.yaml can name the oracle's model accounts in llm.accounts, Git credentials in git.credentials, and secrets in environment.secrets. The oracle checks the preset when you save it.",
@@ -634,8 +679,8 @@ impl SettingsView {
             if !preset.secrets.is_empty() {
                 facts.push(format!("{} secrets", preset.secrets.len()));
             }
-            if !preset.files.is_empty() {
-                facts.push(format!("{} skill files", preset.files.len()));
+            if !preset.skills.is_empty() {
+                facts.push(format!("skills {}", preset.skills.join(", ")));
             }
             facts.push(format!("changed {}", age(now, preset.updated_at)));
             let loading = self.is_busy(&format!("preset:{}", preset.name));
@@ -691,20 +736,5 @@ impl SettingsView {
             );
         }
         page.into_any_element()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn skill_paths_are_inside_a_skill_directory() {
-        assert!(valid_skill_path("skills/review/SKILL.md"));
-        assert!(valid_skill_path("skills/review/scripts/run.sh"));
-        assert!(!valid_skill_path("skills/SKILL.md"));
-        assert!(!valid_skill_path("other/review/SKILL.md"));
-        assert!(!valid_skill_path("skills/../x/SKILL.md"));
-        assert!(!valid_skill_path("skills/review/"));
     }
 }

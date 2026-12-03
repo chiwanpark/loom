@@ -4,8 +4,9 @@ use std::time::Duration;
 use gpui::{AsyncApp, Context, EventEmitter, Task};
 use loom_client::OracleClient;
 use loom_client::oracle_proto::{
-    Codespace, CodespaceSession, CodespaceState, Device, Event, GitCredential, GitProvider, Host,
-    ModelAccount, Pairing, Preset, SecretInfo, SessionSummary, Volume, Workspace,
+    Codespace, CodespaceSession, CodespaceState, Device, ErrorCode, Event, GitCredential,
+    GitProvider, Host, ModelAccount, Pairing, Preset, SecretInfo, SessionSummary, Skill, Volume,
+    Workspace,
 };
 use loom_config::HostEntry;
 use loom_view_model::codespaces::is_listed;
@@ -52,6 +53,8 @@ pub struct ConfigLists {
     pub accounts: Vec<ModelAccount>,
     pub secrets: Vec<SecretInfo>,
     pub volumes: Vec<Volume>,
+    pub skills: Vec<Skill>,
+    pub skills_supported: bool,
     pub me: Option<u64>,
 }
 
@@ -291,6 +294,7 @@ impl OracleLink {
         config.accounts.sort_by(|a, b| a.name.cmp(&b.name));
         config.secrets.sort_by(|a, b| a.name.cmp(&b.name));
         config.volumes.sort_by(|a, b| a.name.cmp(&b.name));
+        config.skills.sort_by(|a, b| a.name.cmp(&b.name));
     }
 
     pub fn upsert_codespace(&mut self, codespace: Codespace, cx: &mut Context<Self>) {
@@ -389,6 +393,10 @@ impl OracleLink {
                 upsert(&mut self.config.volumes, volume, |a, b| a.name == b.name)
             }
             Event::VolumeRemoved { name } => self.config.volumes.retain(|v| v.name != name),
+            Event::SkillChanged { skill } => {
+                upsert(&mut self.config.skills, skill, |a, b| a.name == b.name)
+            }
+            Event::SkillRemoved { name } => self.config.skills.retain(|s| s.name != name),
             Event::SessionChanged { session } => {
                 match self.sessions.iter_mut().find(|s| {
                     s.codespace == session.codespace && s.session.id == session.session.id
@@ -410,6 +418,13 @@ impl OracleLink {
 
 async fn load(client: &OracleClient) -> Result<Lists, String> {
     let text = |e: loom_client::ClientError| e.to_string();
+    let (skills, skills_supported) = match client.skills().await {
+        Ok(skills) => (skills, true),
+        Err(loom_client::ClientError::Oracle(err)) if err.code == ErrorCode::UnknownCommand => {
+            (Vec::new(), false)
+        }
+        Err(err) => return Err(text(err)),
+    };
     Ok(Lists {
         workspaces: client.workspaces().await.map_err(text)?,
         codespaces: client.codespaces().await.map_err(text)?,
@@ -424,6 +439,8 @@ async fn load(client: &OracleClient) -> Result<Lists, String> {
             accounts: client.model_accounts().await.map_err(text)?,
             secrets: client.secrets().await.map_err(text)?,
             volumes: client.volumes().await.map_err(text)?,
+            skills,
+            skills_supported,
             me: Some(client.hello().peer.id),
         },
     })

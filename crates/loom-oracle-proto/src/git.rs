@@ -137,7 +137,7 @@ pub struct Preset {
     #[serde(default)]
     pub agents_md: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub files: Vec<String>,
+    pub skills: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub model_accounts: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

@@ -16,6 +16,8 @@ pub const MANAGED_SECTIONS: &[&str] = &[
     "environment.env_file",
 ];
 
+pub const ORACLE_SECTIONS: &[&str] = &["skills.paths"];
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ManagedSettings {
     pub relay_url: String,
@@ -69,6 +71,7 @@ pub fn strip_managed_sections(text: &str) -> Result<(String, Vec<&'static str>),
     })?;
     let removed: Vec<&'static str> = MANAGED_SECTIONS
         .iter()
+        .chain(ORACLE_SECTIONS)
         .copied()
         .filter(|key| remove_key(&mut document, key))
         .collect();
@@ -161,6 +164,21 @@ impl AgentConfig {
         Ok(config)
     }
 
+    pub fn check_new_preset(text: &str, origin: &str) -> Result<(), ConfigError> {
+        let document: Value = serde_saphyr::from_str(text).map_err(|err| ConfigError::Parse {
+            origin: origin.to_string(),
+            message: err.to_string(),
+        })?;
+        match ORACLE_SECTIONS.iter().find(|key| has_key(&document, key)) {
+            Some(key) => Err(ConfigError::invalid(
+                origin,
+                *key,
+                "a preset selects the skills of the oracle; remove it",
+            )),
+            None => Ok(()),
+        }
+    }
+
     pub fn read_preset(path: &Path, dirs: &Dirs) -> Result<Self, ConfigError> {
         let text = match std::fs::read_to_string(path) {
             Ok(text) => text,
@@ -229,9 +247,12 @@ mod tests {
         let (yaml, removed) = strip_managed_sections(EXAMPLE).unwrap();
         assert!(removed.contains(&"allowed_roots"), "{removed:?}");
         AgentConfig::parse_preset(&yaml, "preset", &dirs()).unwrap();
-        let text = "relay:\n  enabled: true\n  url: wss://x\nlifecycle:\n  idle: 1h\nllm:\n  default_model: a/b\n";
+        let text = "relay:\n  enabled: true\n  url: wss://x\nlifecycle:\n  idle: 1h\nllm:\n  default_model: a/b\nskills:\n  paths: [x]\n";
         let (yaml, removed) = strip_managed_sections(text).unwrap();
-        assert_eq!(removed, ["lifecycle", "relay.enabled", "relay.url"]);
+        assert_eq!(
+            removed,
+            ["lifecycle", "relay.enabled", "relay.url", "skills.paths"]
+        );
         let document: Value = serde_saphyr::from_str(&yaml).unwrap();
         assert_eq!(
             document,
@@ -242,6 +263,18 @@ mod tests {
             strip_managed_sections(plain).unwrap(),
             (plain.to_owned(), vec![])
         );
+    }
+
+    #[test]
+    fn new_presets_cannot_name_skill_directories() {
+        let text = "skills:\n  paths: [/home/u/skills]\n";
+        match AgentConfig::check_new_preset(text, "p") {
+            Err(ConfigError::Invalid { field, .. }) => assert_eq!(field, "skills.paths"),
+            other => panic!("expected invalid skills.paths, got {other:?}"),
+        }
+        AgentConfig::parse_preset(text, "p", &dirs()).unwrap();
+        AgentConfig::check_new_preset("skills:\n  disabled: [x]\n", "p").unwrap();
+        AgentConfig::check_new_preset("", "p").unwrap();
     }
 
     #[test]

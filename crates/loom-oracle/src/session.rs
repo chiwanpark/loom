@@ -10,8 +10,8 @@ use loom_oracle_proto::{
     GitCredentials, GitProviderResult, GitProviders, HostResult, Hosts, InvalidMessage,
     ModelAccountResult, ModelAccounts, OracleError, PROTOCOL_VERSION, Pairings, PeerInfo,
     PresetResult, Presets, Request, Response, Role, SecretResult, Secrets, ServerHello,
-    ServerMessage, Sessions, VolumeResult, Volumes, Warnings, WorkspaceResult, Workspaces, encode,
-    parse_client_message,
+    ServerMessage, Sessions, SkillResult, Skills, VolumeResult, Volumes, Warnings, WorkspaceResult,
+    Workspaces, encode, parse_client_message,
 };
 use loom_transport::{FrameReceiver, FrameStream};
 use serde::Serialize;
@@ -610,18 +610,38 @@ impl Session {
                 yaml,
                 agents_md,
                 files,
-            } => ok(PresetResult {
-                preset: oracle.set_preset(
-                    &name,
-                    &yaml,
-                    agents_md.as_deref(),
-                    files.as_deref(),
-                    me,
-                )?,
-            }),
+                skills,
+            } => {
+                if files.is_some_and(|files| !files.is_empty()) {
+                    return Err(OracleError::new(
+                        ErrorCode::BadRequest,
+                        "this oracle keeps skills apart from presets: update Loom, register the skills on the Skills page, and select them in the preset",
+                    ));
+                }
+                ok(PresetResult {
+                    preset: oracle.set_preset(
+                        &name,
+                        &yaml,
+                        agents_md.as_deref(),
+                        skills.as_deref(),
+                        me,
+                    )?,
+                })
+            }
             Command::GetPreset { name } => ok(oracle.preset_detail(&name)?),
             Command::DeletePreset { name } => {
                 oracle.delete_preset(&name, me)?;
+                ok(Empty {})
+            }
+            Command::ListSkills => ok(Skills {
+                skills: oracle.skills()?,
+            }),
+            Command::GetSkill { name } => ok(oracle.skill_detail(&name)?),
+            Command::SetSkill { name, files } => ok(SkillResult {
+                skill: oracle.set_skill(&name, &files, me)?,
+            }),
+            Command::DeleteSkill { name } => {
+                oracle.delete_skill(&name, me)?;
                 ok(Empty {})
             }
             Command::ListModelAccounts => ok(ModelAccounts {

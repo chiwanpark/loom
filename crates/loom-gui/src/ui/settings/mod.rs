@@ -8,6 +8,7 @@ mod hosts;
 mod models;
 mod presets;
 mod qr;
+mod skills;
 mod workspaces;
 
 use std::collections::{HashMap, HashSet};
@@ -37,18 +38,20 @@ pub enum Page {
     GitProviders,
     Models,
     Secrets,
+    Skills,
     Presets,
     Workspaces,
     Audit,
 }
 
 impl Page {
-    pub const ALL: [Page; 8] = [
+    pub const ALL: [Page; 9] = [
         Page::Devices,
         Page::Hosts,
         Page::GitProviders,
         Page::Models,
         Page::Secrets,
+        Page::Skills,
         Page::Presets,
         Page::Workspaces,
         Page::Audit,
@@ -61,6 +64,7 @@ impl Page {
             Page::GitProviders => "Git providers",
             Page::Models => "Models",
             Page::Secrets => "Secrets",
+            Page::Skills => "Skills",
             Page::Presets => "Presets",
             Page::Workspaces => "Workspaces",
             Page::Audit => "Audit log",
@@ -74,6 +78,7 @@ impl Page {
             Page::GitProviders => IconName::GitFork,
             Page::Models => IconName::Bot,
             Page::Secrets => IconName::KeyRound,
+            Page::Skills => IconName::WandSparkles,
             Page::Presets => IconName::SlidersHorizontal,
             Page::Workspaces => IconName::FolderGit2,
             Page::Audit => IconName::FileClock,
@@ -87,6 +92,7 @@ impl Page {
             Page::GitProviders => "settings-page-git",
             Page::Models => "settings-page-models",
             Page::Secrets => "settings-page-secrets",
+            Page::Skills => "settings-page-skills",
             Page::Presets => "settings-page-presets",
             Page::Workspaces => "settings-page-workspaces",
             Page::Audit => "settings-page-audit",
@@ -106,6 +112,7 @@ pub struct SettingsView {
     busy: HashSet<String>,
     login: Option<models::PendingLogin>,
     preset: Option<presets::PresetDraft>,
+    skill: Option<skills::SkillDraft>,
     workspace: Option<workspaces::WorkspaceDraft>,
     audit: audit::AuditState,
     _subscriptions: Vec<Subscription>,
@@ -174,6 +181,7 @@ impl SettingsView {
             busy: HashSet::new(),
             login: None,
             preset: None,
+            skill: None,
             workspace: None,
             audit: audit::AuditState::default(),
             _subscriptions: subscriptions,
@@ -205,6 +213,7 @@ impl SettingsView {
 
     pub fn has_unsaved(&self, cx: &App) -> bool {
         self.preset.as_ref().is_some_and(|p| p.is_dirty(cx))
+            || self.skill.as_ref().is_some_and(|s| s.is_dirty(cx))
             || self.scripts.values().any(|s| s.is_dirty(cx))
             || self.workspace.as_ref().is_some_and(|w| w.is_dirty(cx))
     }
@@ -443,6 +452,7 @@ impl Render for SettingsView {
             Page::GitProviders => self.render_git(window, cx),
             Page::Models => self.render_models(window, cx),
             Page::Secrets => self.render_secrets(window, cx),
+            Page::Skills => self.render_skills(window, cx),
             Page::Presets => self.render_presets(window, cx),
             Page::Workspaces => self.render_workspaces(window, cx),
             Page::Audit => self.render_audit(window, cx),
@@ -599,6 +609,65 @@ mod tests {
         assert!(cx.debug_bounds("settings-pairing").is_some());
         assert!(cx.debug_bounds("settings-qr").is_some());
 
+        click("settings-page-skills", cx);
+        assert_eq!(view.read_with(cx, |v, _| v.page()), Page::Skills);
+        view.update_in(cx, |view, window, cx| view.new_skill(window, cx));
+        cx.run_until_parked();
+        cx.simulate_input("Lint");
+        click("form-submit", cx);
+        assert!(cx.debug_bounds("form-error").is_some());
+        cx.update(|window, cx| window.close_dialog(cx));
+        cx.run_until_parked();
+        view.update_in(cx, |view, window, cx| view.new_skill(window, cx));
+        cx.run_until_parked();
+        cx.simulate_input("lint");
+        click("form-submit", cx);
+        assert!(cx.debug_bounds("settings-skill-editor").is_some());
+        assert!(cx.debug_bounds("skill-tree-0").is_some());
+        view.update_in(cx, |view, window, cx| view.add_skill_file(None, window, cx));
+        cx.run_until_parked();
+        cx.simulate_input("scripts/run.sh");
+        click("form-submit", cx);
+        let rows = view.read_with(cx, |view, _| {
+            let draft = view.skill.as_ref().expect("no skill draft");
+            skills::tree_rows(&draft.paths(), &draft.collapsed)
+                .into_iter()
+                .map(|row| row.path)
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(rows, ["scripts", "scripts/run.sh", "SKILL.md"]);
+        assert!(cx.debug_bounds("skill-tree-2").is_some());
+        click("skill-tree-0", cx);
+        click("skill-tree-0", cx);
+        assert!(
+            cx.debug_bounds("skill-tree-2").is_none(),
+            "the directory is collapsed"
+        );
+        view.update_in(cx, |view, window, cx| {
+            view.rename_skill_path(None, window, cx)
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes(&["backspace"; 7].join(" "));
+        cx.simulate_input("bin");
+        click("form-submit", cx);
+        let paths = view.read_with(cx, |view, _| view.skill.as_ref().unwrap().paths());
+        assert_eq!(paths, ["SKILL.md", "bin/run.sh"]);
+        view.update_in(cx, |view, window, cx| view.save_skill(window, cx));
+        wait(cx, |cx| {
+            link.read(cx).config.skills.iter().any(|s| s.name == "lint")
+        });
+        wait(cx, |cx| !view.read(cx).has_unsaved(cx));
+        let lint = test.oracle.skill_detail("lint").unwrap();
+        assert_eq!(
+            lint.files
+                .iter()
+                .map(|f| f.path.as_str())
+                .collect::<Vec<_>>(),
+            ["SKILL.md", "bin/run.sh"]
+        );
+        assert!(!lint.skill.description.is_empty());
+        assert!(cx.debug_bounds("settings-skill-0").is_some());
+
         click("settings-page-presets", cx);
         view.update_in(cx, |view, window, cx| view.import_preset(window, cx));
         cx.run_until_parked();
@@ -610,12 +679,16 @@ mod tests {
                 draft.notice.clone(),
                 draft.text_of(presets::AGENT_YAML, cx),
                 draft.files.len(),
+                draft.skills.clone(),
             )
         });
         assert_eq!(draft.0, "local");
         assert!(draft.1.unwrap().contains("socket"));
         assert!(!draft.2.contains("socket"), "{}", draft.2);
-        assert_eq!(draft.3, 3);
+        assert_eq!(draft.3, 2);
+        assert_eq!(draft.4, ["review"]);
+        assert!(cx.debug_bounds("settings-preset-skills").is_some());
+        view.update(cx, |view, cx| view.toggle_preset_skill("lint", true, cx));
         assert!(view.read_with(cx, |view, cx| view.has_unsaved(cx)));
 
         assert!(cx.debug_bounds("settings-agent-form").is_some());
@@ -710,7 +783,11 @@ mod tests {
         wait(cx, |cx| !view.read(cx).has_unsaved(cx));
         let preset = test.oracle.preset_detail("local").unwrap();
         assert_eq!(preset.preset.agents_md, "Be brief.\n");
-        assert_eq!(preset.files[0].path, "skills/review/SKILL.md");
+        assert_eq!(preset.preset.skills, ["lint", "review"]);
+        assert_eq!(
+            test.oracle.skill_detail("review").unwrap().files[0].path,
+            "SKILL.md"
+        );
         assert!(
             preset.preset.yaml.contains("max_lines: 100"),
             "{}",

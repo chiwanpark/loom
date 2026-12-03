@@ -169,13 +169,6 @@ pub const SECTIONS: &[Section] = &[
                 "",
             ),
             hint(
-                "skills.paths",
-                "Skill directories",
-                Kind::List,
-                "~/shared-skills",
-                "More directories of skills. A relative path is relative to the workspace. One path on each line.",
-            ),
-            hint(
                 "skills.disabled",
                 "Disabled skills",
                 Kind::List,
@@ -910,7 +903,10 @@ mod tests {
         leaves(&schema, &schema, "", &mut found);
         let fields: Vec<&Field> = SECTIONS.iter().flat_map(|s| s.fields).collect();
         for (path, node) in &found {
-            if covered(path, loom_config::MANAGED_SECTIONS) || covered(path, YAML_ONLY) {
+            if covered(path, loom_config::MANAGED_SECTIONS)
+                || covered(path, loom_config::ORACLE_SECTIONS)
+                || covered(path, YAML_ONLY)
+            {
                 continue;
             }
             let field = fields
@@ -1001,7 +997,12 @@ mod tests {
             "policy.default",
             Some(json!("allow"))
         ));
-        assert!(!apply(&mut doc, &defaults, "skills.paths", Some(json!([]))));
+        assert!(!apply(
+            &mut doc,
+            &defaults,
+            "skills.disabled",
+            Some(json!([]))
+        ));
         assert!(doc.is_empty());
         assert_eq!(
             placeholder(&SECTIONS[3].fields[1], &defaults),

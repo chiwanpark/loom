@@ -17,11 +17,11 @@ use loom_oracle_proto::{
     HostReport, HostResult, Hosts, InstanceReport, ModelAccount, ModelAccountResult, ModelAccounts,
     ModelCredentials, ModelLogin, ModelLoginInput, ModelLoginMethod, Models, ORACLE_INSTANCE,
     OracleError, OracleInfo, PROTOCOL_VERSION, Pairing, PairingLink, Pairings, Preset,
-    PresetDetail, PresetFile, PresetResult, Presets, Reply, Repository, RepositorySearch, Request,
-    Secret, SecretInfo, SecretResult, Secrets, ServerHello, ServerMessage, SessionSummary,
-    Sessions, UpdateResult, Volume, VolumeInput, VolumeResult, VolumeUsage, VolumeUsages, Volumes,
-    Warnings, Workspace, WorkspaceNotes, WorkspaceResult, WorkspaceVolume, Workspaces, encode,
-    parse_server_message,
+    PresetDetail, PresetResult, Presets, Reply, Repository, RepositorySearch, Request, Secret,
+    SecretInfo, SecretResult, Secrets, ServerHello, ServerMessage, SessionSummary, Sessions, Skill,
+    SkillDetail, SkillFile, SkillResult, Skills, UpdateResult, Volume, VolumeInput, VolumeResult,
+    VolumeUsage, VolumeUsages, Volumes, Warnings, Workspace, WorkspaceNotes, WorkspaceResult,
+    WorkspaceVolume, Workspaces, encode, parse_server_message,
 };
 use loom_proto::relay::{AgentId, HostId};
 use loom_proto::{InstanceId, SequencedEvent};
@@ -831,7 +831,7 @@ impl OracleClient {
         name: &str,
         yaml: &str,
         agents_md: Option<&str>,
-        files: Option<Vec<PresetFile>>,
+        skills: Option<Vec<String>>,
     ) -> Result<Preset> {
         let (name, yaml) = (name.to_owned(), yaml.to_owned());
         let agents_md = agents_md.map(str::to_owned);
@@ -840,7 +840,8 @@ impl OracleClient {
                 name,
                 yaml,
                 agents_md,
-                files,
+                files: None,
+                skills,
             })
             .await?
             .preset)
@@ -854,6 +855,28 @@ impl OracleClient {
     pub async fn delete_preset(&self, name: &str) -> Result<()> {
         let name = name.to_owned();
         done(self.call(Command::DeletePreset { name }).await)
+    }
+
+    pub async fn skills(&self) -> Result<Vec<Skill>> {
+        Ok(self.call::<Skills>(Command::ListSkills).await?.skills)
+    }
+
+    pub async fn skill(&self, name: &str) -> Result<SkillDetail> {
+        let name = name.to_owned();
+        self.call(Command::GetSkill { name }).await
+    }
+
+    pub async fn set_skill(&self, name: &str, files: Vec<SkillFile>) -> Result<Skill> {
+        let name = name.to_owned();
+        Ok(self
+            .call::<SkillResult>(Command::SetSkill { name, files })
+            .await?
+            .skill)
+    }
+
+    pub async fn delete_skill(&self, name: &str) -> Result<()> {
+        let name = name.to_owned();
+        done(self.call(Command::DeleteSkill { name }).await)
     }
 
     pub async fn model_accounts(&self) -> Result<Vec<ModelAccount>> {

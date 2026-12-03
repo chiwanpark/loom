@@ -133,7 +133,7 @@ pub(super) fn preset(row: &PresetRow) -> Preset {
         yaml: row.yaml.clone(),
         git_credentials: row.credentials.clone(),
         agents_md: row.agents_md.clone(),
-        files: row.files.clone(),
+        skills: row.skills.clone(),
         model_accounts: row
             .accounts
             .iter()
@@ -1303,5 +1303,6 @@ mod tests {
         assert_eq!(config.git.credentials, vec!["ghe-work".to_owned()]);
         assert!(parse_preset("work", "git:\n  tokens: []\n").is_err());
         assert!(parse_preset("work", &"#".repeat(MAX_PRESET + 1)).is_err());
+        assert!(parse_preset("work", "skills:\n  paths: [x]\n").is_ok());
     }
 }

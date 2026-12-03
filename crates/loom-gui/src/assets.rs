@@ -62,7 +62,8 @@ gpui_kit_assets::icon_assets!(
         Trash,
         Undo2,
         Unplug,
-        Upload
+        Upload,
+        WandSparkles
     ]
 );
 

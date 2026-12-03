@@ -1,11 +1,11 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
+use loom_config::AgentConfig;
 use loom_llm::{limit_to_accounts, validate_config};
 use loom_oracle_proto::{
     CodespaceSession, ErrorCode, Event, FirstMessage, MAX_AGENTS_MD, MAX_FIRST_MESSAGE, MAX_NOTES,
-    MAX_PRESET_FILES, MAX_PRESET_FILES_BYTES, MAX_SECRET, OracleError, Preset, PresetBundle,
-    PresetDetail, PresetFile, Secret, SecretInfo, SessionSummary, WorkspaceNotes, valid_name,
-    valid_preset_path,
+    MAX_SECRET, OracleError, Preset, PresetBundle, PresetDetail, PresetFile, SKILLS_DIR, Secret,
+    SecretInfo, SessionSummary, WorkspaceNotes, valid_name,
 };
 
 use super::git::{parse_preset, preset};
@@ -21,51 +21,6 @@ fn session(row: &SessionRow) -> CodespaceSession {
         workspace: row.workspace.clone(),
         session: row.session.clone(),
     }
-}
-
-fn check_files(files: &[PresetFile]) -> Result<Vec<(String, String)>, OracleError> {
-    if files.len() > MAX_PRESET_FILES {
-        return Err(bad_request(format!(
-            "a preset has up to {MAX_PRESET_FILES} skill files"
-        )));
-    }
-    let total: usize = files.iter().map(|f| f.content.len()).sum();
-    if total > MAX_PRESET_FILES_BYTES {
-        return Err(bad_request(format!(
-            "the skill files of a preset have up to {MAX_PRESET_FILES_BYTES} bytes"
-        )));
-    }
-    let mut seen = HashSet::new();
-    let mut checked = Vec::new();
-    for file in files {
-        if !valid_preset_path(&file.path) {
-            return Err(bad_request(format!(
-                "{:?} is not a path in a skill directory, such as skills/<name>/SKILL.md",
-                file.path
-            )));
-        }
-        if !seen.insert(file.path.as_str()) {
-            return Err(bad_request(format!(
-                "the path {} is there twice",
-                file.path
-            )));
-        }
-        if file.content.contains('\0') {
-            return Err(bad_request(format!("{} is not a text file", file.path)));
-        }
-        checked.push((file.path.clone(), file.content.clone()));
-    }
-    let skills: HashSet<&str> = files
-        .iter()
-        .filter_map(|f| f.path.split('/').nth(1))
-        .collect();
-    for skill in skills {
-        let main = format!("skills/{skill}/SKILL.md");
-        if !seen.contains(main.as_str()) {
-            return Err(bad_request(format!("the skill {skill} has no {main}")));
-        }
-    }
-    Ok(checked)
 }
 
 fn check_summary(summary: &SessionSummary) -> Result<(), OracleError> {
@@ -94,7 +49,7 @@ impl Oracle {
         name: &str,
         yaml: &str,
         agents_md: Option<&str>,
-        files: Option<&[PresetFile]>,
+        skills: Option<&[String]>,
         by: Option<u64>,
     ) -> Result<Preset, OracleError> {
         if !valid_name(name) {
@@ -103,6 +58,8 @@ impl Oracle {
             )));
         }
         let config = parse_preset(name, yaml)?;
+        AgentConfig::check_new_preset(yaml, &format!("preset {name}"))
+            .map_err(|err| bad_request(err.to_string()))?;
         let credentials = self.preset_git_credentials(name, &config)?;
         let mut accounts = Vec::new();
         for (provider, account) in &config.llm.accounts {
@@ -149,12 +106,14 @@ impl Oracle {
                 "AGENTS.md of a preset is a text of up to {MAX_AGENTS_MD} bytes"
             )));
         }
-        let files = files.map(check_files).transpose()?;
+        let skills = skills
+            .map(|skills| self.preset_skill_ids(name, skills))
+            .transpose()?;
         let row = self.store.put_preset(&PresetInput {
             name,
             yaml,
             agents_md,
-            files: files.as_deref(),
+            skills: skills.as_deref(),
             credentials: &credentials,
             accounts: &accounts,
             secrets: &secrets,
@@ -174,15 +133,8 @@ impl Oracle {
 
     pub fn preset_detail(&self, name: &str) -> Result<PresetDetail, OracleError> {
         let row = self.preset_by_name(name)?;
-        let files = self
-            .store
-            .preset_files(row.id)?
-            .into_iter()
-            .map(|(path, content)| PresetFile { path, content })
-            .collect();
         Ok(PresetDetail {
             preset: preset(&row),
-            files,
         })
     }
 
@@ -196,9 +148,12 @@ impl Oracle {
         };
         let files = self
             .store
-            .preset_files(row.id)?
+            .preset_skill_files(row.id)?
             .into_iter()
-            .map(|(path, content)| PresetFile { path, content })
+            .map(|(skill, path, content)| PresetFile {
+                path: format!("{SKILLS_DIR}/{skill}/{path}"),
+                content,
+            })
             .collect();
         let mut secrets = BTreeMap::new();
         for (variable, id, _) in &row.secrets {
@@ -421,26 +376,6 @@ impl Oracle {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn file(path: &str) -> PresetFile {
-        PresetFile {
-            path: path.into(),
-            content: "text".into(),
-        }
-    }
-
-    #[test]
-    fn skill_files_need_a_skill_file_in_each_directory() {
-        assert!(check_files(&[file("skills/a/SKILL.md"), file("skills/a/run.sh")]).is_ok());
-        assert!(check_files(&[file("skills/a/run.sh")]).is_err());
-        assert!(check_files(&[file("skills/a/SKILL.md"), file("skills/a/SKILL.md")]).is_err());
-        assert!(check_files(&[file("AGENTS.md")]).is_err());
-        let large = PresetFile {
-            path: "skills/a/SKILL.md".into(),
-            content: "x".repeat(MAX_PRESET_FILES_BYTES + 1),
-        };
-        assert!(check_files(&[large]).is_err());
-    }
 
     #[test]
     fn summaries_are_checked() {

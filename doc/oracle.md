@@ -222,7 +222,7 @@ When the oracle saves a credential, it reads the user and the expiry date of the
 
 ### Presets
 
-A preset is an agent configuration with a name. It has an `agent.yaml` file, an optional `AGENTS.md`, and optional skills. The oracle validates the preset when you save it.
+A preset is an agent configuration with a name. It has an `agent.yaml` file, an optional `AGENTS.md`, and a selection of the skills of the oracle. The oracle validates the preset when you save it.
 
 The YAML file can name credentials of the oracle:
 
@@ -249,9 +249,20 @@ All names must exist when you save the preset. The oracle refuses to delete a mo
 
 The agent sets some sections itself: `allowed_roots`, `socket`, `storage`, `lifecycle`, `relay.enabled`, `relay.url`, and `environment.env_file`. A preset with one of these sections is not valid. In a preset, the default of `policy.default` is `allow`, because the codespace is the sandbox. The file can set `policy.default: ask`.
 
-The skills are files in skill directories, for example `skills/review/SKILL.md` and `skills/review/scripts/run.sh`. Each skill directory must have a `SKILL.md` file. A preset has up to 200 skill files with up to 512KiB together.
+A preset selects skills by their names. The skills must exist on the oracle when you save the preset. See [Skills](#skills). A preset cannot set `skills.paths`. A preset that an earlier version saved with `skills.paths` keeps working, but the oracle refuses to save it again until you remove `skills.paths`.
 
-When a preset, a model account, or a secret of a preset changes, the oracle sends `config_changed` with the names of the presets. The codespaces of these presets read the new configuration. New sessions use it at once.
+When a preset, a model account, a secret, or a skill of a preset changes, the oracle sends `config_changed` with the names of the presets. The codespaces of these presets read the new configuration. New sessions use it at once.
+
+### Skills
+
+The oracle keeps skills in the [Agent Skills](skills.md) format. Many presets can select the same skill. Add and edit skills on the **Skills** page of the oracle settings in the desktop client.
+
+- The name of a skill has up to 64 lowercase letters, digits, and single dashes between them, for example `code-review`.
+- A skill has files with paths relative to its directory, for example `SKILL.md` and `scripts/run.sh`. It must have `SKILL.md`. The files are text.
+- A skill has up to 200 files with up to 512 KiB together. The skills of a preset have the same limits together.
+- The oracle refuses to delete a skill while a preset selects it.
+
+An oracle of an earlier version kept the skill files in each preset. When the oracle starts with this version, it moves these files to skills. The name of each skill comes from its directory, in lowercase letters, digits, and dashes. Copies of a skill with the same files become one skill. When two presets have different skills with the same name, the second skill gets the name of its preset after its own name, for example `review-work`. A client of an earlier version cannot save a preset with skill files.
 
 ### Model accounts
 

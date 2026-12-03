@@ -150,11 +150,24 @@ pub enum Command {
         agents_md: Option<String>,
         #[serde(default)]
         files: Option<Vec<PresetFile>>,
+        #[serde(default)]
+        skills: Option<Vec<String>>,
     },
     GetPreset {
         name: String,
     },
     DeletePreset {
+        name: String,
+    },
+    ListSkills,
+    GetSkill {
+        name: String,
+    },
+    SetSkill {
+        name: String,
+        files: Vec<SkillFile>,
+    },
+    DeleteSkill {
         name: String,
     },
     SearchRepositories {
@@ -593,6 +606,12 @@ pub enum Event {
     DeviceKeysChanged,
     GitChanged,
     EventsLost,
+    SkillChanged {
+        skill: Skill,
+    },
+    SkillRemoved {
+        name: String,
+    },
     #[serde(other)]
     Unknown,
 }

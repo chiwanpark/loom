@@ -2,10 +2,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use loom_client::oracle_proto::{
-    AccountKind, CheckResult, CodespaceState, ErrorCode, Event, FirstMessage, GitCredentialInput,
-    GitProviderInput, HostCall, HostCheck, HostCheckStatus, HostReport, ModelLoginMethod,
-    OracleError, PresetFile, ProviderRoute, Repository, Role, Secret, SessionSummary, VolumeInput,
-    VolumeKind, WorkspaceCheckResult, WorkspaceVolume,
+    AccountKind, CheckResult, CodespaceState, Command, ErrorCode, Event, FirstMessage,
+    GitCredentialInput, GitProviderInput, HostCall, HostCheck, HostCheckStatus, HostReport,
+    ModelLoginMethod, OracleError, PresetFile, ProviderRoute, Repository, Role, Secret,
+    SessionSummary, SkillFile, VolumeInput, VolumeKind, WorkspaceCheckResult, WorkspaceVolume,
 };
 use loom_client::{
     ClientError, ClientIdentity, NewCodespace, OracleCalls, OracleClient, OracleEvents, pair_oracle,
@@ -950,18 +950,34 @@ async fn model_accounts_secrets_and_presets_reach_the_codespace() {
             "environment.secret_files",
         ),
         ("storage:\n  data_dir: /tmp\n", "storage"),
+        ("skills:\n  paths: [/tmp]\n", "skills.paths"),
     ] {
         let err = laptop.set_preset("dev", yaml).await.unwrap_err();
         assert!(message(err).contains(expected), "{yaml}");
     }
-    let bad_file = PresetFile {
-        path: "AGENTS.md".into(),
+    let old_file = PresetFile {
+        path: "skills/review/SKILL.md".into(),
         content: "x".into(),
     };
     assert_eq!(
         code(
             laptop
-                .set_full_preset("dev", "", None, Some(vec![bad_file]))
+                .call::<serde_json::Value>(Command::SetPreset {
+                    name: "dev".into(),
+                    yaml: String::new(),
+                    agents_md: None,
+                    files: Some(vec![old_file]),
+                    skills: None,
+                })
+                .await
+                .unwrap_err()
+        ),
+        ErrorCode::BadRequest
+    );
+    assert_eq!(
+        code(
+            laptop
+                .set_full_preset("dev", "", None, Some(vec!["review".into()]))
                 .await
                 .unwrap_err()
         ),
@@ -969,24 +985,46 @@ async fn model_accounts_secrets_and_presets_reach_the_codespace() {
     );
 
     let yaml = "llm:\n  default_model: openai/gpt-test\n  accounts:\n    openai: key\n    my-llm: mine\n  providers:\n    my-llm:\n      type: openai-compatible\n      base_url: http://127.0.0.1:1\nenvironment:\n  secrets:\n    NPM_TOKEN: npm\n    NODE_AUTH_TOKEN: npm\n  secret_files:\n    ~/.kube/config: kube\n";
-    let skill = PresetFile {
-        path: "skills/review/SKILL.md".into(),
+    let skill_file = SkillFile {
+        path: "SKILL.md".into(),
         content: "---\nname: review\ndescription: Review.\n---\n".into(),
     };
+    let registered = laptop
+        .set_skill("review", vec![skill_file.clone()])
+        .await
+        .unwrap();
+    assert_eq!(registered.description, "Review.");
+    assert_eq!(laptop.skills().await.unwrap(), vec![registered]);
+    assert_eq!(
+        laptop.skill("review").await.unwrap().files,
+        vec![skill_file.clone()]
+    );
+    assert_eq!(
+        code(
+            laptop
+                .set_skill("Review", vec![skill_file.clone()])
+                .await
+                .unwrap_err()
+        ),
+        ErrorCode::BadRequest
+    );
     let preset = laptop
-        .set_full_preset("dev", yaml, Some("RULES"), Some(vec![skill.clone()]))
+        .set_full_preset("dev", yaml, Some("RULES"), Some(vec!["review".into()]))
         .await
         .unwrap();
     assert_eq!(preset.model_accounts["openai"], "key");
     assert_eq!(preset.secrets["NODE_AUTH_TOKEN"], "npm");
     assert_eq!(preset.secret_files["~/.kube/config"], "kube");
-    assert_eq!(preset.files, vec!["skills/review/SKILL.md".to_owned()]);
+    assert_eq!(preset.skills, vec!["review".to_owned()]);
     let detail = laptop.preset("dev").await.unwrap();
     assert_eq!(detail.preset.agents_md, "RULES");
-    assert_eq!(detail.files, vec![skill.clone()]);
     let kept = laptop.set_preset("dev", yaml).await.unwrap();
     assert_eq!(kept.agents_md, "RULES");
-    assert_eq!(kept.files.len(), 1);
+    assert_eq!(kept.skills.len(), 1);
+    assert_eq!(
+        code(laptop.delete_skill("review").await.unwrap_err()),
+        ErrorCode::Conflict
+    );
     let accounts = laptop.model_accounts().await.unwrap();
     assert_eq!(accounts[0].presets, vec!["dev".to_owned()]);
     let secrets = laptop.secrets().await.unwrap();
@@ -1064,7 +1102,13 @@ async fn model_accounts_secrets_and_presets_reach_the_codespace() {
     assert_eq!(bundle.notes.as_deref(), Some("NOTES"));
     assert_eq!(bundle.agent.name, "dev");
     assert_eq!(bundle.agent.agents_md, "RULES");
-    assert_eq!(bundle.agent.files, vec![skill]);
+    assert_eq!(
+        bundle.agent.files,
+        vec![PresetFile {
+            path: "skills/review/SKILL.md".into(),
+            content: skill_file.content.clone(),
+        }]
+    );
     assert_eq!(bundle.agent.secrets["NPM_TOKEN"].expose(), "npm-1");
     assert_eq!(bundle.agent.secrets["NODE_AUTH_TOKEN"].expose(), "npm-1");
     assert_eq!(bundle.agent.accounts["my-llm"], "mine");
@@ -1118,6 +1162,31 @@ async fn model_accounts_secrets_and_presets_reach_the_codespace() {
     assert_eq!(
         bundle.agent.secret_files["~/.kube/config"].expose(),
         "apiVersion: v1\n"
+    );
+
+    let script = SkillFile {
+        path: "scripts/run.sh".into(),
+        content: "echo review\n".into(),
+    };
+    laptop
+        .set_skill("review", vec![skill_file.clone(), script])
+        .await
+        .unwrap();
+    let changed = next_event(&mut agent_events, |e| {
+        matches!(e, Event::ConfigChanged { .. })
+    })
+    .await;
+    assert_eq!(
+        changed,
+        Event::ConfigChanged {
+            presets: vec!["dev".into()]
+        }
+    );
+    let bundle = agent.bundle().await.unwrap();
+    let paths: Vec<&str> = bundle.agent.files.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(
+        paths,
+        ["skills/review/SKILL.md", "skills/review/scripts/run.sh"]
     );
 
     agent.codespace_notes("CHANGED").await.unwrap();

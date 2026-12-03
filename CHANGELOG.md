@@ -2,6 +2,16 @@
 
 All notable changes to Loom are listed here, newest first. Versions follow [Semantic Versioning](https://semver.org). While Loom is on 0.x, a minor version may include breaking changes.
 
+## Unreleased
+
+### Upgrade notes
+
+- **Skills of the oracle.** The oracle now keeps skills apart from presets. When it starts, it moves the skill files of each preset to skills of the oracle, and the presets select them. Update the desktop client with the oracle: a client of an earlier version cannot save a preset with skill files. A preset cannot set `skills.paths` any more, and the preset form has no **Skill directories** field. A saved preset with `skills.paths` keeps working, but remove `skills.paths` before you save it again. See [Skills](doc/oracle.md#skills).
+
+### New features
+
+- **Skills page with a file tree.** The oracle settings of the desktop client have a **Skills** page. Add a skill with **New skill…** or **Import folder…**, and edit its files in a tree with **New file…**, **Rename…**, and **Delete**. In the preset editor, select the skills of the preset. Many presets can use the same skill, and a change to a skill goes to the codespaces of all its presets. See [Skills](doc/desktop.md#oracle-settings) and [Skill editor](doc/desktop.md#skill-editor).
+
 ## 0.9.0
 
 ### Upgrade notes
