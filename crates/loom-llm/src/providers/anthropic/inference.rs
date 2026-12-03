@@ -1,3 +1,4 @@
+use std::future::Future;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -7,7 +8,7 @@ use serde_json::{Map, Value};
 
 use super::threads::{self, Mode, Prefix, Threads};
 use super::version::{self, CLAUDE_CODE_VERSION, Floor, Version};
-use super::{ID, Settings, access_token, request, stream};
+use super::{ID, Settings, access_token, replace_token, request, stream};
 use crate::error::{LlmError, Result};
 use crate::kind::Shared;
 use crate::provider::{ChunkStream, LlmProvider, ProviderId};
@@ -19,6 +20,10 @@ use crate::usage::{USAGE_TIMEOUT, UsageLimits, parse_anthropic};
 
 const API_ROOT: &str = "https://api.anthropic.com";
 const BETAS: &str = "claude-code-20250219,oauth-2025-04-20,interleaved-thinking-2025-05-14,fine-grained-tool-streaming-2025-05-14";
+
+fn unauthorized(error: &LlmError) -> bool {
+    matches!(error, LlmError::Api { status: 401, .. })
+}
 
 pub(super) struct AnthropicProvider {
     shared: Shared,
@@ -61,6 +66,22 @@ impl AnthropicProvider {
             .header("x-app", "cli")
     }
 
+    async fn with_token<T, F, Fut>(&self, call: F) -> Result<T>
+    where
+        F: Fn(String) -> Fut,
+        Fut: Future<Output = Result<T>>,
+    {
+        let token = access_token(&self.shared).await?;
+        match call(token.clone()).await {
+            Err(error) if unauthorized(&error) => {
+                tracing::debug!(error = %error, "replacing a rejected Anthropic access token");
+                let token = replace_token(&self.shared, &token).await?;
+                call(token).await
+            }
+            result => result,
+        }
+    }
+
     async fn send_messages(
         &self,
         body: &Value,
@@ -83,85 +104,8 @@ impl AnthropicProvider {
         })
         .await
     }
-}
 
-#[async_trait]
-impl LlmProvider for AnthropicProvider {
-    fn id(&self) -> ProviderId {
-        ID
-    }
-
-    async fn stream(&self, request: CompletionRequest) -> Result<ChunkStream> {
-        let full = request::build_body(&request)?;
-        let first_text = request::first_user_text(&full);
-        let token = access_token(&self.shared).await?;
-        let session = self.threads.as_ref().zip(request.session_id.as_ref());
-        let mut mode = session.map_or(Mode::Plain, |(threads, id)| {
-            threads.prepare(id, &token, &full, &request)
-        });
-        let mut version = self.billing_floor.get();
-        let mut retried_version = false;
-        let response = loop {
-            let body = mode.body(&full, first_text, &version.to_string());
-            let mut error = match self.send_messages(&body, &token, &mode).await {
-                Ok(response) => break response,
-                Err(error) => error,
-            };
-            if let LlmError::Api {
-                status: 400,
-                message,
-                ..
-            } = &error
-                && error.code() == Some(version::REJECTION)
-            {
-                if first_text.is_some()
-                    && let Some(required) = Version::required(message)
-                {
-                    let floor = self.billing_floor.learn(required);
-                    if !retried_version && required > version {
-                        retried_version = true;
-                        version = floor;
-                        continue;
-                    }
-                }
-                version::add_hint(&mut error, first_text.is_some(), version);
-                return Err(error);
-            }
-            let Some(next) = mode.fallback(&error) else {
-                return Err(error);
-            };
-            tracing::debug!(error = %error, "falling back from an Anthropic message thread");
-            mode = next;
-            if !mode.threaded()
-                && let Some((threads, id)) = session
-            {
-                threads.disable(id);
-            }
-        };
-        let tools = request.tools.iter().map(|t| t.name.clone()).collect();
-        let stream = stream::chunk_stream(ID, &request.model, tools, response);
-        if mode.threaded()
-            && let Some((threads, id)) = session
-            && let Some(prefix) = Prefix::for_request(&token, &full)
-        {
-            let (threads, id) = (threads.clone(), id.clone());
-            let mut prefix = Some(prefix);
-            return Ok(stream
-                .map(move |chunk| {
-                    if let Ok(CompletionChunk::Done(reply)) = &chunk
-                        && let Some(prefix) = prefix.take()
-                    {
-                        threads.record(id.clone(), prefix, reply);
-                    }
-                    chunk
-                })
-                .boxed());
-        }
-        Ok(stream)
-    }
-
-    async fn usage_limits(&self) -> Result<Option<UsageLimits>> {
-        let token = access_token(&self.shared).await?;
+    async fn fetch_usage(&self, token: String) -> Result<Option<UsageLimits>> {
         let response = self
             .headers(self.shared.http.get(&self.usage_url), &token)
             .header("anthropic-beta", BETAS)
@@ -175,10 +119,7 @@ impl LlmProvider for AnthropicProvider {
         Ok(Some(parse_anthropic(&response.json().await?)))
     }
 
-    /// Claude Code's server-managed settings. The organization's admins
-    /// publish them; `204` and `404` mean it publishes none.
-    async fn managed_settings(&self) -> Result<Option<Map<String, Value>>> {
-        let token = access_token(&self.shared).await?;
+    async fn fetch_managed_settings(&self, token: String) -> Result<Option<Map<String, Value>>> {
         let response = self
             .shared
             .http
@@ -209,8 +150,7 @@ impl LlmProvider for AnthropicProvider {
         }
     }
 
-    async fn list_models(&self) -> Result<Vec<ModelInfo>> {
-        let token = access_token(&self.shared).await?;
+    async fn fetch_models(&self, token: String) -> Result<Vec<ModelInfo>> {
         let mut models = Vec::new();
         let mut after: Option<String> = None;
         loop {
@@ -266,6 +206,105 @@ impl LlmProvider for AnthropicProvider {
         Ok(models)
     }
 }
+
+#[async_trait]
+impl LlmProvider for AnthropicProvider {
+    fn id(&self) -> ProviderId {
+        ID
+    }
+
+    async fn stream(&self, request: CompletionRequest) -> Result<ChunkStream> {
+        let full = request::build_body(&request)?;
+        let first_text = request::first_user_text(&full);
+        let mut token = access_token(&self.shared).await?;
+        let session = self.threads.as_ref().zip(request.session_id.as_ref());
+        let mut mode = session.map_or(Mode::Plain, |(threads, id)| {
+            threads.prepare(id, &token, &full, &request)
+        });
+        let mut version = self.billing_floor.get();
+        let mut retried_version = false;
+        let mut replaced_token = false;
+        let response = loop {
+            let body = mode.body(&full, first_text, &version.to_string());
+            let mut error = match self.send_messages(&body, &token, &mode).await {
+                Ok(response) => break response,
+                Err(error) => error,
+            };
+            if unauthorized(&error) && !replaced_token {
+                tracing::debug!(error = %error, "replacing a rejected Anthropic access token");
+                replaced_token = true;
+                token = replace_token(&self.shared, &token).await?;
+                continue;
+            }
+            if let LlmError::Api {
+                status: 400,
+                message,
+                ..
+            } = &error
+                && error.code() == Some(version::REJECTION)
+            {
+                if first_text.is_some()
+                    && let Some(required) = Version::required(message)
+                {
+                    let floor = self.billing_floor.learn(required);
+                    if !retried_version && required > version {
+                        retried_version = true;
+                        version = floor;
+                        continue;
+                    }
+                }
+                version::add_hint(&mut error, first_text.is_some(), version);
+                return Err(error);
+            }
+            let Some(next) = mode.fallback(&error) else {
+                return Err(error);
+            };
+            tracing::debug!(error = %error, "falling back from an Anthropic message thread");
+            mode = next;
+            if !mode.threaded()
+                && let Some((threads, id)) = session
+            {
+                threads.disable(id);
+            }
+        };
+        let tools = request.tools.iter().map(|t| t.name.clone()).collect();
+        let stream = stream::chunk_stream(ID, &request.model, tools, response);
+        if mode.threaded()
+            && let Some((threads, id)) = session
+            && let Some(prefix) = Prefix::for_request(&token, &full)
+        {
+            let (threads, id) = (threads.clone(), id.clone());
+            let mut prefix = Some(prefix);
+            return Ok(stream
+                .map(move |chunk| {
+                    if let Ok(CompletionChunk::Done(reply)) = &chunk
+                        && let Some(prefix) = prefix.take()
+                    {
+                        threads.record(id.clone(), prefix, reply);
+                    }
+                    chunk
+                })
+                .boxed());
+        }
+        Ok(stream)
+    }
+
+    async fn usage_limits(&self) -> Result<Option<UsageLimits>> {
+        self.with_token(|token| self.fetch_usage(token)).await
+    }
+
+    /// Claude Code's server-managed settings. The organization's admins
+    /// publish them; `204` and `404` mean it publishes none.
+    async fn managed_settings(&self) -> Result<Option<Map<String, Value>>> {
+        self.with_token(|token| self.fetch_managed_settings(token))
+            .await
+    }
+
+    async fn list_models(&self) -> Result<Vec<ModelInfo>> {
+        self.with_token(|token| self.fetch_models(token)).await
+    }
+}
+
 /// The limits and thinking modes the model list reports for a model.
 fn capabilities(model: &Value) -> ModelCapabilities {
     let supported = |v: &Value| v["supported"].as_bool();

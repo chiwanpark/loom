@@ -296,6 +296,77 @@ async fn refresh_failure_preserves_credentials() {
 }
 
 #[tokio::test]
+async fn a_revoked_token_is_refreshed_and_the_request_is_sent_again() {
+    let h = harness().await;
+    credential(&h, now() + 3600).await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .and(header("authorization", "Bearer sk-ant-oat-access"))
+        .respond_with(revoked())
+        .expect(1)
+        .mount(&h.server)
+        .await;
+    Mock::given(method("POST")).and(path("/v1/oauth/token"))
+        .and(body_json(json!({"grant_type": "refresh_token", "client_id": "9d1c250a-e61b-44d9-88ed-5944d1962f5e", "refresh_token": "refresh-old"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"access_token": "sk-ant-oat-new", "refresh_token": "refresh-new", "expires_in": 3600})))
+        .expect(1).mount(&h.server).await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .and(header("authorization", "Bearer sk-ant-oat-new"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(sse_body(&text_events())),
+        )
+        .expect(1)
+        .mount(&h.server)
+        .await;
+    let provider = h.provider(ID, json!({"base_url": h.server.uri()}));
+    let reply = collect(provider.stream(request()).await.unwrap()).await;
+    assert_eq!(reply.unwrap().text(), "Hello");
+    let stored = h.section(ID).await;
+    assert_eq!(stored["access_token"], "sk-ant-oat-new");
+    assert_eq!(stored["refresh_token"], "refresh-new");
+}
+
+#[tokio::test]
+async fn a_token_is_replaced_only_once_per_request() {
+    let h = harness().await;
+    credential(&h, now() + 3600).await;
+    Mock::given(path("/api/oauth/usage"))
+        .respond_with(revoked())
+        .expect(2)
+        .mount(&h.server)
+        .await;
+    Mock::given(method("POST")).and(path("/v1/oauth/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"access_token": "sk-ant-oat-new", "refresh_token": "refresh-new", "expires_in": 3600})))
+        .expect(1).mount(&h.server).await;
+    let provider = h.provider(ID, json!({"base_url": h.server.uri()}));
+    let error = provider.usage_limits().await.unwrap_err();
+    assert!(
+        matches!(error, LlmError::Api { status: 401, .. }),
+        "{error}"
+    );
+    let requests = h.server.received_requests().await.unwrap();
+    let tokens: Vec<_> = requests
+        .iter()
+        .filter(|r| r.url.path() == "/api/oauth/usage")
+        .map(|r| r.headers["authorization"].to_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        tokens,
+        ["Bearer sk-ant-oat-access", "Bearer sk-ant-oat-new"]
+    );
+}
+
+fn revoked() -> ResponseTemplate {
+    ResponseTemplate::new(401).set_body_json(json!({
+        "type": "error",
+        "error": {"type": "authentication_error", "message": "OAuth access token has been revoked."},
+    }))
+}
+
+#[tokio::test]
 async fn text_stream_has_chunks_usage_and_oauth_shaping() {
     let h = harness().await;
     credential(&h, now() + 3600).await;
@@ -819,9 +890,12 @@ async fn retries_overload_and_surfaces_api_errors() {
         .respond_with(ResponseTemplate::new(401).set_body_json(
             json!({"error": {"type": "authentication_error", "message": "Bad token"}}),
         ))
-        .expect(1)
+        .expect(2)
         .mount(&h.server)
         .await;
+    Mock::given(path("/v1/oauth/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"access_token": "sk-ant-oat-new", "refresh_token": "refresh-new", "expires_in": 3600})))
+        .expect(1).mount(&h.server).await;
     let error = match provider.stream(request()).await {
         Ok(_) => panic!(),
         Err(error) => error,

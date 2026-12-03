@@ -18,6 +18,7 @@ const ID: &str = "anthropic";
 
 struct Lent {
     credentials: Mutex<Credentials>,
+    refetched: Mutex<Option<Credentials>>,
 }
 
 struct NoSave(Credentials);
@@ -44,7 +45,11 @@ impl CredentialSource for Lent {
     }
 
     async fn lock(&self) -> Result<Box<dyn CredentialLock>> {
-        Ok(Box::new(NoSave(self.credentials.lock().unwrap().clone())))
+        let mut credentials = self.credentials.lock().unwrap();
+        if let Some(refetched) = self.refetched.lock().unwrap().take() {
+            *credentials = refetched;
+        }
+        Ok(Box::new(NoSave(credentials.clone())))
     }
 
     fn read_only(&self) -> Option<String> {
@@ -54,6 +59,46 @@ impl CredentialSource for Lent {
     async fn account_names(&self) -> BTreeMap<String, String> {
         [(ID.to_owned(), "work".to_owned())].into_iter().collect()
     }
+}
+
+fn lent_section(access: &str) -> Credentials {
+    let mut credentials = Credentials::default();
+    credentials.set_section(
+        ID,
+        Some(json!({
+            "access_token": access, "refresh_token": "", "expires_at": now() + 3600,
+            "account_id": "account-1", "label": "me@example.com",
+        })),
+    );
+    credentials
+}
+
+fn lent_provider(auth: &Auth, base_url: &str) -> Arc<dyn loom_llm::LlmProvider> {
+    let config = loom_config::LlmConfig {
+        providers: loom_config::ProvidersConfig(
+            [(ID.to_owned(), Some(json!({"base_url": base_url})))]
+                .into_iter()
+                .collect(),
+        ),
+        ..loom_config::LlmConfig::default()
+    };
+    loom_llm::ProviderSet::from_config(&config, auth)
+        .unwrap()
+        .get(&id(ID))
+        .unwrap()
+}
+
+fn revoked() -> ResponseTemplate {
+    ResponseTemplate::new(401).set_body_json(json!({
+        "type": "error",
+        "error": {"type": "authentication_error", "message": "OAuth access token has been revoked."},
+    }))
+}
+
+fn usage() -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(json!({
+        "five_hour": {"utilization": 23.0, "resets_at": null},
+    }))
 }
 
 #[tokio::test]
@@ -95,18 +140,44 @@ async fn a_lent_credential_is_fresh_and_has_no_refresh_token() {
 }
 
 #[tokio::test]
+async fn an_agent_gets_a_new_lent_credential_when_its_token_is_revoked() {
+    let h = Harness::new().await;
+    let source = Arc::new(Lent {
+        credentials: Mutex::new(lent_section("lent-old")),
+        refetched: Mutex::new(Some(lent_section("lent-new"))),
+    });
+    Mock::given(path("/api/oauth/usage"))
+        .and(header("authorization", "Bearer lent-old"))
+        .respond_with(revoked())
+        .mount(&h.server)
+        .await;
+    Mock::given(path("/api/oauth/usage"))
+        .and(header("authorization", "Bearer lent-new"))
+        .respond_with(usage())
+        .expect(1)
+        .mount(&h.server)
+        .await;
+    let auth = Auth::new(
+        CredentialStore::from_source(source.clone()),
+        HttpClient::new(),
+    );
+    let provider = lent_provider(&auth, &h.server.uri());
+    assert!(provider.usage_limits().await.unwrap().is_some());
+
+    *source.credentials.lock().unwrap() = lent_section("lent-old");
+    let error = provider.usage_limits().await.unwrap_err();
+    assert!(
+        matches!(&error, LlmError::NotAuthenticated { message, .. } if message.contains("rejected")),
+        "{error}"
+    );
+}
+
+#[tokio::test]
 async fn an_agent_uses_lent_credentials_and_cannot_sign_in() {
     let h = Harness::new().await;
-    let mut credentials = Credentials::default();
-    credentials.set_section(
-        ID,
-        Some(json!({
-            "access_token": "lent-access", "refresh_token": "", "expires_at": now() + 3600,
-            "account_id": "account-1", "label": "me@example.com",
-        })),
-    );
     let source = Arc::new(Lent {
-        credentials: Mutex::new(credentials),
+        credentials: Mutex::new(lent_section("lent-access")),
+        refetched: Mutex::new(None),
     });
     let auth = Auth::new(CredentialStore::from_source(source), HttpClient::new());
     Mock::given(method("POST"))
@@ -126,18 +197,7 @@ async fn an_agent_uses_lent_credentials_and_cannot_sign_in() {
         )
         .mount(&h.server)
         .await;
-    let config = loom_config::LlmConfig {
-        providers: loom_config::ProvidersConfig(
-            [(ID.to_owned(), Some(json!({"base_url": h.server.uri()})))]
-                .into_iter()
-                .collect(),
-        ),
-        ..loom_config::LlmConfig::default()
-    };
-    let provider = loom_llm::ProviderSet::from_config(&config, &auth)
-        .unwrap()
-        .get(&id(ID))
-        .unwrap();
+    let provider = lent_provider(&auth, &h.server.uri());
     let request = CompletionRequest {
         model: "claude".into(),
         messages: vec![Message::user_text("Hello")],
