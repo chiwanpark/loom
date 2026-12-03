@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
 use loom_oracle_proto::{
-    AuditEntry, Environment, GitCredential, HostCheck, HostCheckStatus, HostLimits, Preset,
-    Repository, Volume, VolumeKind, VolumeUsage, WorkspaceDefaults, WorkspaceVolume,
+    AuditEntry, Environment, GitCredential, HostCheck, HostCheckStatus, HostLimits, Repository,
+    Volume, VolumeKind, VolumeUsage, Workspace, WorkspaceDefaults, WorkspaceVolume,
 };
 
 pub const SIGN_IN_PROVIDERS: &[&str] = &["anthropic", "openai", "openai-codex"];
@@ -228,22 +228,27 @@ pub fn split_certificates(text: &str) -> Vec<String> {
     certificates
 }
 
-pub fn secret_uses(presets: &[Preset], secret: &str) -> Vec<(String, String)> {
+pub fn secret_uses(workspaces: &[Workspace], secret: &str) -> Vec<(String, String)> {
     let mut uses = Vec::new();
-    for preset in presets {
-        for (variable, name) in preset.secrets.iter().chain(&preset.secret_files) {
+    for workspace in workspaces {
+        for (variable, name) in workspace
+            .access
+            .secrets
+            .iter()
+            .chain(&workspace.access.secret_files)
+        {
             if name == secret {
-                uses.push((preset.name.clone(), variable.clone()));
+                uses.push((workspace.name.clone(), variable.clone()));
             }
         }
     }
     uses
 }
 
-pub fn credential_presets(presets: &[Preset], credential: &str) -> Vec<String> {
-    presets
+pub fn credential_workspaces(workspaces: &[Workspace], credential: &str) -> Vec<String> {
+    workspaces
         .iter()
-        .filter(|p| p.git_credentials.iter().any(|c| c == credential))
+        .filter(|w| w.access.git_credentials.iter().any(|c| c == credential))
         .map(|p| p.name.clone())
         .collect()
 }
@@ -370,21 +375,23 @@ pub fn suggest_name(text: &str, taken: &[String]) -> String {
 mod tests {
     use super::*;
 
-    fn preset(name: &str, credentials: &[&str], secrets: &[(&str, &str)]) -> Preset {
-        Preset {
+    fn workspace(name: &str, credentials: &[&str], secrets: &[(&str, &str)]) -> Workspace {
+        Workspace {
             name: name.into(),
-            yaml: String::new(),
-            git_credentials: credentials.iter().map(|c| (*c).to_owned()).collect(),
-            agents_md: String::new(),
-            skills: Vec::new(),
-            model_accounts: BTreeMap::new(),
-            secrets: secrets
-                .iter()
-                .map(|(v, s)| ((*v).to_owned(), (*s).to_owned()))
-                .collect(),
-            secret_files: BTreeMap::new(),
+            host: "box".into(),
+            environment: None,
+            repositories: Vec::new(),
+            volumes: Vec::new(),
+            defaults: Default::default(),
+            access: loom_oracle_proto::WorkspaceAccess {
+                git_credentials: credentials.iter().map(|c| (*c).to_owned()).collect(),
+                secrets: secrets
+                    .iter()
+                    .map(|(v, s)| ((*v).to_owned(), (*s).to_owned()))
+                    .collect(),
+                secret_files: BTreeMap::new(),
+            },
             created_at: 0,
-            updated_at: 0,
         }
     }
 
@@ -444,27 +451,28 @@ mod tests {
     }
 
     #[test]
-    fn presets_show_where_credentials_and_secrets_go() {
-        let mut presets = vec![
-            preset(
+    fn workspaces_show_where_credentials_and_secrets_go() {
+        let mut workspaces = vec![
+            workspace(
                 "work",
                 &["ghe"],
                 &[("NPM_TOKEN", "npm-work"), ("X", "npm-work")],
             ),
-            preset("personal", &["github"], &[("NPM_TOKEN", "npm-mine")]),
+            workspace("personal", &["github"], &[("NPM_TOKEN", "npm-mine")]),
         ];
-        presets[0]
+        workspaces[0]
+            .access
             .secret_files
             .insert("~/.npmrc".to_owned(), "npm-work".to_owned());
         assert_eq!(
-            secret_uses(&presets, "npm-work"),
+            secret_uses(&workspaces, "npm-work"),
             [
                 ("work".to_owned(), "NPM_TOKEN".to_owned()),
                 ("work".to_owned(), "X".to_owned()),
                 ("work".to_owned(), "~/.npmrc".to_owned())
             ]
         );
-        assert_eq!(credential_presets(&presets, "github"), ["personal"]);
+        assert_eq!(credential_workspaces(&workspaces, "github"), ["personal"]);
     }
 
     #[test]

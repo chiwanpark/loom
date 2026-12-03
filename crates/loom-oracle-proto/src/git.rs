@@ -133,17 +133,11 @@ pub struct Preset {
     pub name: String,
     pub yaml: String,
     #[serde(default)]
-    pub git_credentials: Vec<String>,
-    #[serde(default)]
     pub agents_md: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skills: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub model_accounts: BTreeMap<String, String>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub secrets: BTreeMap<String, String>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub secret_files: BTreeMap<String, String>,
     pub created_at: u64,
     pub updated_at: u64,
 }

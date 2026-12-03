@@ -545,7 +545,7 @@ impl SettingsView {
             }
         };
         let hint = format!(
-            "Model accounts: {}. Git credentials: {}. Secrets: {}.",
+            "Model accounts: {}.",
             names(
                 link.config
                     .accounts
@@ -553,14 +553,6 @@ impl SettingsView {
                     .map(|a| format!("{} ({})", a.name, a.provider))
                     .collect()
             ),
-            names(
-                link.config
-                    .credentials
-                    .iter()
-                    .map(|c| c.name.clone())
-                    .collect()
-            ),
-            names(link.config.secrets.iter().map(|s| s.name.clone()).collect()),
         );
         let agent_yaml = draft.selected == 0;
         let form_view = agent_yaml && !draft.yaml_view;
@@ -630,7 +622,7 @@ impl SettingsView {
                 .child(self.render_preset_skills(draft, cx))
                 .when(!form_view, |el| {
                     el.child(detail(
-                        "agent.yaml can name the oracle's model accounts in llm.accounts, Git credentials in git.credentials, and secrets in environment.secrets. The oracle checks the preset when you save it.",
+                        "Set model accounts in llm.accounts. Set Git credentials and secrets on the Workspaces page.",
                         cx,
                     ))
                     .child(detail(hint, cx))
@@ -659,7 +651,7 @@ impl SettingsView {
         }
         if presets.is_empty() {
             page = page.child(empty(
-                "No presets. Codespaces use the default configuration.",
+                "No presets. Add a preset before you make a codespace.",
                 cx,
             ));
         }
@@ -675,12 +667,6 @@ impl SettingsView {
                         .collect::<Vec<_>>()
                         .join(", ")
                 ));
-            }
-            if !preset.git_credentials.is_empty() {
-                facts.push(format!("credentials {}", preset.git_credentials.join(", ")));
-            }
-            if !preset.secrets.is_empty() {
-                facts.push(format!("{} secrets", preset.secrets.len()));
             }
             if !preset.skills.is_empty() {
                 facts.push(format!("skills {}", preset.skills.join(", ")));

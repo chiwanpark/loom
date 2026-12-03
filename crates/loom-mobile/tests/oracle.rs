@@ -150,20 +150,6 @@ async fn the_app_pairs_with_an_oracle_and_follows_its_lists() {
     assert_eq!(form.host_detail.as_deref(), Some("not connected"));
     assert!(connection.new_codespace_form("nope".into()).is_err());
 
-    let warnings = connection
-        .clone()
-        .codespace_warnings("acme".into(), "dev".into())
-        .await
-        .unwrap();
-    assert!(warnings.is_empty(), "{warnings:?}");
-    assert!(
-        connection
-            .clone()
-            .codespace_warnings("missing".into(), "dev".into())
-            .await
-            .is_err()
-    );
-
     oracle.set_preset("ops", "", None, None, None).unwrap();
     wait_lists(&connection, |l| l.presets.iter().any(|p| p.name == "ops")).await;
     connection
@@ -304,6 +290,9 @@ async fn the_app_makes_a_workspace() {
         preset: None,
         cpus: Some(1),
         memory: Some(" 2 GiB ".into()),
+        git_credentials: vec![],
+        secrets: vec![],
+        secret_files: vec![],
     };
     for (name, path) in [
         ("Web", "/home/dev/.cache"),
@@ -342,10 +331,15 @@ async fn the_app_makes_a_workspace() {
         .create_workspace(request(" web ", "/home/dev/.cache"))
         .await
         .unwrap();
-    assert_eq!(made.name, "web");
-    assert_eq!(made.host, "box");
-    assert_eq!(made.repositories[0].directory, "client");
-    assert_eq!(made.repositories[0].base_branch, None);
+    assert!(
+        made.warnings
+            .iter()
+            .any(|warning| warning.contains("no Git credential"))
+    );
+    assert_eq!(made.workspace.name, "web");
+    assert_eq!(made.workspace.host, "box");
+    assert_eq!(made.workspace.repositories[0].directory, "client");
+    assert_eq!(made.workspace.repositories[0].base_branch, None);
     let lists = connection.lists();
     let names: Vec<&str> = lists.workspaces.iter().map(|w| w.name.as_str()).collect();
     assert_eq!(names, ["server", "web"]);

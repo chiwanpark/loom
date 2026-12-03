@@ -235,6 +235,7 @@ mod tests {
             repositories: Vec::new(),
             volumes: Vec::new(),
             defaults: Default::default(),
+            access: Default::default(),
             created_at: 0,
         };
         let codespaces = vec![

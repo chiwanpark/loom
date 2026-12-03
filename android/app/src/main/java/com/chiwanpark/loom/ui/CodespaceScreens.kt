@@ -34,7 +34,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -587,7 +586,6 @@ fun NewCodespaceScreen(app: LoomApplication, oracle: OracleLink, workspace: Stri
     var message by remember { mutableStateOf("") }
     var model by remember { mutableStateOf<String?>(null) }
     var models by remember { mutableStateOf<OracleModels?>(null) }
-    val warnings = remember { mutableStateListOf<String>() }
     var creating by remember { mutableStateOf(false) }
     var presetMenu by remember { mutableStateOf(false) }
     var modelMenu by remember { mutableStateOf(false) }
@@ -607,12 +605,10 @@ fun NewCodespaceScreen(app: LoomApplication, oracle: OracleLink, workspace: Stri
     }
     LaunchedEffect(form, preset) {
         if (form == null) return@LaunchedEffect
-        warnings.clear()
         models = null
         model = null
         val chosen = preset ?: return@LaunchedEffect
         try {
-            warnings.addAll(oracle.connection().codespaceWarnings(workspace, chosen))
             val loaded = oracle.connection().models(chosen)
             models = loaded
             model = loaded.defaultModel
@@ -647,8 +643,7 @@ fun NewCodespaceScreen(app: LoomApplication, oracle: OracleLink, workspace: Stri
                         model = model,
                     ),
                 )
-                for (warning in created.warnings) snackbar.showSnackbar("Warning: $warning.")
-                app.navigator.replace(Screen.CodespaceProgress(oracle.host, created.codespace.id))
+                app.navigator.replace(Screen.CodespaceProgress(oracle.host, created.id))
             } catch (e: LoomException) {
                 snackbar.showSnackbar(e.userMessage())
             } finally {
@@ -709,9 +704,6 @@ fun NewCodespaceScreen(app: LoomApplication, oracle: OracleLink, workspace: Stri
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-            }
-            for (warning in warnings) {
-                Text("Warning: $warning.", style = MaterialTheme.typography.bodySmall, color = LoomColors.warning)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedTextField(

@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use loom_client::oracle_proto::{
-    self as oracle, AgentAddress, CodespaceState, Event, FirstMessage, Repository,
+    self as oracle, AgentAddress, CodespaceState, Event, FirstMessage, Repository, WorkspaceAccess,
     WorkspaceDefaults, WorkspaceVolume, valid_name,
 };
 use loom_client::proto::{InstanceId, PushRepositories, RepositoryStatus};
@@ -16,7 +16,7 @@ use loom_view_model::codespaces::{
     self, can_stop, directories, format_memory, new_codespace_defaults, parse_memory, session_info,
     state_label, work_text,
 };
-use loom_view_model::settings::suggest_name;
+use loom_view_model::settings::{parse_variables, suggest_name};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 
@@ -245,8 +245,8 @@ pub struct OracleModels {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct CreatedCodespace {
-    pub codespace: Codespace,
+pub struct CreatedWorkspace {
+    pub workspace: OracleWorkspace,
     pub warnings: Vec<String>,
 }
 
@@ -264,6 +264,8 @@ pub struct NewWorkspaceForm {
     pub providers: Vec<String>,
     pub volumes: Vec<HostVolume>,
     pub presets: Vec<String>,
+    pub git_credentials: Vec<String>,
+    pub secrets: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -307,6 +309,9 @@ pub struct NewWorkspaceRequest {
     pub preset: Option<String>,
     pub cpus: Option<u32>,
     pub memory: Option<String>,
+    pub git_credentials: Vec<String>,
+    pub secrets: Vec<String>,
+    pub secret_files: Vec<String>,
 }
 
 fn trimmed(text: Option<String>) -> Option<String> {
@@ -896,21 +901,6 @@ impl OracleConnection {
         })
     }
 
-    pub async fn codespace_warnings(
-        self: Arc<Self>,
-        workspace: String,
-        preset: String,
-    ) -> Result<Vec<String>> {
-        let client = self.shared.client()?;
-        run(async move {
-            client
-                .codespace_warnings(&workspace, Some(&preset))
-                .await
-                .map_err(oracle_error)
-        })
-        .await
-    }
-
     pub async fn models(self: Arc<Self>, preset: String) -> Result<OracleModels> {
         let client = self.shared.client()?;
         run(async move {
@@ -944,7 +934,7 @@ impl OracleConnection {
     pub async fn create_codespace(
         self: Arc<Self>,
         request: NewCodespaceRequest,
-    ) -> Result<CreatedCodespace> {
+    ) -> Result<Codespace> {
         let memory_mib = parse_memory(&request.memory).ok_or_else(|| {
             LoomError::invalid(format!(
                 "{:?} is not an amount of memory, such as 4 GiB or 512 MiB",
@@ -986,23 +976,15 @@ impl OracleConnection {
         let client = self.shared.client()?;
         let shared = self.shared.clone();
         run(async move {
-            let created = client
-                .create_codespace_with_warnings(new)
-                .await
-                .map_err(oracle_error)?;
+            let created = client.create_codespace(new).await.map_err(oracle_error)?;
             let mut state = shared.lock();
-            upsert(
-                &mut state.lists.codespaces,
-                created.codespace.clone(),
-                |a, b| a.id == b.id,
-            );
+            upsert(&mut state.lists.codespaces, created.clone(), |a, b| {
+                a.id == b.id
+            });
             state.changed = true;
             drop(state);
             shared.wake.notify_one();
-            Ok(CreatedCodespace {
-                codespace: Codespace::of(&created.codespace, &[]),
-                warnings: created.warnings,
-            })
+            Ok(Codespace::of(&created, &[]))
         })
         .await
     }
@@ -1027,6 +1009,8 @@ impl OracleConnection {
             let providers = client.git_providers().await.map_err(oracle_error)?;
             let volumes = client.volumes().await.map_err(oracle_error)?;
             let environments = client.environments().await.map_err(oracle_error)?;
+            let credentials = client.git_credentials().await.map_err(oracle_error)?;
+            let secrets = client.secrets().await.map_err(oracle_error)?;
             Ok(NewWorkspaceForm {
                 hosts,
                 host,
@@ -1040,6 +1024,8 @@ impl OracleConnection {
                     })
                     .collect(),
                 presets,
+                git_credentials: credentials.into_iter().map(|c| c.name).collect(),
+                secrets: secrets.into_iter().map(|s| s.name).collect(),
             })
         })
         .await
@@ -1090,7 +1076,7 @@ impl OracleConnection {
     pub async fn create_workspace(
         self: Arc<Self>,
         request: NewWorkspaceRequest,
-    ) -> Result<OracleWorkspace> {
+    ) -> Result<CreatedWorkspace> {
         let name = request.name.trim().to_owned();
         if !valid_name(&name) {
             return Err(LoomError::invalid(
@@ -1150,18 +1136,25 @@ impl OracleConnection {
         let client = self.shared.client()?;
         let shared = self.shared.clone();
         let environment = trimmed(request.environment);
+        let access = WorkspaceAccess {
+            git_credentials: request.git_credentials,
+            secrets: parse_variables(&request.secrets).map_err(LoomError::invalid)?,
+            secret_files: parse_variables(&request.secret_files).map_err(LoomError::invalid)?,
+        };
         run(async move {
-            let workspace = client
-                .create_workspace_in(
+            let saved = client
+                .create_workspace_with_access(
                     &name,
                     &request.host,
                     environment.as_deref(),
                     repositories,
                     volumes,
                     defaults,
+                    access,
                 )
                 .await
                 .map_err(oracle_error)?;
+            let workspace = saved.workspace;
             let mut state = shared.lock();
             upsert(&mut state.lists.workspaces, workspace.clone(), |a, b| {
                 a.name == b.name
@@ -1169,7 +1162,10 @@ impl OracleConnection {
             state.changed = true;
             drop(state);
             shared.wake.notify_one();
-            Ok(oracle_workspace(&workspace))
+            Ok(CreatedWorkspace {
+                workspace: oracle_workspace(&workspace),
+                warnings: saved.warnings,
+            })
         })
         .await
     }

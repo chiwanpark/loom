@@ -3,8 +3,8 @@ use std::rc::Rc;
 
 use gpui::{
     App, AppContext, AsyncWindowContext, ClickEvent, Context, Entity, FontWeight,
-    InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, px,
+    InteractiveElement, IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled,
+    Subscription, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputState, Textarea, TextareaState};
@@ -54,7 +54,6 @@ pub struct NewCodespaceView {
     message: Entity<TextareaState>,
     model: Option<String>,
     models: Option<Models>,
-    warnings: Vec<String>,
     error: Option<String>,
     client: OracleClient,
     backend: Backend,
@@ -68,29 +67,21 @@ impl NewCodespaceView {
         self.preset = Some(preset.clone());
         self.model = None;
         self.models = None;
-        self.warnings.clear();
         self.generation += 1;
         let generation = self.generation;
         let client = self.client.clone();
-        let workspace = self.form.workspace.name.clone();
-        let task = self.backend.run(async move {
-            let warnings = client
-                .codespace_warnings(&workspace, Some(&preset))
-                .await
-                .unwrap_or_default();
-            let models = client.models(&preset).await.ok();
-            (warnings, models)
-        });
+        let task = self
+            .backend
+            .run(async move { client.models(&preset).await.ok() });
         cx.spawn_in(window, async move |this, cx: &mut AsyncWindowContext| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
                 if this.generation != generation {
                     return;
                 }
-                if let Some((warnings, models)) = result {
-                    this.warnings = warnings;
-                    this.model = models.as_ref().and_then(|m| m.default_model.clone());
-                    this.models = models;
+                if let Some(Some(models)) = result {
+                    this.model = models.default_model.clone();
+                    this.models = Some(models);
                 }
                 cx.notify();
             });
@@ -322,13 +313,6 @@ impl Render for NewCodespaceView {
                         )
                     }),
             )
-            .children(self.warnings.iter().map(|warning| {
-                div()
-                    .text_xs()
-                    .text_color(theme.warning)
-                    .whitespace_normal()
-                    .child(SharedString::from(format!("Warning: {warning}.")))
-            }))
             .child(
                 h_flex()
                     .gap_3()
@@ -474,7 +458,6 @@ pub fn open(
             message,
             model: None,
             models: None,
-            warnings: Vec::new(),
             error: None,
             client,
             backend,

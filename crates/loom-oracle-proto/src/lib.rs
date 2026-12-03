@@ -110,6 +110,8 @@ pub enum Command {
         volumes: Vec<WorkspaceVolume>,
         #[serde(default)]
         defaults: WorkspaceDefaults,
+        #[serde(default)]
+        access: WorkspaceAccess,
     },
     DeleteWorkspace {
         name: String,
@@ -126,6 +128,8 @@ pub enum Command {
         volumes: Option<Vec<WorkspaceVolume>>,
         #[serde(default)]
         defaults: Option<WorkspaceDefaults>,
+        #[serde(default)]
+        access: Option<WorkspaceAccess>,
     },
     ListCodespaces,
     CreateCodespace {
@@ -291,11 +295,6 @@ pub enum Command {
         full: bool,
     },
     TakeFirstMessage,
-    CodespaceWarnings {
-        workspace: String,
-        #[serde(default)]
-        preset: Option<String>,
-    },
     CheckHost {
         name: String,
         #[serde(default)]
@@ -638,9 +637,14 @@ pub enum Event {
     ConfigChanged {
         #[serde(default)]
         presets: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        workspaces: Vec<String>,
     },
     DeviceKeysChanged,
-    GitChanged,
+    GitChanged {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        workspaces: Vec<String>,
+    },
     EventsLost,
     SkillChanged {
         skill: Skill,

@@ -361,6 +361,7 @@ struct Link {
     setup: watch::Sender<GitSetup>,
     paths: PresetPaths,
     preset: Option<String>,
+    workspace: String,
     agent_setup: PresetBundle,
     notes: Option<String>,
     shared: Option<(Arc<OracleNotes>, SharedText)>,
@@ -408,9 +409,16 @@ impl Link {
 
     fn concerns(&self, event: &Event) -> bool {
         match event {
-            Event::DeviceKeysChanged | Event::GitChanged | Event::EventsLost => true,
-            Event::ConfigChanged { presets } => {
-                presets.is_empty()
+            Event::DeviceKeysChanged | Event::EventsLost => true,
+            Event::GitChanged { workspaces } => {
+                workspaces.is_empty() || workspaces.contains(&self.workspace)
+            }
+            Event::ConfigChanged {
+                presets,
+                workspaces,
+            } => {
+                (presets.is_empty() && workspaces.is_empty())
+                    || workspaces.contains(&self.workspace)
                     || self
                         .preset
                         .as_ref()
@@ -681,6 +689,7 @@ pub async fn serve_managed(options: ManagedOptions) -> anyhow::Result<i32> {
         setup,
         paths,
         preset: bundle.preset.clone(),
+        workspace: bundle.workspace.clone(),
         agent_setup: bundle.agent.clone(),
         notes: bundle.notes.clone(),
         shared: shared.clone(),

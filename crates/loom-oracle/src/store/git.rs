@@ -46,12 +46,9 @@ pub struct PresetRow {
     pub id: u64,
     pub name: String,
     pub yaml: String,
-    pub credentials: Vec<String>,
     pub agents_md: String,
     pub skills: Vec<String>,
     pub accounts: Vec<(String, u64, String)>,
-    pub secrets: Vec<(String, u64, String)>,
-    pub secret_files: Vec<(String, u64, String)>,
     pub created_at: u64,
     pub updated_at: u64,
 }
@@ -62,10 +59,7 @@ pub struct PresetInput<'a> {
     pub yaml: &'a str,
     pub agents_md: Option<&'a str>,
     pub skills: Option<&'a [u64]>,
-    pub credentials: &'a [u64],
     pub accounts: &'a [(String, u64)],
-    pub secrets: &'a [(String, u64)],
-    pub secret_files: &'a [(String, u64)],
 }
 
 const PROVIDER_SELECT: &str =
@@ -351,16 +345,16 @@ impl Store {
         else {
             return Ok(false);
         };
-        let presets = names(
+        let workspaces = names(
             &tx,
-            "SELECT DISTINCT p.name FROM preset_git_credentials g
-             JOIN presets p ON p.id = g.preset WHERE g.credential = ?1 ORDER BY p.name",
+            "SELECT w.name FROM workspace_git_credentials g
+             JOIN workspaces w ON w.id = g.workspace WHERE g.credential = ?1 ORDER BY w.name",
             to_u64(id),
         )?;
-        if !presets.is_empty() {
+        if !workspaces.is_empty() {
             return Err(StoreError::Conflict(format!(
-                "the presets {} use this credential",
-                presets.join(", ")
+                "the workspaces {} use this credential",
+                workspaces.join(", ")
             )));
         }
         tx.execute("DELETE FROM git_credentials WHERE id = ?1", [id])?;
@@ -384,26 +378,15 @@ impl Store {
                     id: to_u64(r.get(0)?),
                     name: r.get(1)?,
                     yaml: r.get(2)?,
-                    credentials: Vec::new(),
                     agents_md: r.get(5)?,
                     skills: Vec::new(),
                     accounts: Vec::new(),
-                    secrets: Vec::new(),
-                    secret_files: Vec::new(),
                     created_at: to_u64(r.get(3)?),
                     updated_at: to_u64(r.get(4)?),
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
         for row in &mut rows {
-            row.credentials = conn
-                .prepare(
-                    "SELECT c.name FROM preset_git_credentials g
-                     JOIN git_credentials c ON c.id = g.credential
-                     WHERE g.preset = ?1 ORDER BY g.position",
-                )?
-                .query_map([to_i64(row.id)], |r| r.get(0))?
-                .collect::<Result<Vec<String>, _>>()?;
             row.skills = conn
                 .prepare(
                     "SELECT k.name FROM preset_skills s JOIN skills k ON k.id = s.skill
@@ -416,26 +399,6 @@ impl Store {
                     "SELECT a.provider, m.id, m.name FROM preset_model_accounts a
                      JOIN model_accounts m ON m.id = a.account
                      WHERE a.preset = ?1 ORDER BY a.provider",
-                )?
-                .query_map([to_i64(row.id)], |r| {
-                    Ok((r.get(0)?, to_u64(r.get(1)?), r.get(2)?))
-                })?
-                .collect::<Result<Vec<_>, _>>()?;
-            row.secrets = conn
-                .prepare(
-                    "SELECT s.variable, x.id, x.name FROM preset_secrets s
-                     JOIN secrets x ON x.id = s.secret
-                     WHERE s.preset = ?1 ORDER BY s.variable",
-                )?
-                .query_map([to_i64(row.id)], |r| {
-                    Ok((r.get(0)?, to_u64(r.get(1)?), r.get(2)?))
-                })?
-                .collect::<Result<Vec<_>, _>>()?;
-            row.secret_files = conn
-                .prepare(
-                    "SELECT s.path, x.id, x.name FROM preset_secret_files s
-                     JOIN secrets x ON x.id = s.secret
-                     WHERE s.preset = ?1 ORDER BY s.path",
                 )?
                 .query_map([to_i64(row.id)], |r| {
                     Ok((r.get(0)?, to_u64(r.get(1)?), r.get(2)?))
@@ -478,35 +441,12 @@ impl Store {
                 params![input.name, input.yaml, now, input.agents_md],
                 |r| r.get(0),
             )?;
-            tx.execute("DELETE FROM preset_git_credentials WHERE preset = ?1", [id])?;
-            for (position, credential) in input.credentials.iter().enumerate() {
-                tx.execute(
-                    "INSERT INTO preset_git_credentials (preset, position, credential)
-                     VALUES (?1, ?2, ?3)",
-                    params![id, position as i64, to_i64(*credential)],
-                )?;
-            }
             tx.execute("DELETE FROM preset_model_accounts WHERE preset = ?1", [id])?;
             for (provider, account) in input.accounts {
                 tx.execute(
                     "INSERT INTO preset_model_accounts (preset, provider, account)
                      VALUES (?1, ?2, ?3)",
                     params![id, provider, to_i64(*account)],
-                )?;
-            }
-            tx.execute("DELETE FROM preset_secrets WHERE preset = ?1", [id])?;
-            for (variable, secret) in input.secrets {
-                tx.execute(
-                    "INSERT INTO preset_secrets (preset, variable, secret) VALUES (?1, ?2, ?3)",
-                    params![id, variable, to_i64(*secret)],
-                )?;
-            }
-            tx.execute("DELETE FROM preset_secret_files WHERE preset = ?1", [id])?;
-            for (path, secret) in input.secret_files {
-                tx.execute(
-                    "INSERT INTO preset_secret_files (preset, path, secret)
-                     VALUES (?1, ?2, ?3)",
-                    params![id, path, to_i64(*secret)],
                 )?;
             }
             if let Some(skills) = input.skills {
@@ -560,32 +500,35 @@ impl Store {
         Ok(true)
     }
 
-    pub fn preset_credentials(&self, preset: u64) -> StoreResult<Vec<CredentialRow>> {
+    pub fn workspace_credentials(&self, workspace: u64) -> StoreResult<Vec<CredentialRow>> {
         let rows = self
             .conn()
             .prepare(&format!(
-                "{CREDENTIAL_SELECT} JOIN preset_git_credentials g ON g.credential = c.id
-                 WHERE g.preset = ?1 ORDER BY g.position"
+                "{CREDENTIAL_SELECT} JOIN workspace_git_credentials g ON g.credential = c.id
+                 WHERE g.workspace = ?1 ORDER BY g.position"
             ))?
-            .query_map([to_i64(preset)], credential_row)?
+            .query_map([to_i64(workspace)], credential_row)?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
     }
 
-    pub fn presets_with_credential(&self, credential: u64) -> StoreResult<Vec<u64>> {
-        let ids = self
+    pub fn workspaces_with_credential(&self, credential: u64) -> StoreResult<Vec<String>> {
+        let names = self
             .conn()
-            .prepare("SELECT DISTINCT preset FROM preset_git_credentials WHERE credential = ?1")?
-            .query_map([to_i64(credential)], |r| r.get::<_, i64>(0))?
-            .map(|id| id.map(to_u64))
+            .prepare(
+                "SELECT w.name FROM workspace_git_credentials g
+                      JOIN workspaces w ON w.id = g.workspace
+                      WHERE g.credential = ?1 ORDER BY w.name",
+            )?
+            .query_map([to_i64(credential)], |r| r.get(0))?
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(ids)
+        Ok(names)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use loom_oracle_proto::{Repository, Role, WorkspaceDefaults};
+    use loom_oracle_proto::{Repository, Role, WorkspaceAccess, WorkspaceDefaults};
 
     use super::*;
     use crate::seal::MasterKey;
@@ -637,7 +580,7 @@ mod tests {
     }
 
     #[test]
-    fn tokens_are_sealed_and_presets_keep_their_order() {
+    fn tokens_are_sealed_and_workspaces_keep_credential_order() {
         let store = store();
         let ghe = store
             .put_provider(&provider("ghe", "https://ghe.example.com"))
@@ -692,7 +635,7 @@ mod tests {
             "ghp_second"
         );
 
-        let all = store
+        store
             .put_credential("all", ghe.id, None, None, Some("ghp_all"))
             .unwrap();
         let account = store
@@ -717,39 +660,38 @@ mod tests {
                 yaml: "git: {}\n",
                 agents_md: Some("rules"),
                 skills: Some(&[skill.id]),
-                credentials: &[all.id, work.id],
                 accounts: &[("anthropic".to_owned(), account.id)],
-                secrets: &[("NPM_TOKEN".to_owned(), secret.id)],
-                secret_files: &[("~/.kube/config".to_owned(), kubeconfig.id)],
             })
             .unwrap();
-        assert_eq!(
-            preset.credentials,
-            vec!["all".to_owned(), "work".to_owned()]
-        );
         assert_eq!(preset.agents_md, "rules");
         assert_eq!(preset.skills, vec!["a".to_owned()]);
         assert_eq!(
             preset.accounts,
             vec![("anthropic".to_owned(), account.id, "work".to_owned())]
         );
-        assert_eq!(
-            preset.secrets,
-            vec![("NPM_TOKEN".to_owned(), secret.id, "npm".to_owned())]
-        );
-        assert_eq!(
-            preset.secret_files,
-            vec![(
-                "~/.kube/config".to_owned(),
-                kubeconfig.id,
-                "kube".to_owned()
-            )]
-        );
+        let (host, _) = store.add_peer(Role::Host, "box", &[1; 32], None).unwrap();
+        let workspace = store
+            .create_workspace_in(
+                "access",
+                host.id,
+                None,
+                &[],
+                &[],
+                &WorkspaceDefaults::default(),
+                &WorkspaceAccess {
+                    git_credentials: vec!["all".into(), "work".into()],
+                    secrets: [("NPM_TOKEN".into(), "npm".into())].into(),
+                    secret_files: [("~/.kube/config".into(), "kube".into())].into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(workspace.access.secrets["NPM_TOKEN"], "npm");
+        assert_eq!(workspace.access.secret_files["~/.kube/config"], "kube");
         assert_eq!(store.presets_with_account(account.id).unwrap(), vec!["dev"]);
-        assert_eq!(store.presets_with_secret(secret.id).unwrap(), vec!["dev"]);
+        assert_eq!(store.workspaces_with_secret(secret.id).unwrap(), ["access"]);
         assert_eq!(
-            store.presets_with_secret(kubeconfig.id).unwrap(),
-            vec!["dev"]
+            store.workspaces_with_secret(kubeconfig.id).unwrap(),
+            ["access"]
         );
         assert_eq!(
             store.secret_value(kubeconfig.id).unwrap().as_str(),
@@ -768,15 +710,15 @@ mod tests {
             Err(StoreError::Conflict(_))
         ));
         let ordered: Vec<String> = store
-            .preset_credentials(preset.id)
+            .workspace_credentials(workspace.id)
             .unwrap()
             .into_iter()
             .map(|c| c.name)
             .collect();
         assert_eq!(ordered, vec!["all".to_owned(), "work".to_owned()]);
         assert_eq!(
-            store.presets_with_credential(work.id).unwrap(),
-            vec![preset.id]
+            store.workspaces_with_credential(work.id).unwrap(),
+            ["access"]
         );
         assert!(matches!(
             store.delete_credential("work"),
@@ -790,21 +732,18 @@ mod tests {
             .put_preset(&PresetInput {
                 name: "dev",
                 yaml: "",
-                credentials: &[all.id],
                 ..PresetInput::default()
             })
             .unwrap();
         assert_eq!(again.id, preset.id);
-        assert_eq!(again.credentials, vec!["all".to_owned()]);
         assert_eq!(again.agents_md, "rules");
         assert_eq!(again.skills, vec!["a".to_owned()]);
         assert!(again.accounts.is_empty());
-        assert!(again.secret_files.is_empty());
+        assert!(store.delete_workspace("access").unwrap());
         assert!(store.delete_secret("npm").unwrap());
         assert!(store.delete_secret("kube").unwrap());
         assert!(store.delete_credential("work").unwrap());
 
-        let (host, _) = store.add_peer(Role::Host, "box", &[1; 32], None).unwrap();
         let repository = Repository {
             url: "https://ghe.example.com/acme/server.git".into(),
             provider: Some("ghe".into()),

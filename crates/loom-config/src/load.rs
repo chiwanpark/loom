@@ -17,6 +17,11 @@ pub const MANAGED_SECTIONS: &[&str] = &[
 ];
 
 pub const ORACLE_SECTIONS: &[&str] = &["skills.paths"];
+pub const WORKSPACE_ACCESS_SECTIONS: &[&str] = &[
+    "git.credentials",
+    "environment.secrets",
+    "environment.secret_files",
+];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ManagedSettings {
@@ -121,6 +126,7 @@ pub fn strip_managed_sections(text: &str) -> Result<(String, Vec<&'static str>),
     let removed: Vec<&'static str> = MANAGED_SECTIONS
         .iter()
         .chain(ORACLE_SECTIONS)
+        .chain(WORKSPACE_ACCESS_SECTIONS)
         .copied()
         .filter(|key| remove_key(&mut document, key))
         .collect();
@@ -235,6 +241,16 @@ impl AgentConfig {
             origin: origin.to_string(),
             message: err.to_string(),
         })?;
+        if let Some(key) = WORKSPACE_ACCESS_SECTIONS
+            .iter()
+            .find(|key| has_key(&document, key))
+        {
+            return Err(ConfigError::invalid(
+                origin,
+                *key,
+                "set access in the workspace instead",
+            ));
+        }
         match ORACLE_SECTIONS.iter().find(|key| has_key(&document, key)) {
             Some(key) => Err(ConfigError::invalid(
                 origin,

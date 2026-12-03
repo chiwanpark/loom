@@ -21,7 +21,7 @@ use loom_oracle_proto::{
     PresetResult, Presets, Reply, Repository, RepositorySearch, Request, SavedNotes, Secret,
     SecretInfo, SecretResult, Secrets, ServerHello, ServerMessage, SessionSummary, Sessions,
     SharedNotes, Skill, SkillDetail, SkillFile, SkillResult, Skills, UpdateResult, Volume,
-    VolumeInput, VolumeResult, VolumeUsage, VolumeUsages, Volumes, Warnings, Workspace,
+    VolumeInput, VolumeResult, VolumeUsage, VolumeUsages, Volumes, Workspace, WorkspaceAccess,
     WorkspaceDefaults, WorkspaceNotes, WorkspaceResult, WorkspaceVolume, Workspaces, encode,
     parse_server_message,
 };
@@ -623,18 +623,42 @@ impl OracleClient {
         volumes: Vec<WorkspaceVolume>,
         defaults: WorkspaceDefaults,
     ) -> Result<Workspace> {
-        let (name, host) = (name.to_owned(), host.to_owned());
         Ok(self
-            .call::<WorkspaceResult>(Command::CreateWorkspace {
+            .create_workspace_with_access(
                 name,
                 host,
-                environment: environment.map(str::to_owned),
+                environment,
                 repositories,
                 volumes,
                 defaults,
-            })
+                WorkspaceAccess::default(),
+            )
             .await?
             .workspace)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_workspace_with_access(
+        &self,
+        name: &str,
+        host: &str,
+        environment: Option<&str>,
+        repositories: Vec<Repository>,
+        volumes: Vec<WorkspaceVolume>,
+        defaults: WorkspaceDefaults,
+        access: WorkspaceAccess,
+    ) -> Result<WorkspaceResult> {
+        let (name, host) = (name.to_owned(), host.to_owned());
+        self.call(Command::CreateWorkspace {
+            name,
+            host,
+            environment: environment.map(str::to_owned),
+            repositories,
+            volumes,
+            defaults,
+            access,
+        })
+        .await
     }
 
     pub async fn update_workspace(
@@ -670,16 +694,40 @@ impl OracleClient {
         defaults: Option<WorkspaceDefaults>,
     ) -> Result<Workspace> {
         Ok(self
-            .call::<WorkspaceResult>(Command::UpdateWorkspace {
-                name: name.to_owned(),
-                host: host.map(str::to_owned),
-                environment: environment.map(|e| e.unwrap_or_default().to_owned()),
+            .update_workspace_with_access(
+                name,
+                host,
+                environment,
                 repositories,
                 volumes,
                 defaults,
-            })
+                None,
+            )
             .await?
             .workspace)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn update_workspace_with_access(
+        &self,
+        name: &str,
+        host: Option<&str>,
+        environment: Option<Option<&str>>,
+        repositories: Option<Vec<Repository>>,
+        volumes: Option<Vec<WorkspaceVolume>>,
+        defaults: Option<WorkspaceDefaults>,
+        access: Option<WorkspaceAccess>,
+    ) -> Result<WorkspaceResult> {
+        self.call(Command::UpdateWorkspace {
+            name: name.to_owned(),
+            host: host.map(str::to_owned),
+            environment: environment.map(|e| e.unwrap_or_default().to_owned()),
+            repositories,
+            volumes,
+            defaults,
+            access,
+        })
+        .await
     }
 
     pub async fn delete_workspace(&self, name: &str) -> Result<()> {
@@ -695,25 +743,20 @@ impl OracleClient {
     }
 
     pub async fn create_codespace(&self, new: NewCodespace) -> Result<Codespace> {
-        Ok(self.create_codespace_with_warnings(new).await?.codespace)
-    }
-
-    pub async fn create_codespace_with_warnings(
-        &self,
-        new: NewCodespace,
-    ) -> Result<CodespaceResult> {
-        self.call(Command::CreateCodespace {
-            workspace: new.workspace,
-            preset: new.preset,
-            cpus: new.cpus,
-            memory_mib: new.memory_mib,
-            base_branch: new.base_branch,
-            base_branches: new.base_branches,
-            branch: new.branch,
-            client_version: new.client_version,
-            first_message: new.first_message,
-        })
-        .await
+        Ok(self
+            .call::<CodespaceResult>(Command::CreateCodespace {
+                workspace: new.workspace,
+                preset: new.preset,
+                cpus: new.cpus,
+                memory_mib: new.memory_mib,
+                base_branch: new.base_branch,
+                base_branches: new.base_branches,
+                branch: new.branch,
+                client_version: new.client_version,
+                first_message: new.first_message,
+            })
+            .await?
+            .codespace)
     }
 
     pub async fn close_codespace(&self, id: &str) -> Result<Codespace> {
@@ -866,18 +909,6 @@ impl OracleClient {
             self.call(Command::CodespaceActivity { active, metrics })
                 .await,
         )
-    }
-
-    pub async fn codespace_warnings(
-        &self,
-        workspace: &str,
-        preset: Option<&str>,
-    ) -> Result<Vec<String>> {
-        let (workspace, preset) = (workspace.to_owned(), preset.map(str::to_owned));
-        Ok(self
-            .call::<Warnings>(Command::CodespaceWarnings { workspace, preset })
-            .await?
-            .warnings)
     }
 
     pub async fn git_providers(&self) -> Result<Vec<GitProvider>> {

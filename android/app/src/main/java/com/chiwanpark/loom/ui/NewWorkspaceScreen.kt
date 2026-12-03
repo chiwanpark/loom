@@ -84,6 +84,9 @@ fun NewWorkspaceScreen(app: LoomApplication, oracle: OracleLink) {
     var host by remember { mutableStateOf<String?>(null) }
     val repositories = remember { mutableStateListOf<WorkspaceRepository>() }
     val volumes = remember { mutableStateListOf<WorkspaceMount>() }
+    val credentials = remember { mutableStateListOf<String>() }
+    var secrets by remember { mutableStateOf("") }
+    var secretFiles by remember { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<Int?>(null) }
     var addingVolume by remember { mutableStateOf(false) }
@@ -140,9 +143,15 @@ fun NewWorkspaceScreen(app: LoomApplication, oracle: OracleLink) {
                         preset = preset,
                         cpus = cpuCount,
                         memory = memory.trim().ifEmpty { null },
+                        gitCredentials = credentials.toList(),
+                        secrets = secrets.lineSequence().filter { it.isNotBlank() }.toList(),
+                        secretFiles = secretFiles.lineSequence().filter { it.isNotBlank() }.toList(),
                     ),
                 )
-                app.navigator.replace(Screen.NewCodespace(oracle.host, made.name))
+                if (made.warnings.isNotEmpty()) {
+                    snackbar.showSnackbar(made.warnings.joinToString(". ", prefix = "Warning: ", postfix = "."))
+                }
+                app.navigator.replace(Screen.NewCodespace(oracle.host, made.workspace.name))
             } catch (e: LoomException) {
                 snackbar.showSnackbar(e.userMessage())
             } finally {
@@ -330,6 +339,42 @@ fun NewWorkspaceScreen(app: LoomApplication, oracle: OracleLink) {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            if (loaded.gitCredentials.isNotEmpty() || loaded.secrets.isNotEmpty()) {
+                HorizontalDivider()
+                Text("Access (optional)", style = MaterialTheme.typography.titleSmall)
+                if (loaded.gitCredentials.isNotEmpty()) {
+                    Text("Git credentials")
+                    for (credential in credentials + loaded.gitCredentials.filterNot { it in credentials }) {
+                        val selected = credential in credentials
+                        OutlinedButton(onClick = {
+                            if (selected) credentials.remove(credential) else credentials.add(credential)
+                        }) {
+                            LoomIcon(if (selected) LoomIcons.Check else LoomIcons.Circle, null, size = 18.dp)
+                            Box(Modifier.width(8.dp))
+                            Text(credential)
+                        }
+                    }
+                }
+                if (loaded.secrets.isNotEmpty()) {
+                    Text("Available secrets: ${loaded.secrets.joinToString(", ")}")
+                    OutlinedTextField(
+                        value = secrets,
+                        onValueChange = { secrets = it },
+                        label = { Text("Secret variables") },
+                        supportingText = { Text("One VARIABLE=secret-name on each line.") },
+                        keyboardOptions = codeKeyboard,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = secretFiles,
+                        onValueChange = { secretFiles = it },
+                        label = { Text("Secret files") },
+                        supportingText = { Text("One path=secret-name on each line.") },
+                        keyboardOptions = codeKeyboard,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 Button(enabled = !creating && connected && host != null, onClick = ::create) {
                     if (creating) {

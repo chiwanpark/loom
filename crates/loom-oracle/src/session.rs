@@ -11,7 +11,7 @@ use loom_oracle_proto::{
     HostResult, Hosts, InvalidMessage, ModelAccountResult, ModelAccounts, OracleError,
     PROTOCOL_VERSION, Pairings, PeerInfo, PresetResult, Presets, Request, Response, Role,
     SecretResult, Secrets, ServerHello, ServerMessage, Sessions, SkillResult, Skills, VolumeResult,
-    Volumes, Warnings, WorkspaceResult, Workspaces, encode, parse_client_message,
+    Volumes, Workspaces, encode, parse_client_message,
 };
 use loom_transport::{FrameReceiver, FrameStream};
 use serde::Serialize;
@@ -59,12 +59,14 @@ fn shown_to(role: Role, event: &Event) -> bool {
     match role {
         Role::Device => !matches!(
             event,
-            Event::DeviceKeysChanged | Event::GitChanged | Event::CodespaceNotesWanted { .. }
+            Event::DeviceKeysChanged
+                | Event::GitChanged { .. }
+                | Event::CodespaceNotesWanted { .. }
         ),
         Role::Codespace => matches!(
             event,
             Event::DeviceKeysChanged
-                | Event::GitChanged
+                | Event::GitChanged { .. }
                 | Event::ConfigChanged { .. }
                 | Event::CodespaceNotesWanted { .. }
                 | Event::EventsLost
@@ -292,20 +294,20 @@ impl Session {
                 repositories,
                 volumes,
                 defaults,
+                access,
             } => Box::pin(async move {
-                ok(WorkspaceResult {
-                    workspace: oracle
-                        .create_workspace(
-                            &name,
-                            &host,
-                            environment.as_deref(),
-                            &repositories,
-                            &volumes,
-                            &defaults,
-                            me,
-                        )
-                        .await?,
-                })
+                ok(oracle
+                    .create_workspace_with_access(
+                        &name,
+                        &host,
+                        environment.as_deref(),
+                        &repositories,
+                        &volumes,
+                        &defaults,
+                        &access,
+                        me,
+                    )
+                    .await?)
             }),
             Command::UpdateWorkspace {
                 name,
@@ -314,24 +316,24 @@ impl Session {
                 repositories,
                 volumes,
                 defaults,
+                access,
             } => Box::pin(async move {
                 let environment = environment.map(|e| {
                     let trimmed = e.trim();
                     (!trimmed.is_empty()).then_some(trimmed.to_owned())
                 });
-                ok(WorkspaceResult {
-                    workspace: oracle
-                        .update_workspace(
-                            &name,
-                            host.as_deref(),
-                            environment.as_ref().map(|e| e.as_deref()),
-                            repositories.as_deref(),
-                            volumes.as_deref(),
-                            defaults.as_ref(),
-                            me,
-                        )
-                        .await?,
-                })
+                ok(oracle
+                    .update_workspace_with_access(
+                        &name,
+                        host.as_deref(),
+                        environment.as_ref().map(|e| e.as_deref()),
+                        repositories.as_deref(),
+                        volumes.as_deref(),
+                        defaults.as_ref(),
+                        access.as_ref(),
+                        me,
+                    )
+                    .await?)
             }),
             Command::DeleteWorkspace { name } => Box::pin(async move {
                 oracle.delete_workspace(&name, me).await?;
@@ -359,10 +361,8 @@ impl Session {
                     client_version,
                     first_message,
                 };
-                let (codespace, warnings) = oracle.create_codespace(args, me).await?;
                 ok(CodespaceResult {
-                    codespace,
-                    warnings,
+                    codespace: oracle.create_codespace(args, me).await?,
                 })
             }),
             Command::SetGitCredential(input) => Box::pin(async move {
@@ -616,15 +616,12 @@ impl Session {
             }),
             Command::CloseCodespace { id } => ok(CodespaceResult {
                 codespace: oracle.close_codespace(&id, me)?,
-                warnings: Vec::new(),
             }),
             Command::StopCodespace { id } => ok(CodespaceResult {
                 codespace: oracle.stop_codespace(&id, me)?,
-                warnings: Vec::new(),
             }),
             Command::ResumeCodespace { id } => ok(CodespaceResult {
                 codespace: oracle.resume_codespace(&id, me)?,
-                warnings: Vec::new(),
             }),
             Command::CodespaceConnections { id, types } => ok(CodespaceConnections {
                 connections: oracle.codespace_connections(&id, &types)?,
@@ -633,9 +630,6 @@ impl Session {
                 host: oracle.set_host_limits(&name, &limits, me)?,
             }),
             Command::ListAudit { limit, before } => ok(oracle.audit_entries(limit, before)?),
-            Command::CodespaceWarnings { workspace, preset } => ok(Warnings {
-                warnings: oracle.codespace_warnings(&workspace, preset)?,
-            }),
             Command::ListGitProviders => ok(GitProviders {
                 providers: oracle.git_providers()?,
             }),

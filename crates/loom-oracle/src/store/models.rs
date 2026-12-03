@@ -357,19 +357,19 @@ impl Store {
         else {
             return Ok(false);
         };
-        let presets = tx
+        let workspaces = tx
             .prepare(
-                "SELECT DISTINCT p.name FROM presets p WHERE p.id IN (
-                     SELECT preset FROM preset_secrets WHERE secret = ?1
-                     UNION SELECT preset FROM preset_secret_files WHERE secret = ?1
-                 ) ORDER BY p.name",
+                "SELECT w.name FROM workspaces w WHERE w.id IN (
+                     SELECT workspace FROM workspace_secrets WHERE secret = ?1
+                     UNION SELECT workspace FROM workspace_secret_files WHERE secret = ?1
+                 ) ORDER BY w.name",
             )?
             .query_map([id], |r| r.get::<_, String>(0))?
             .collect::<Result<Vec<_>, _>>()?;
-        if !presets.is_empty() {
+        if !workspaces.is_empty() {
             return Err(StoreError::Conflict(format!(
-                "the presets {} use this secret",
-                presets.join(", ")
+                "the workspaces {} use this secret",
+                workspaces.join(", ")
             )));
         }
         tx.execute("DELETE FROM secrets WHERE id = ?1", [id])?;
@@ -377,14 +377,14 @@ impl Store {
         Ok(true)
     }
 
-    pub fn presets_with_secret(&self, secret: u64) -> StoreResult<Vec<String>> {
+    pub fn workspaces_with_secret(&self, secret: u64) -> StoreResult<Vec<String>> {
         let names = self
             .conn()
             .prepare(
-                "SELECT DISTINCT p.name FROM presets p WHERE p.id IN (
-                     SELECT preset FROM preset_secrets WHERE secret = ?1
-                     UNION SELECT preset FROM preset_secret_files WHERE secret = ?1
-                 ) ORDER BY p.name",
+                "SELECT w.name FROM workspaces w WHERE w.id IN (
+                     SELECT workspace FROM workspace_secrets WHERE secret = ?1
+                     UNION SELECT workspace FROM workspace_secret_files WHERE secret = ?1
+                 ) ORDER BY w.name",
             )?
             .query_map([to_i64(secret)], |r| r.get(0))?
             .collect::<Result<Vec<String>, _>>()?;

@@ -167,7 +167,7 @@ impl fmt::Debug for ModelCredentials {
 pub struct SecretInfo {
     pub name: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub presets: Vec<String>,
+    pub workspaces: Vec<String>,
     pub created_at: u64,
     pub updated_at: u64,
 }

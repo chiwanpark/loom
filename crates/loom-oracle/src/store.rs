@@ -9,6 +9,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::seal::{MasterKey, SealError, Sealer};
 
+mod access;
 mod codespaces;
 mod environments;
 mod git;
@@ -315,11 +316,36 @@ CREATE TABLE environments (
 );
 ALTER TABLE workspaces ADD COLUMN environment INTEGER REFERENCES environments (id);
 ",
+    "
+CREATE TABLE workspace_git_credentials (
+    workspace INTEGER NOT NULL REFERENCES workspaces (id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    credential INTEGER NOT NULL REFERENCES git_credentials (id),
+    PRIMARY KEY (workspace, position),
+    UNIQUE (workspace, credential)
+);
+CREATE INDEX workspace_git_credentials_credential ON workspace_git_credentials (credential);
+CREATE TABLE workspace_secrets (
+    workspace INTEGER NOT NULL REFERENCES workspaces (id) ON DELETE CASCADE,
+    variable TEXT NOT NULL,
+    secret INTEGER NOT NULL REFERENCES secrets (id),
+    PRIMARY KEY (workspace, variable)
+);
+CREATE INDEX workspace_secrets_secret ON workspace_secrets (secret);
+CREATE TABLE workspace_secret_files (
+    workspace INTEGER NOT NULL REFERENCES workspaces (id) ON DELETE CASCADE,
+    path TEXT NOT NULL,
+    secret INTEGER NOT NULL REFERENCES secrets (id),
+    PRIMARY KEY (workspace, path)
+);
+CREATE INDEX workspace_secret_files_secret ON workspace_secret_files (secret);
+",
 ];
 
 const SKILLS_MIGRATION: usize = 10;
 const VOLUMES_HOST_MIGRATION: usize = 13;
 const ENVIRONMENTS_MIGRATION: usize = 14;
+const WORKSPACE_ACCESS_MIGRATION: usize = 15;
 
 const KEY_CHECK: &str = "master_key_check";
 
@@ -854,6 +880,9 @@ fn migrate(conn: &mut Connection) -> StoreResult<()> {
         if index == ENVIRONMENTS_MIGRATION {
             environments::split_host_environments(&tx)?;
         }
+        if index == WORKSPACE_ACCESS_MIGRATION {
+            access::move_preset_access(&tx)?;
+        }
         tx.pragma_update(None, "user_version", index as i64 + 1)?;
         tx.commit()?;
     }
@@ -1098,6 +1127,89 @@ mod tests {
                 .environment_name,
             None
         );
+    }
+
+    #[test]
+    fn migration_moves_access_from_one_preset_per_workspace() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        let tx = conn.transaction().unwrap();
+        for (index, migration) in MIGRATIONS[..WORKSPACE_ACCESS_MIGRATION].iter().enumerate() {
+            tx.execute_batch(migration).unwrap();
+            if index == SKILLS_MIGRATION {
+                skills::move_preset_files(&tx).unwrap();
+            }
+            if index == VOLUMES_HOST_MIGRATION {
+                volumes::scope_volumes_to_hosts(&tx).unwrap();
+            }
+        }
+        tx.pragma_update(None, "user_version", WORKSPACE_ACCESS_MIGRATION as i64)
+            .unwrap();
+        tx.execute_batch(
+            "INSERT INTO peers (id, role, label, pubkey, added_at) VALUES (1, 'host', 'box', zeroblob(32), 0);
+             INSERT INTO hosts (peer) VALUES (1);
+             INSERT INTO providers (id, name, web_url, api_url, created_at) VALUES
+                 (1, 'github', 'https://github.com', 'https://api.github.com', 0);
+             INSERT INTO git_credentials (id, name, provider, token, created_at, updated_at) VALUES
+                 (1, 'first', 1, x'01', 0, 0), (2, 'second', 1, x'02', 0, 0), (3, 'other', 1, x'03', 0, 0);
+             INSERT INTO secrets (id, name, value, created_at, updated_at) VALUES
+                 (1, 'dev-token', x'01', 0, 0), (2, 'ops-token', x'02', 0, 0);
+             INSERT INTO presets (id, name, yaml, created_at, updated_at) VALUES
+                 (1, 'dev', 'git: {credentials: [second, first]}
+llm: {accounts: {anthropic: model}}
+environment: {secrets: {TOKEN: dev-token}, secret_files: {~/.npmrc: dev-token}, set: {A: test}}
+', 0, 0),
+                 (2, 'ops', 'git: {credentials: [other]}
+environment: {secrets: {TOKEN: ops-token}, secret_files: {~/.kube/config: ops-token}}
+', 0, 0);
+             INSERT INTO model_accounts (id, name, provider, kind, credentials, created_at, updated_at) VALUES
+                 (1, 'model', 'anthropic', 'sign_in', x'01', 0, 0);
+             INSERT INTO preset_model_accounts VALUES (1, 'anthropic', 1);
+             INSERT INTO preset_git_credentials VALUES (1, 0, 2), (1, 1, 1), (2, 0, 3);
+             INSERT INTO preset_secrets VALUES (1, 'TOKEN', 1), (2, 'TOKEN', 2);
+             INSERT INTO preset_secret_files VALUES (1, '~/.npmrc', 1), (2, '~/.kube/config', 2);
+             INSERT INTO workspaces (id, name, host, preset, created_at) VALUES
+                 (1, 'with-default', 1, 1, 0), (2, 'no-default', 1, null, 0), (3, 'no-codespaces', 1, null, 0);
+             INSERT INTO codespaces (id, workspace, host, preset, state, cpus, memory_mib, instance, branch, created_at, updated_at) VALUES
+                 ('one', 1, 1, 2, 'closed', 1, 512, 'one', 'one', 5, 5),
+                 ('two', 2, 1, 1, 'closed', 1, 512, 'two', 'two', 6, 12),
+                 ('three', 2, 1, 2, 'closed', 1, 512, 'three', 'three', 7, 7);",
+        ).unwrap();
+        tx.commit().unwrap();
+
+        let store = Store::setup(conn).unwrap();
+        let access = |name: &str| store.workspace_by_name(name).unwrap().unwrap().access;
+        let dev = access("with-default");
+        assert_eq!(dev.git_credentials, ["second", "first"]);
+        assert_eq!(dev.secrets["TOKEN"], "dev-token");
+        assert_eq!(dev.secret_files.len(), 1);
+        assert_eq!(dev.secret_files["~/.npmrc"], "dev-token");
+        let ops = access("no-default");
+        assert_eq!(ops.git_credentials, ["other"]);
+        assert_eq!(ops.secrets["TOKEN"], "ops-token");
+        assert_eq!(ops.secret_files.len(), 1);
+        assert_eq!(ops.secret_files["~/.kube/config"], "ops-token");
+        assert!(access("no-codespaces").is_empty());
+
+        let preset = store.preset(1).unwrap().unwrap();
+        assert_eq!(preset.accounts, [("anthropic".into(), 1, "model".into())]);
+        let doc = loom_config::ConfigDocument::parse(&preset.yaml, "dev").unwrap();
+        for path in loom_config::WORKSPACE_ACCESS_SECTIONS {
+            assert_eq!(doc.get(path), None, "{path}");
+        }
+        assert_eq!(
+            doc.get("environment.set.A"),
+            Some(&serde_json::json!("test"))
+        );
+        assert_eq!(
+            doc.get("llm.accounts.anthropic"),
+            Some(&serde_json::json!("model"))
+        );
+        let old_tables: i64 = store.conn().query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name IN ('preset_git_credentials', 'preset_secrets', 'preset_secret_files')",
+            [], |r| r.get(0),
+        ).unwrap();
+        assert_eq!(old_tables, 0);
     }
 
     #[test]
