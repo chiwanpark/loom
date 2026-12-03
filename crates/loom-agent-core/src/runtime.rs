@@ -1,11 +1,8 @@
 use std::sync::{Arc, RwLock};
 
-use std::path::Path;
-
-use loom_config::{AgentConfig, CommentGuardMode, Dirs, SandboxBackend};
+use loom_config::{AgentConfig, CommentGuardMode, Dirs};
 use loom_llm::{Auth, LlmError, LlmProvider, ModelRef, ProviderSet};
 use loom_tools::comments::{self, CommentGuard};
-use loom_tools::sandbox::{LauncherKind, SandboxLauncher, SandboxPolicy, find_bwrap};
 use loom_tools::{BackgroundConfig, BuiltinConfig, Limits, ShellConfig, ToolRegistry};
 
 use crate::models::ModelCatalog;
@@ -31,8 +28,12 @@ impl Runtime {
         auth: &Auth,
         dirs: &Dirs,
         overrides: &[Arc<dyn LlmProvider>],
-        sandbox_exe: Option<&Path>,
     ) -> Result<Self, LlmError> {
+        if config.legacy_sandbox {
+            tracing::warn!(
+                "the sandbox section of the configuration is removed; the agent ignores sandbox.backend and sandbox.network, and uses sandbox.max_output as tools.shell.max_saved_output and sandbox.writable as policy.harmful.allow_paths"
+            );
+        }
         let mut providers = ProviderSet::from_config(&config.llm, auth)?;
         for provider in overrides {
             providers.insert(provider.clone());
@@ -46,7 +47,7 @@ impl Runtime {
                 });
             }
         }
-        let mut tools = ToolRegistry::builtin(builtin_tools(&config, sandbox_exe)?);
+        let mut tools = ToolRegistry::builtin(builtin_tools(&config)?);
         tools.register(Arc::new(SearchWebTool::new(&config.tools.web_search, auth)));
         tools.register(Arc::new(NotesReadTool));
         tools.register(Arc::new(NotesEditTool));
@@ -75,40 +76,7 @@ impl Runtime {
     }
 }
 
-fn sandbox_launcher(
-    config: &AgentConfig,
-    sandbox_exe: Option<&Path>,
-) -> Result<Option<SandboxLauncher>, LlmError> {
-    let sandbox = &config.sandbox;
-    let policy = SandboxPolicy {
-        writable: sandbox.writable.clone(),
-        network: sandbox.network,
-        hidden: Vec::new(),
-    };
-    let unavailable = |message: &str| LlmError::Config {
-        field: "sandbox.backend".into(),
-        message: message.into(),
-    };
-    let kind = match sandbox.backend {
-        SandboxBackend::None => return Ok(None),
-        SandboxBackend::Landlock => LauncherKind::Landlock {
-            exe: sandbox_exe
-                .ok_or_else(|| {
-                    unavailable("landlock needs the loom-agent binary to launch commands")
-                })?
-                .to_path_buf(),
-        },
-        SandboxBackend::Bubblewrap => LauncherKind::Bubblewrap {
-            bwrap: find_bwrap().ok_or_else(|| unavailable("bwrap is not installed"))?,
-        },
-    };
-    Ok(Some(SandboxLauncher { kind, policy }))
-}
-
-pub fn builtin_tools(
-    config: &AgentConfig,
-    sandbox_exe: Option<&Path>,
-) -> Result<BuiltinConfig, LlmError> {
+pub fn builtin_tools(config: &AgentConfig) -> Result<BuiltinConfig, LlmError> {
     let shell = &config.tools.shell;
     let guard = &config.tools.comment_guard;
     let comments = CommentGuard::new(
@@ -138,8 +106,7 @@ pub fn builtin_tools(
                 max_bytes: shell.max_bytes.as_usize(),
             },
             pty: shell.pty,
-            sandbox: sandbox_launcher(config, sandbox_exe)?,
-            max_saved_output: Some(config.sandbox.max_output.as_u64()),
+            max_saved_output: Some(shell.max_saved_output.as_u64()),
             background: shell.background.enabled.then(|| BackgroundConfig {
                 max_jobs: shell.background.max_jobs as usize,
                 max_duration: shell.background.max_duration.map(|d| d.as_duration()),

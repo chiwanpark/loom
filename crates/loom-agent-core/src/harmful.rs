@@ -35,11 +35,10 @@ fn analyzer(
 
 /// Whether a call may harm data outside the workspace, the root `.env`
 /// files, the `.git` directory, or the git history; `Err` gives the reason.
-/// Changes in `writable`, the sandbox's writable paths, are not harmful.
+/// Changes in `config.allow_paths` are not harmful.
 /// Changes by the file tools in `allowed_dirs` are not harmful either.
 pub(crate) fn check(
     config: &HarmfulConfig,
-    writable: &[PathBuf],
     allowed_dirs: &[PathBuf],
     workspace: Arc<Workspace>,
     env: &CommandEnv,
@@ -50,7 +49,7 @@ pub(crate) fn check(
     let text = |name: &str| args.get(name).and_then(Value::as_str);
     if tool == "shell" {
         return match text("command") {
-            Some(command) => analyzer(config, writable, &root, env).analyze(command),
+            Some(command) => analyzer(config, &config.allow_paths, &root, env).analyze(command),
             None => Ok(()),
         };
     }
@@ -72,7 +71,7 @@ pub(crate) fn check(
     if paths.is_empty() {
         return Ok(());
     }
-    let allowed: Vec<PathBuf> = writable.iter().cloned().chain(allowed).collect();
+    let allowed: Vec<PathBuf> = config.allow_paths.iter().cloned().chain(allowed).collect();
     let analyzer = analyzer(config, &allowed, &root, env);
     paths
         .iter()
@@ -94,18 +93,13 @@ mod tests {
         let outside = dir.path().canonicalize().unwrap();
         let cache = outside.join("cache");
         let notes = outside.join("notes");
-        let config = HarmfulConfig::default();
         let env = CommandEnv::default();
         let run = |writable: &[PathBuf], allowed: &[PathBuf], tool: &str, args: Value| {
-            check(
-                &config,
-                writable,
-                allowed,
-                workspace.clone(),
-                &env,
-                tool,
-                &args,
-            )
+            let config = HarmfulConfig {
+                allow_paths: writable.to_vec(),
+                ..HarmfulConfig::default()
+            };
+            check(&config, allowed, workspace.clone(), &env, tool, &args)
         };
         let check = |tool: &str, args: Value| run(&[], &[], tool, args);
         assert!(check("shell", json!({"command": "git reset --hard"})).is_err());

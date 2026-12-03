@@ -55,7 +55,6 @@ pub struct AgentOptions {
     pub http: Option<HttpClient>,
     pub providers: Vec<Arc<dyn LlmProvider>>,
     pub persist: bool,
-    pub sandbox_exe: Option<PathBuf>,
     /// Sees the events of every live session, for exporters.
     pub observer: Option<Arc<dyn SessionObserver>>,
     /// Reports the OpenTelemetry export; without it telemetry is off.
@@ -90,7 +89,6 @@ impl AgentOptions {
             http: None,
             providers: Vec::new(),
             persist: true,
-            sandbox_exe: None,
             observer: None,
             telemetry: None,
             config_path: None,
@@ -111,7 +109,6 @@ struct Inner {
     repository_dirs: Arc<Vec<PathBuf>>,
     auth: Auth,
     overrides: Vec<Arc<dyn LlmProvider>>,
-    sandbox_exe: Option<PathBuf>,
     runtime: RuntimeCell,
     sessions: Mutex<BTreeMap<SessionId, Session>>,
     notices: broadcast::Sender<AgentNotice>,
@@ -231,13 +228,7 @@ impl Agent {
             .unwrap_or_else(|| CredentialStore::in_dir(&data_dir(&options.config, &options.dirs)));
         let auth = Auth::new(store, http);
         let data = data_dir(&options.config, &options.dirs);
-        let runtime = Runtime::build(
-            options.config,
-            &auth,
-            &options.dirs,
-            &options.providers,
-            options.sandbox_exe.as_deref(),
-        )?;
+        let runtime = Runtime::build(options.config, &auth, &options.dirs, &options.providers)?;
         let (notices, _) = broadcast::channel(64);
         let (store, stored) = if options.persist {
             let path = store_path(&data, workspace.root());
@@ -292,7 +283,6 @@ impl Agent {
                 repository_dirs: Arc::new(options.repository_dirs),
                 auth,
                 overrides: options.providers,
-                sandbox_exe: options.sandbox_exe,
                 runtime,
                 sessions: Mutex::new(BTreeMap::new()),
                 notices,
@@ -411,7 +401,6 @@ impl Agent {
             &self.inner.auth,
             &self.inner.dirs,
             &self.inner.overrides,
-            self.inner.sandbox_exe.as_deref(),
         )?;
         self.inner.runtime.replace(runtime);
         self.notify(AgentNotice::ConfigReloaded {

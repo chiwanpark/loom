@@ -16,9 +16,9 @@ pub use agent::{
     HarmfulConfig, InheritEnvironment, InstructionsConfig, LifecycleConfig, LimitsConfig,
     LlmConfig, LogLevel, LoggingConfig, NotesToolConfig, OtlpProtocol, PolicyAction, PolicyConfig,
     PolicyRule, ProviderSetting, ProvidersConfig, ReadToolConfig, ReasoningEffort, RedactionConfig,
-    RelayConfig, SandboxBackend, SandboxConfig, ShellToolConfig, SkillsConfig, SocketConfig,
-    StorageConfig, TasksToolConfig, TelemetryConfig, Temporality, TerminalConfig, ToolsConfig,
-    WebSearchToolConfig, secret_file_path, valid_secret_file_path, valid_variable_name,
+    RelayConfig, ShellToolConfig, SkillsConfig, SocketConfig, StorageConfig, TasksToolConfig,
+    TelemetryConfig, Temporality, TerminalConfig, ToolsConfig, WebSearchToolConfig,
+    secret_file_path, valid_secret_file_path, valid_variable_name,
 };
 pub use claude_code::{ImportedTelemetry, telemetry_from_claude_code};
 pub use client::{AppearanceConfig, CLIENT_CONFIG_FILE, ClientConfig, HostEntry, Theme};
@@ -53,10 +53,12 @@ mod tests {
     fn schema_describes_top_level_sections() {
         let schema = agent_config_schema();
         let properties = schema["properties"].as_object().unwrap();
-        for section in ["relay", "llm", "tools", "policy", "sandbox"] {
+        for section in ["relay", "llm", "tools", "policy"] {
             assert!(properties.contains_key(section), "missing {section}");
         }
         assert!(!properties.contains_key("workspaces"));
+        assert!(!properties.contains_key("sandbox"));
+        assert!(!properties.contains_key("legacy_sandbox"));
         assert_eq!(schema["additionalProperties"], false);
     }
 }

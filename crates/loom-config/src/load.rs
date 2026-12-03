@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::agent::{AgentConfig, PolicyAction};
 use crate::dirs::Dirs;
@@ -64,18 +64,67 @@ fn remove_key(document: &mut Value, key: &str) -> bool {
     removed
 }
 
+fn object_at<'a>(document: &'a mut Value, path: &[&str]) -> Option<&'a mut Map<String, Value>> {
+    let mut value = document;
+    for key in path {
+        if value.is_null() {
+            *value = Value::Object(Map::new());
+        }
+        value = value
+            .as_object_mut()?
+            .entry(*key)
+            .or_insert_with(|| Value::Object(Map::new()));
+    }
+    if value.is_null() {
+        *value = Value::Object(Map::new());
+    }
+    value.as_object_mut()
+}
+
+fn migrate_sandbox(document: &mut Value) -> bool {
+    let Some(sandbox) = document
+        .as_object_mut()
+        .and_then(|map| map.remove("sandbox"))
+    else {
+        return false;
+    };
+    if let Some(max_output) = sandbox.get("max_output").filter(|value| !value.is_null())
+        && let Some(shell) = object_at(document, &["tools", "shell"])
+    {
+        shell
+            .entry("max_saved_output")
+            .or_insert_with(|| max_output.clone());
+    }
+    if let Some(Value::Array(writable)) = sandbox.get("writable")
+        && !writable.is_empty()
+        && let Some(harmful) = object_at(document, &["policy", "harmful"])
+    {
+        let paths = harmful
+            .entry("allow_paths")
+            .or_insert_with(|| Value::Array(Vec::new()));
+        if paths.is_null() {
+            *paths = Value::Array(Vec::new());
+        }
+        if let Some(paths) = paths.as_array_mut() {
+            paths.extend(writable.iter().cloned());
+        }
+    }
+    true
+}
+
 pub fn strip_managed_sections(text: &str) -> Result<(String, Vec<&'static str>), ConfigError> {
     let mut document: Value = serde_saphyr::from_str(text).map_err(|err| ConfigError::Parse {
         origin: "agent.yaml".to_string(),
         message: err.to_string(),
     })?;
+    let migrated = migrate_sandbox(&mut document);
     let removed: Vec<&'static str> = MANAGED_SECTIONS
         .iter()
         .chain(ORACLE_SECTIONS)
         .copied()
         .filter(|key| remove_key(&mut document, key))
         .collect();
-    if removed.is_empty() {
+    if removed.is_empty() && !migrated {
         return Ok((text.to_owned(), removed));
     }
     let yaml = serde_saphyr::to_string(&document).map_err(|err| ConfigError::Parse {
@@ -101,6 +150,23 @@ pub(crate) fn parse_yaml<T: serde::de::DeserializeOwned + Default>(
     }
 }
 
+fn parse_agent_yaml(text: &str, origin: &str) -> Result<AgentConfig, ConfigError> {
+    let parse_error = |message: String| ConfigError::Parse {
+        origin: origin.to_string(),
+        message,
+    };
+    let mut document: Value =
+        serde_saphyr::from_str(text).map_err(|err| parse_error(err.to_string()))?;
+    if !migrate_sandbox(&mut document) {
+        return parse_yaml(text, origin);
+    }
+    let yaml = serde_saphyr::to_string(&document).map_err(|err| parse_error(err.to_string()))?;
+    let mut config: AgentConfig =
+        serde_saphyr::from_str(&yaml).map_err(|err| parse_error(err.to_string()))?;
+    config.legacy_sandbox = true;
+    Ok(config)
+}
+
 impl AgentConfig {
     pub fn load(path: &Path, dirs: &Dirs) -> Result<Self, ConfigError> {
         match std::fs::read_to_string(path) {
@@ -118,7 +184,7 @@ impl AgentConfig {
     }
 
     pub fn parse(text: &str, origin: &str, dirs: &Dirs) -> Result<Self, ConfigError> {
-        let mut config: Self = parse_yaml(text, origin)?;
+        let mut config = parse_agent_yaml(text, origin)?;
         config.expand_paths(&dirs.home);
         config.validate(origin)?;
         for (key, used) in [
@@ -148,7 +214,7 @@ impl AgentConfig {
             origin: origin.to_string(),
             message: err.to_string(),
         })?;
-        let mut config: Self = parse_yaml(text, origin)?;
+        let mut config = parse_agent_yaml(text, origin)?;
         if let Some(key) = MANAGED_SECTIONS.iter().find(|key| has_key(&document, key)) {
             return Err(ConfigError::invalid(
                 origin,
@@ -400,6 +466,42 @@ mod tests {
     fn rejects_removed_workspace_section() {
         let err = parse("workspaces:\n- path: ~/x\n").unwrap_err();
         assert!(matches!(err, ConfigError::Parse { .. }), "{err:?}");
+    }
+
+    #[test]
+    fn moves_the_removed_sandbox_section() {
+        let text = "sandbox:\n  backend: landlock\n  network: false\n  writable: [~/.cache]\n  max_output: 2MiB\npolicy:\n  harmful:\n    allow_paths: [/opt/a]\n";
+        let config = parse(text).unwrap();
+        assert!(config.legacy_sandbox);
+        assert_eq!(config.tools.shell.max_saved_output, ByteSize::mib(2));
+        assert_eq!(
+            config.policy.harmful.allow_paths,
+            [PathBuf::from("/opt/a"), PathBuf::from("/home/u/.cache")]
+        );
+
+        let text = "tools:\n  shell:\n    max_saved_output: 3MiB\nsandbox:\n  max_output: 2MiB\n";
+        let config = AgentConfig::parse_preset(text, "p", &dirs()).unwrap();
+        assert!(config.legacy_sandbox);
+        assert_eq!(config.tools.shell.max_saved_output, ByteSize::mib(3));
+
+        let config = parse("sandbox:\n  backend: none\n").unwrap();
+        assert!(config.legacy_sandbox);
+        assert_eq!(config.policy.harmful.allow_paths, Vec::<PathBuf>::new());
+        assert!(!parse("").unwrap().legacy_sandbox);
+
+        let (yaml, removed) = strip_managed_sections("sandbox:\n  writable: [~/.cache]\n").unwrap();
+        assert!(removed.is_empty());
+        let document: Value = serde_saphyr::from_str(&yaml).unwrap();
+        assert_eq!(
+            document,
+            serde_json::json!({"policy": {"harmful": {"allow_paths": ["~/.cache"]}}})
+        );
+    }
+
+    #[test]
+    fn harmful_allow_paths_must_be_absolute() {
+        let err = parse("policy:\n  harmful:\n    allow_paths: [cache]\n").unwrap_err();
+        assert!(matches!(err, ConfigError::Invalid { .. }), "{err:?}");
     }
 
     #[test]

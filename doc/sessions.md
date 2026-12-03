@@ -30,9 +30,9 @@ The Android app has the same **Queue** and **Steer** buttons.
 
 The agent can run a command in the background as a job, for example a server, a long build, or a long test run. Then it continues with its work while the job runs.
 
-The model starts a job with `background: true` in a call of the `shell` tool. The policy, the [harmful check](policy.md#harmful-tool-calls), the sandbox, and the environment are the same as for other shell commands. The call returns immediately with the ID of the job and the path of its log file. If the job ends in the first two seconds, the call returns its result as a usual command does.
+The model starts a job with `background: true` in a call of the `shell` tool. The policy, the [harmful check](policy.md#harmful-tool-calls), and the environment are the same as for other shell commands. The call returns immediately with the ID of the job and the path of its log file. If the job ends in the first two seconds, the call returns its result as a usual command does.
 
-The output of a job goes to its log file. The agent hides secret values in the log, as it does in other output. A log file has the same size limit as other saved output (`sandbox.max_output`).
+The output of a job goes to its log file. The agent hides secret values in the log, as it does in other output. A log file has the same size limit as other saved output (`tools.shell.max_saved_output`).
 
 When a job ends, the agent tells the session. The message has the exit code and the last lines of the output:
 

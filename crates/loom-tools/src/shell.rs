@@ -17,7 +17,6 @@ use crate::env::{Redactor, StreamRedactor};
 use crate::error::{Result, ToolError};
 use crate::jobs::{JOB_STARTED_PREFIX, JOB_STATUS_TOOL, JOB_STOP_TOOL, JobSpawn, job_report};
 use crate::pty::{PtyExit, PtyProcess, PtySpawn};
-use crate::sandbox::SandboxLauncher;
 use crate::tool::{
     OutputChunk, OutputStream, Risk, Tool, ToolContext, ToolDetails, ToolOutput, ToolSpec,
     lenient_opt_u64, parse_args,
@@ -38,7 +37,6 @@ pub struct ShellConfig {
     pub spill_dir: PathBuf,
     pub limits: Limits,
     pub pty: bool,
-    pub sandbox: Option<SandboxLauncher>,
     pub max_saved_output: Option<u64>,
     pub background: Option<BackgroundConfig>,
 }
@@ -70,7 +68,6 @@ impl Default for ShellConfig {
                 PathBuf::from("/bin/sh")
             },
             default_timeout: None,
-            sandbox: None,
             max_saved_output: None,
             background: None,
             spill_dir: std::env::temp_dir(),
@@ -90,26 +87,8 @@ impl ShellTool {
         Self { config }
     }
 
-    fn argv(&self, ctx: &ToolContext, command: &str) -> (PathBuf, Vec<OsString>) {
-        let shell_argv: Vec<OsString> = vec![
-            self.config.shell.clone().into_os_string(),
-            "-c".into(),
-            command.into(),
-        ];
-        match &self.config.sandbox {
-            Some(launcher) => {
-                let mut launcher = launcher.clone();
-                launcher
-                    .policy
-                    .writable
-                    .insert(0, ctx.workspace.root().to_path_buf());
-                if let Some(env) = &ctx.env {
-                    launcher.policy.hidden.extend(env.protected.iter().cloned());
-                }
-                launcher.argv(&shell_argv)
-            }
-            None => (self.config.shell.clone(), shell_argv[1..].to_vec()),
-        }
+    fn argv(&self, command: &str) -> (PathBuf, Vec<OsString>) {
+        (self.config.shell.clone(), vec!["-c".into(), command.into()])
     }
 }
 
@@ -134,7 +113,7 @@ impl ShellTool {
             .jobs
             .as_ref()
             .ok_or_else(|| ToolError::failed("background jobs are not available here"))?;
-        let (program, args) = self.argv(ctx, command);
+        let (program, args) = self.argv(command);
         let started = scope.jobs.start(JobSpawn {
             session: scope.session.clone(),
             command: command.to_string(),
@@ -268,7 +247,7 @@ impl Tool for ShellTool {
         if self.config.pty {
             return self.call_pty(ctx, &args.command, timeout, started).await;
         }
-        let (program, argv) = self.argv(ctx, &args.command);
+        let (program, argv) = self.argv(&args.command);
         let mut command = Command::new(&program);
         if let Some(env) = &ctx.env {
             command.env_clear().envs(env.vars.iter().cloned());
@@ -359,7 +338,7 @@ impl ShellTool {
         timeout: Option<Duration>,
         started: Instant,
     ) -> Result<ToolOutput> {
-        let (program, argv) = self.argv(ctx, command);
+        let (program, argv) = self.argv(command);
         let mut env: Vec<(OsString, OsString)> = ctx
             .env
             .as_ref()
