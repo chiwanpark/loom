@@ -29,11 +29,13 @@ pub struct AgentConfig {
     pub environment: EnvironmentConfig,
     #[serde(skip_serializing_if = "GitConfig::is_default")]
     pub git: GitConfig,
-    pub sandbox: SandboxConfig,
     pub context: ContextConfig,
     pub limits: LimitsConfig,
     pub logging: LoggingConfig,
     pub telemetry: TelemetryConfig,
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub legacy_sandbox: bool,
 }
 
 impl Default for AgentConfig {
@@ -53,11 +55,11 @@ impl Default for AgentConfig {
             policy: PolicyConfig::default(),
             environment: EnvironmentConfig::default(),
             git: GitConfig::default(),
-            sandbox: SandboxConfig::default(),
             context: ContextConfig::default(),
             limits: LimitsConfig::default(),
             logging: LoggingConfig::default(),
             telemetry: TelemetryConfig::default(),
+            legacy_sandbox: false,
         }
     }
 }
@@ -304,6 +306,7 @@ pub struct ShellToolConfig {
     pub max_lines: usize,
     pub max_bytes: ByteSize,
     pub pty: bool,
+    pub max_saved_output: ByteSize,
     pub background: BackgroundJobsConfig,
 }
 
@@ -315,6 +318,7 @@ impl Default for ShellToolConfig {
             max_lines: 2000,
             max_bytes: ByteSize::kib(50),
             pty: false,
+            max_saved_output: ByteSize::mib(1),
             background: BackgroundJobsConfig::default(),
         }
     }
@@ -410,6 +414,7 @@ impl Default for PolicyConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct HarmfulConfig {
     pub deny_paths: Vec<String>,
+    pub allow_paths: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -522,35 +527,6 @@ impl GitConfig {
     fn is_default(&self) -> bool {
         *self == Self::default()
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(default, deny_unknown_fields)]
-pub struct SandboxConfig {
-    pub backend: SandboxBackend,
-    pub network: bool,
-    pub writable: Vec<PathBuf>,
-    pub max_output: ByteSize,
-}
-
-impl Default for SandboxConfig {
-    fn default() -> Self {
-        Self {
-            backend: SandboxBackend::None,
-            network: true,
-            writable: Vec::new(),
-            max_output: ByteSize::mib(1),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum SandboxBackend {
-    #[default]
-    None,
-    Landlock,
-    Bubblewrap,
 }
 
 /// The context window when neither the config nor the provider gives one.
@@ -797,7 +773,7 @@ impl AgentConfig {
         self.storage.data_dir.iter_mut().for_each(expand);
         self.lifecycle.default_workspace.iter_mut().for_each(expand);
         self.terminal.shell.iter_mut().for_each(expand);
-        self.sandbox.writable.iter_mut().for_each(expand);
+        self.policy.harmful.allow_paths.iter_mut().for_each(expand);
         self.skills.paths.iter_mut().for_each(expand);
         self.tools.allowed_dirs.iter_mut().for_each(expand);
         expand(&mut self.tools.shell.program);
@@ -828,6 +804,14 @@ impl AgentConfig {
                 return Err(invalid(
                     &format!("tools.allowed_dirs[{index}]"),
                     format!("{} must be an absolute path", dir.display()),
+                ));
+            }
+        }
+        for (index, path) in self.policy.harmful.allow_paths.iter().enumerate() {
+            if !path.is_absolute() {
+                return Err(invalid(
+                    &format!("policy.harmful.allow_paths[{index}]"),
+                    format!("{} must be an absolute path", path.display()),
                 ));
             }
         }
@@ -1015,9 +999,9 @@ impl AgentConfig {
 
         self.environment.validate(origin)?;
 
-        if self.sandbox.max_output.as_u64() == 0 {
+        if self.tools.shell.max_saved_output.as_u64() == 0 {
             return Err(invalid(
-                "sandbox.max_output",
+                "tools.shell.max_saved_output",
                 "must be greater than zero".into(),
             ));
         }

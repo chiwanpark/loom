@@ -43,8 +43,7 @@ pub struct CommandEnv {
     /// Hides the secret values in the command's output.
     pub redactor: Redactor,
     /// Files with secret values, such as the env file: the read tool hides
-    /// their values, the write and edit tools refuse them, and the bubblewrap
-    /// sandbox hides them from commands.
+    /// their values, and the write and edit tools refuse them.
     pub protected: Vec<PathBuf>,
     /// Names of variables whose values the read tool shows in protected files.
     pub shown: HashSet<String>,

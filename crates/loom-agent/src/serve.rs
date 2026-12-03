@@ -100,7 +100,6 @@ pub async fn serve(options: ServeOptions) -> anyhow::Result<i32> {
     let (telemetry, report) = start_telemetry(&config, &instance, &workspace, user);
     let mut options = AgentOptions::new(&workspace, config, dirs.clone());
     options.config_path = Some(config_path.clone());
-    options.sandbox_exe = std::env::current_exe().ok();
     options.credentials = credentials;
     options.config_loader = config_loader;
     options.repository_dirs = repository_dirs;

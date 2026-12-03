@@ -25,7 +25,6 @@ loom-agent config schema   # show the JSON Schema
 | `policy` | Tells if the agent runs a tool call, refuses it, or asks for your approval. See [Policy and harmful tool calls](policy.md). |
 | `environment` | The environment variables of shell commands and terminals, and the env file with secrets. See [Environment variables and secrets](environment.md). In a preset, `secrets` gives the secret of the oracle for each variable, and `secret_files` gives the secret of the oracle for each file. |
 | `git` | `credentials` names the Git credentials of the oracle that a codespace can use. See [Presets](oracle.md#presets). |
-| `sandbox` | Confines shell commands with `landlock` or `bubblewrap`. It is off by default. It can also block the network and add writable paths. Changes in the writable paths are not [harmful](policy.md#harmful-tool-calls), also when the sandbox is off. |
 | `context` | The limits of tool output, and when to compact a long conversation. |
 | `limits` | See [Limits](#limits). |
 | `instructions` | More instructions for the model. The agent also adds the `AGENTS.md` files of the workspace. |
@@ -33,6 +32,8 @@ loom-agent config schema   # show the JSON Schema
 | `telemetry` | OpenTelemetry (OTLP) export of metrics and events. It is off by default. See [Telemetry](telemetry.md). |
 
 The agent of a codespace sets `allowed_roots`, `socket`, `storage`, `lifecycle`, and `relay` itself.
+
+Loom does not have the `sandbox` section any more. The agent still reads a file with this section and writes a warning in its log. It uses `sandbox.max_output` as `tools.shell.max_saved_output` and adds `sandbox.writable` to `policy.harmful.allow_paths`. It ignores `sandbox.backend` and `sandbox.network`. Remove the section from the file.
 
 ### Model providers
 
@@ -80,6 +81,7 @@ llm:
 | --- | --- |
 | Output limits | The output limits of the `read` and `shell` tools. |
 | Shell | The shell program of the `shell` tool. |
+| `shell.max_saved_output` | The maximum size of the output that the `shell` tool saves to a file when the output is larger than the output limits. This is also the maximum size of the log file of a background job. The default is 1 MiB. |
 | `shell.background` | The [background jobs](sessions.md#background-jobs) of the `shell` tool. `enabled` turns them on or off. The default is on. `max_jobs` is the maximum number of jobs that run at the same time in the agent. The default is 8. `max_duration` stops a job that runs longer, for example `1h`. By default, there is no limit. A `timeout` in the tool call replaces `max_duration` for that job. |
 | `search_web` | The model, the source limits, and the timeout of the `search_web` tool. |
 | `notes.max_bytes` | The maximum size of the [notes](sessions.md#notes-and-tasks). The default is 64 KiB. |
@@ -89,7 +91,7 @@ llm:
 
 The `search_web` tool uses an OpenAI model to search the web. It needs the `openai-codex` sign-in. Without this sign-in, the model cannot use the tool.
 
-`allowed_dirs` lets the `read`, `edit`, and `write` tools read and change files outside the workspace, for example in `~/notes`. Each path must be absolute or start with `~`. The system prompt shows these directories. The policy still applies to each tool call. The sandbox of shell commands does not change.
+`allowed_dirs` lets the `read`, `edit`, and `write` tools read and change files outside the workspace, for example in `~/notes`. Each path must be absolute or start with `~`. The system prompt shows these directories. The policy still applies to each tool call.
 
 ### Limits
 

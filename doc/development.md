@@ -13,7 +13,7 @@
 | `loom-incus` | A client for the REST API of Incus, over the local socket or HTTPS with a client certificate. The feature `fake` adds a fake Incus server for tests. |
 | `loom-agent-core` | The agent core. |
 | `loom-llm` | The model providers. |
-| `loom-tools` | The tools and the sandbox. |
+| `loom-tools` | The tools. |
 | `loom-proto` | The wire protocol. |
 | `loom-transport` | The transports. |
 | `loom-client` | The client library for agents and the oracle control service. |

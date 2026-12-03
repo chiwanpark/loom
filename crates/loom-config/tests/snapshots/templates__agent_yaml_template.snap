@@ -26,6 +26,7 @@ tools:
     max_lines: 2000
     max_bytes: 50KiB
     pty: false
+    max_saved_output: 1MiB
     background:
       enabled: true
       max_jobs: 8
@@ -53,17 +54,13 @@ policy:
     action: allow
   harmful:
     deny_paths: []
+    allow_paths: []
 environment:
   inherit: all
   ignore_default_excludes: false
   env_file: .env
   redaction:
     enabled: true
-sandbox:
-  backend: none
-  network: true
-  writable: []
-  max_output: 1MiB
 context:
   max_tool_output_tokens: 8000
   compaction_threshold: 0.8

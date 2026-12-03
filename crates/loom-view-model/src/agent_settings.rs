@@ -142,6 +142,13 @@ pub const SECTIONS: &[Section] = &[
                 "./infra/production",
                 "Changes to these paths are always harmful. One path on each line.",
             ),
+            hint(
+                "policy.harmful.allow_paths",
+                "Allowed paths",
+                Kind::List,
+                "~/.cache",
+                "Changes in these paths are not harmful. One path on each line.",
+            ),
         ],
     },
     Section {
@@ -226,6 +233,12 @@ pub const SECTIONS: &[Section] = &[
                 "Shell: run commands in a pseudo-terminal",
                 Kind::Check,
                 "",
+            ),
+            field(
+                "tools.shell.max_saved_output",
+                "Shell: maximum saved output",
+                Kind::Size,
+                "The size limit of the full output that the agent saves to a file, and of a job log.",
             ),
             field(
                 "tools.shell.background.enabled",
@@ -408,28 +421,6 @@ pub const SECTIONS: &[Section] = &[
             Kind::Credentials,
             "",
         )],
-    },
-    Section {
-        id: "sandbox",
-        title: "Sandbox",
-        help: "Confines shell commands. Changes in the writable paths are not harmful, also when the sandbox is off.",
-        fields: &[
-            field(
-                "sandbox.backend",
-                "Backend",
-                Kind::Choice(&["none", "landlock", "bubblewrap"]),
-                "",
-            ),
-            field("sandbox.network", "Allow the network", Kind::Check, ""),
-            hint(
-                "sandbox.writable",
-                "Writable paths",
-                Kind::List,
-                "~/.cache",
-                "One path on each line.",
-            ),
-            field("sandbox.max_output", "Maximum output", Kind::Size, ""),
-        ],
     },
     Section {
         id: "context",

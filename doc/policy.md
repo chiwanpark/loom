@@ -53,7 +53,7 @@ These calls can be harmful:
 These changes are not harmful:
 
 - Changes in the temporary directories: `/tmp`, `/var/tmp`, and `$TMPDIR`.
-- Changes in `sandbox.writable`.
+- Changes in `policy.harmful.allow_paths`.
 - Changes by the `edit` and `write` tools in `tools.allowed_dirs`. Changes by shell commands in these directories are harmful.
 - Changes to `/dev/null` and to the standard streams. The deletion of these files is harmful.
 
@@ -64,13 +64,12 @@ policy:
   default: allow
   harmful:
     deny_paths: [./infra/production]  # paths whose changes are always harmful
-sandbox:
-  writable: [~/.cargo, ~/scratch]    # paths whose changes are not harmful
+    allow_paths: [~/.cargo, ~/scratch] # paths whose changes are not harmful
 ```
 
-The paths in `sandbox.writable` must be absolute or start with `~`. In a writable path, changes to `.env` and `.git` paths and the deletion of `/dev/null` are not harmful.
+The paths in `allow_paths` must be absolute or start with `~`. In an allowed path, changes to `.env` and `.git` paths and the deletion of `/dev/null` are not harmful.
 
-The paths in `deny_paths` can be absolute, start with `~`, or be relative to the workspace. `deny_paths` has priority over `sandbox.writable` and over the workspace. Changes to the parent directories of a denied path are also harmful. This also applies to glob patterns that can include a denied path.
+The paths in `deny_paths` can be absolute, start with `~`, or be relative to the workspace. `deny_paths` has priority over `allow_paths` and over the workspace. Changes to the parent directories of a denied path are also harmful. This also applies to glob patterns that can include a denied path.
 
 ### How the check works
 
@@ -80,4 +79,4 @@ The paths in `deny_paths` can be absolute, start with `~`, or be relative to the
 - It does not examine heredoc bodies, quoted text, and shell comments.
 - If it cannot find the path of a target, such as `$(...)`, the call can be harmful.
 
-The check is not a sandbox. It cannot find all harmful commands, for example commands in a script file. To confine commands, also use `sandbox`.
+The check is not a sandbox. It cannot find all harmful commands, for example commands in a script file.

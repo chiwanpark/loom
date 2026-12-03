@@ -53,7 +53,6 @@ The agent also protects the env file:
 
 - The `read` tool shows the env file with hidden values.
 - The `write` and `edit` tools cannot change the env file. Only you can change it.
-- With the `bubblewrap` sandbox, commands cannot read the env file.
 
 The agent shows warnings in these conditions:
 
@@ -68,10 +67,7 @@ To turn off the redaction and the protection of the env file, set `redaction.ena
 
 ## Limits of the redaction
 
-The redaction does not find all secrets. For example, a command can show a value in reverse order, or send it over the network. Thus, follow these rules:
-
-- Give the agent credentials with the least privileges.
-- If commands do not need the network, set `sandbox.network: false`.
+The redaction does not find all secrets. For example, a command can show a value in reverse order, or send it over the network. Thus, give the agent credentials with the least privileges.
 
 ## Secret files
 
