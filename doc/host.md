@@ -2,7 +2,7 @@
 
 A host runs the codespaces of the oracle. The daemon `loom-host` connects out to the oracle and starts, stops, and deletes the codespaces of the host.
 
-A workspace has one or more repositories and can have persistent volumes. A codespace is an Incus container. In the container, the agent clones the repositories with the Git credentials of its preset, makes the branch of the codespace (`loom/<codespace>` if the client gives no name) in each clone, and registers with the relay of the oracle. Clients connect to the agent through this relay, or over SSH.
+A workspace has one or more repositories and can have persistent volumes. A codespace is an Incus container. In the container, the agent clones the repositories with the Git credentials of its workspace, makes the branch of the codespace (`loom/<codespace>` if the client gives no name) in each clone, and registers with the relay of the oracle. Clients connect to the agent through this relay, or over SSH.
 
 Prebuilt binaries of `loom-host` and `loom-agent` are on the [releases page](https://github.com/chiwanpark/loom/releases). Or build them from source:
 
@@ -205,18 +205,16 @@ Configure the oracle on the settings pages of the desktop client (see [Oracle se
 
 1. Add a Git provider and a Git credential on **Git providers**.
 2. Add a model account on **Models**.
-3. Create a preset on **Presets** whose `agent.yaml` names the model account and Git credentials:
+3. Create a preset on **Presets** whose `agent.yaml` names the model account:
 
 ```yaml
 llm:
   default_model: anthropic/claude-sonnet-4-5
   accounts:
     anthropic: work
-git:
-  credentials: [acme-token]
 ```
 
-4. Create a workspace with its host and repositories on **Workspaces**.
+4. Create a workspace with its host and repositories on **Workspaces**. Under **Access**, select the Git credential. Under **Defaults**, select the preset.
 5. Click **+** in the header of the Codespaces panel (or in the Android app), and select the workspace to start a codespace.
 
 You can give a first message when you create the codespace: the agent starts a session with it when the codespace is ready, without a connected client.
@@ -259,7 +257,7 @@ In a codespace, `loom-agent serve --managed` runs the agent:
 
 1. The bootstrap file `~/.config/loom/bootstrap.json` of the agent contains a one-time link for this codespace.
 2. The agent makes its keys and pairs with the oracle. Then it deletes the bootstrap file. It keeps the address of the oracle in `managed.json` in its data directory, so it can start again without the link.
-3. The agent sets up Git for the providers of the preset, clones each repository, and makes the branch of the codespace in each clone. The branch is `loom/<codespace>` if the client gives no name.
+3. The agent sets up Git for the providers of the workspace, clones each repository, and makes the branch of the codespace in each clone. The branch is `loom/<codespace>` if the client gives no name.
 4. The agent runs the setup script of each repository in the sequence of the workspace. See [Repository setup](#repository-setup).
 5. The agent writes the agent configuration of its preset and gets the model credentials from the oracle. See [Agent configuration in a codespace](oracle.md#agent-configuration-in-a-codespace). If the configuration is not valid, the codespace fails.
 6. The agent accepts the keys of the devices of the oracle. It also gets the push token of each device, so it can send notifications to the Android app through the relay of the oracle. When you pair or revoke a device, or a device sets a new push token, the agent gets the change.
@@ -276,7 +274,7 @@ A codespace of an earlier version keeps its clones in `/workspaces/<workspace>/<
 
 The Git setup of a codespace is in the data directory of the agent (`~/.local/share/loom/git`). The global Git configuration of the user includes the file `git/config`:
 
-- For each provider with a credential in the preset, `loom-agent git-credential` is the only credential helper. It asks the agent through the socket `git/credential.sock`, and the agent asks the oracle.
+- For each provider with a credential in the workspace, `loom-agent git-credential` is the only credential helper. It asks the agent through the socket `git/credential.sock`, and the agent asks the oracle.
 - Each clone has the Git name and email of its provider in its own configuration. Other clones of a provider get them through `includeIf "hasconfig:remote.*.url:…"`.
 - The agent writes the token for `gh` of each provider into `~/.config/gh/hosts.yml`. It keeps the hosts that it did not write.
 
@@ -286,7 +284,7 @@ When the oracle sends `git_changed`, the agent writes these files again.
 
 A repository can have the setup script `.loom/setup.sh` for its codespaces. The agent runs it with `bash` after the clone, as the user `dev` in the directory of the clone. The setup of the host image runs before, as root. See [The codespace image](#the-codespace-image).
 
-The script gets the environment of the agent and the secrets of the preset. It can run for up to 45 minutes. The agent runs it one time for each clone. It does not run it again after a restart, also when it failed.
+The script gets the environment of the agent and the secrets of the workspace. It can run for up to 45 minutes. The agent runs it one time for each clone. It does not run it again after a restart, also when it failed.
 
 If the script fails, the codespace does not fail, so that you can examine the problem in it. The progress of the codespace shows the failure. The output of the script of each repository is in `~/.local/share/loom/setup/<directory>.log` in the codespace.
 

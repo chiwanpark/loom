@@ -71,25 +71,18 @@ The redaction does not find all secrets. For example, a command can show a value
 
 ## Secret files
 
-Some CLIs read their credentials from a file, for example `kubectl` reads `~/.kube/config` and `lakectl` reads `~/.lakectl.yaml`. A preset can give such files from the secrets of the oracle:
+Some CLIs read their credentials from a file, for example `kubectl` reads `~/.kube/config` and `lakectl` reads `~/.lakectl.yaml`. The access of a workspace can give such files from the secrets of the oracle. Add them under **Secret files** in the access of the workspace. See [Workspace access](oracle.md#workspace-access).
 
-```yaml
-environment:
-  secret_files:
-    ~/.kube/config: kubeconfig
-    ~/.lakectl.yaml: lakectl
-```
-
-Each key is the path of a file, and each value is the name of a secret. The path starts with `~/` (the home directory of the codespace) or `/`. It cannot have `.` or `..` in it.
+Each file has a path and the name of a secret. The path starts with `~/` (the home directory of the codespace) or `/`. It cannot have `.` or `..` in it.
 
 The agent writes the files in these conditions:
 
 - When the codespace starts, before the setup scripts of the repositories run. Thus the setup scripts can use the files.
-- When the preset or a secret of the preset changes.
+- When the secret files of the workspace or the value of one of their secrets changes.
 
-The agent writes each file with mode 0600, and makes the directories of the file. When you remove a file from the preset, the agent deletes the file. When the agent writes a file again, the changes in it are lost, for example a context that `kubectl config use-context` set.
+The agent writes each file with mode 0600, and makes the directories of the file. When you remove a file from the workspace, the agent deletes the file. When the agent writes a file again, the changes in it are lost, for example a context that `kubectl config use-context` set.
 
-The agent does not write files in its own configuration and data directories, `~/.config/loom` and `~/.local/share/loom`. A preset with such a path makes the codespace fail.
+The agent does not write files in its own configuration and data directories, `~/.config/loom` and `~/.local/share/loom`. A secret file with such a path makes the codespace fail.
 
 Commands can read the files. The agent protects them in these ways:
 
@@ -108,6 +101,6 @@ When a file changes, for example when a CLI writes it, the agent reads it again.
 
 ## Environment in a codespace
 
-In a codespace, the systemd service of the agent loads `/etc/loom/environment`, which comes from the environment configuration of the host. The secrets of the preset go into `~/.local/share/loom/secrets.env`, which the agent reads as its env file. See [Presets](oracle.md#presets) and [The codespace image](host.md#the-codespace-image).
+In a codespace, the systemd service of the agent loads `/etc/loom/environment`, which comes from the environment of the workspace. The secret variables of the workspace go into `~/.local/share/loom/secrets.env`, which the agent reads as its env file. See [Workspace access](oracle.md#workspace-access) and [The codespace image](host.md#the-codespace-image).
 
-The secret files of the preset go to their paths. See [Secret files](#secret-files).
+The secret files of the workspace go to their paths. See [Secret files](#secret-files).

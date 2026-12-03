@@ -224,34 +224,26 @@ When the oracle saves a credential, it reads the user and the expiry date of the
 
 A preset is an agent configuration with a name. It has an `agent.yaml` file, an optional `AGENTS.md`, and a selection of the skills of the oracle. The oracle validates the preset when you save it.
 
-The YAML file can name credentials of the oracle:
+The YAML file can name model accounts of the oracle:
 
 ```yaml
 llm:
   default_model: anthropic/claude-sonnet-4-5
   accounts:
     anthropic: work
-git:
-  credentials: [ghe-work, github-personal]
-environment:
-  secrets:
-    NPM_TOKEN: npm-work
-  secret_files:
-    ~/.kube/config: kubeconfig
 ```
 
 - `llm.accounts` gives the model account of each provider. A codespace can use only the providers that have an account. The account must be of the same provider.
-- `git.credentials` is a list of Git credential names.
-- `environment.secrets` gives the secret of each environment variable. Two variables can use the same secret.
-- `environment.secret_files` gives the secret of each file, for example the configuration file of a CLI. See [Secret files](environment.md#secret-files).
 
-All names must exist when you save the preset. The oracle refuses to delete a model account, a Git credential, or a secret while a preset uses it.
+All names must exist when you save the preset. The oracle refuses to delete a model account while a preset uses it.
+
+A preset cannot set `git.credentials`, `environment.secrets`, or `environment.secret_files`. Set the Git credentials and the secrets in the access of the workspace. See [Workspace access](#workspace-access).
 
 The agent sets some sections itself: `allowed_roots`, `socket`, `storage`, `lifecycle`, `relay.enabled`, `relay.url`, and `environment.env_file`. A preset with one of these sections is not valid. In a preset, the default of `policy.default` is `allow`, because the codespace is the sandbox. The file can set `policy.default: ask`.
 
 A preset selects skills by their names. The skills must exist on the oracle when you save the preset. See [Skills](#skills). A preset cannot set `skills.paths`. A preset that an earlier version saved with `skills.paths` keeps working, but the oracle refuses to save it again until you remove `skills.paths`.
 
-When a preset, a model account, a secret, or a skill of a preset changes, the oracle sends `config_changed` with the names of the presets. The codespaces of these presets read the new configuration. New sessions use it at once.
+When a preset, a model account, or a skill of a preset changes, the oracle sends `config_changed` with the names of the presets. When the secrets of a workspace change, or the value of a secret that a workspace uses changes, the oracle sends `config_changed` with the names of the workspaces. The codespaces of these presets and workspaces read the new configuration. New sessions use it at once.
 
 ### Skills
 
@@ -274,19 +266,19 @@ A codespace never gets a refresh token. The agent asks the oracle for an access 
 
 ### Git in a codespace
 
-For each repository, the codespace uses the credential of the preset with the smallest scope that matches. If two credentials have the same scope, the first in the list wins.
+For each repository, the codespace uses the Git credential of the workspace with the smallest scope that matches. If two credentials have the same scope, the first in the list wins. See [Workspace access](#workspace-access).
 
 The codespace configures Git for each provider:
 
 - The Git credential helper asks the oracle for the token of each repository when Git needs it. Git does not keep the token.
 - `gh` uses the credential of the first repository of the provider. The codespace writes this token to the configuration file of `gh`.
-- The Git name and email come from the provider. If the provider has no name, the codespace uses the login of the credential. If the provider is github.com and has no email, the codespace uses the noreply address of the login. For other providers, set the email on the provider. When the codespace has no email for a provider, the oracle shows a warning.
+- The Git name and email come from the provider. If the provider has no name, the codespace uses the login of the credential. If the provider is github.com and has no email, the codespace uses the noreply address of the login. For other providers, set the email on the provider. When the codespace has no email for a provider, the oracle shows a warning when you save the workspace.
 
-When a provider, a credential, or a preset changes, the oracle sends `git_changed` to the codespaces. They read the new setup.
+When a provider, a credential, or the Git credentials of a workspace change, the oracle sends `git_changed` to the codespaces. They read the new setup.
 
 ### Agent configuration in a codespace
 
-The agent of a codespace writes its preset to these files:
+The agent of a codespace writes its preset and the secrets of its workspace to these files:
 
 - `agent.yaml` goes to `~/.config/loom/agent.yaml`, and `AGENTS.md` goes to `~/.config/loom/AGENTS.md`.
 - The skills go to `~/.config/loom/skills/`.
@@ -311,6 +303,20 @@ A workspace can have a default preset, a default number of CPUs, and a default m
 - The new codespace dialogs start with the defaults of the workspace. For a value that the workspace does not set, they use the value of the last codespace of the workspace. Each new codespace must select a preset.
 
 When you save a workspace, the oracle checks that the preset exists and that the limits fit the host. The oracle does this check again when the host of the workspace changes. You cannot delete a preset while a workspace uses it as its default.
+
+## Workspace access
+
+The access of a workspace gives its codespaces Git credentials and secrets of the oracle. All codespaces of the workspace use the same access, with each preset. Set the access in the **Access** section of the workspace form of the desktop client, or under **Access (optional)** in the **New workspace** screen of the Android app.
+
+- **Git credentials** is a list of Git credential names. See [Git in a codespace](#git-in-a-codespace).
+- **Secret variables** gives the secret of each environment variable. Two variables can use the same secret.
+- **Secret files** gives the secret of each file, for example the configuration file of a CLI. See [Secret files](environment.md#secret-files).
+
+All names must exist when you save the workspace. When you save a workspace, the oracle shows warnings, for example for a repository that has no Git credential, or for a Git provider that has no email. The oracle refuses to delete a Git credential or a secret while a workspace uses it.
+
+When the access of a workspace changes, the running codespaces of the workspace read the new access.
+
+An oracle of an earlier version kept the access in the presets. When the oracle starts with this version, it copies the access to each workspace from the default preset of the workspace. If the workspace has no default preset, the oracle uses the preset of the newest codespace of the workspace. It does not combine the access of different presets. Then it removes the access from the presets.
 
 ## Workspace volumes
 
@@ -398,20 +404,21 @@ Commands of devices:
 | `search_repositories` | `provider`, `query` | `repositories`, `more`, `errors` |
 | `list_branches` | `provider`, `owner`, `repository` | `branches`, `default_branch`, `more` |
 | `list_workspaces` | | `workspaces` |
-| `create_workspace` | `name`, `host`, optional `environment`, `repositories` (each with `url`, optional `provider`, `directory`, and `base_branch`), optional `volumes` and `defaults` | `workspace` |
-| `update_workspace` | `name`, optional `host`, `environment`, `repositories`, `volumes`, and `defaults` | `workspace` |
+| `create_workspace` | `name`, `host`, optional `environment`, `repositories` (each with `url`, optional `provider`, `directory`, and `base_branch`), optional `volumes`, `defaults`, and `access` | `workspace`, `warnings` |
+| `update_workspace` | `name`, optional `host`, `environment`, `repositories`, `volumes`, `defaults`, and `access` | `workspace`, `warnings` |
 | `delete_workspace` | `name` | |
 | `list_volumes` | | `volumes` |
 | `create_volume` | `host`, `name`, `kind` (`incus` or `directory`), optional `size_mib` or `path` | `volume` |
 | `delete_volume` | `host`, `name` | |
 | `list_codespaces` | | `codespaces` |
-| `create_codespace` | `workspace`, optional `preset`, `cpus`, `memory_mib`, `base_branch`, `base_branches` (directory to branch), `branch` (the branch of the codespace; default `loom/<codespace>`), `client_version`, `first_message` (`text` and optional `model`) | `codespace`, `warnings` |
-| `codespace_warnings` | `workspace`, optional `preset` | `warnings`: the warnings that `create_codespace` gives for this workspace and preset |
+| `create_codespace` | `workspace`, optional `preset`, `cpus`, `memory_mib`, `base_branch`, `base_branches` (directory to branch), `branch` (the branch of the codespace; default `loom/<codespace>`), `client_version`, `first_message` (`text` and optional `model`) | `codespace` |
 | `close_codespace` | `id` | `codespace` |
 
 A named environment has `base_image`, `setup_script`, and `variables`. The environment of a host has `ca_certificates` and `docker.registry_mirrors`. All are optional.
 
 The `defaults` of a workspace have optional `preset`, `cpus`, and `memory_mib`. In `update_workspace`, `defaults` replaces all three values. Without `defaults`, the workspace keeps its defaults.
+
+The `access` of a workspace has optional `git_credentials` (a list of credential names), `secrets` (variable to secret name), and `secret_files` (path to secret name). In `update_workspace`, `access` replaces all three values. Without `access`, the workspace keeps its access.
 
 Each workspace mount has `volume`, `path`, and optional `read_only`. Each volume has `host`, `name`, `kind`, `created_on_host`, and optional `size_mib` or `path`.
 
