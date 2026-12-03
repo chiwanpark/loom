@@ -64,13 +64,20 @@ fn not_signed_in() -> LlmError {
     }
 }
 
-async fn fresh_credential(shared: &Shared, margin_secs: u64) -> Result<Credential> {
+async fn fresh_credential(
+    shared: &Shared,
+    margin_secs: u64,
+    rejected: Option<&str>,
+) -> Result<Credential> {
+    let usable = |credential: &Credential| {
+        credential.is_fresh(margin_secs) && rejected != Some(credential.access_token.as_str())
+    };
     let credential = shared
         .store
         .load_section::<Credential>(ID.as_str())
         .await?
         .ok_or_else(not_signed_in)?;
-    if credential.is_fresh(margin_secs) {
+    if usable(&credential) {
         return Ok(credential);
     }
     let guard = shared.store.lock().await?;
@@ -78,13 +85,17 @@ async fn fresh_credential(shared: &Shared, margin_secs: u64) -> Result<Credentia
         .load_section::<Credential>(ID.as_str())
         .await?
         .ok_or_else(not_signed_in)?;
-    if credential.is_fresh(margin_secs) {
+    if usable(&credential) {
         return Ok(credential);
     }
     if credential.refresh_token.is_empty() {
+        let message = match rejected {
+            Some(_) => "Anthropic rejected the access token; sign in again",
+            None => "missing refresh token; sign in again",
+        };
         return Err(LlmError::NotAuthenticated {
             provider: ID.to_string(),
-            message: "missing refresh token; sign in again".into(),
+            message: message.into(),
         });
     }
     let refreshed = client(shared).refresh(&credential).await?;
@@ -93,9 +104,17 @@ async fn fresh_credential(shared: &Shared, margin_secs: u64) -> Result<Credentia
 }
 
 async fn access_token(shared: &Shared) -> Result<String> {
-    Ok(fresh_credential(shared, REFRESH_MARGIN_SECS)
+    Ok(fresh_credential(shared, REFRESH_MARGIN_SECS, None)
         .await?
         .access_token)
+}
+
+async fn replace_token(shared: &Shared, rejected: &str) -> Result<String> {
+    Ok(
+        fresh_credential(shared, REFRESH_MARGIN_SECS, Some(rejected))
+            .await?
+            .access_token,
+    )
 }
 
 struct BrowserLogin {
@@ -231,7 +250,7 @@ impl ProviderKind for Kind {
         {
             return Ok(None);
         }
-        let mut credential = fresh_credential(shared, margin_secs).await?;
+        let mut credential = fresh_credential(shared, margin_secs, None).await?;
         credential.refresh_token = String::new();
         Ok(Some(LentCredential::new(
             &credential,
