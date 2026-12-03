@@ -5,7 +5,7 @@ use std::time::Duration;
 use loom_client::oracle_proto::{
     Codespace, CodespaceState, FirstMessage, GitCredentialInput, GitProviderInput, ModelAccount,
     ModelLoginInput, ModelLoginMethod, ModelLoginPrompt, ProviderRoute, Repository, Role, Secret,
-    SkillFile,
+    SkillFile, WorkspaceAccess,
 };
 use loom_client::{
     Client, ClientIdentity, CloseGuardError, NewCodespace, OracleClient, RelayHost,
@@ -521,7 +521,7 @@ async fn a_host_starts_a_codespace_that_a_device_reaches_through_the_relay() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_codespace_pushes_and_opens_pull_requests_with_the_credentials_of_its_preset() {
+async fn a_codespace_pushes_and_opens_pull_requests_with_workspace_credentials() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let private = root.join("private");
@@ -588,27 +588,33 @@ async fn a_codespace_pushes_and_opens_pull_requests_with_the_credentials_of_its_
         .await
         .unwrap();
     assert_eq!(credential.login.as_deref(), Some("octo"));
-    device
-        .set_preset("dev", "git:\n  credentials: [files-token]\n")
-        .await
-        .unwrap();
-    let workspace = device
-        .create_workspace(
+    device.set_preset("dev", "").await.unwrap();
+    let saved = device
+        .create_workspace_with_access(
             "acme",
             "box",
+            None,
             vec![
                 repository(format!("{private_url}/acme/app.git")),
                 repository(format!("{private_url}/acme/lib.git")),
                 repository(format!("{public_url}/tools.git")),
             ],
+            vec![],
+            Default::default(),
+            WorkspaceAccess {
+                git_credentials: vec!["files-token".into()],
+                ..Default::default()
+            },
         )
         .await
         .unwrap();
+    assert!(saved.warnings.is_empty());
+    let workspace = saved.workspace;
     assert_eq!(workspace.repositories[0].provider.as_deref(), Some("files"));
     assert_eq!(workspace.repositories[1].provider.as_deref(), Some("files"));
     assert_eq!(workspace.repositories[2].provider, None);
     let created = device
-        .create_codespace_with_warnings(NewCodespace {
+        .create_codespace(NewCodespace {
             workspace: "acme".into(),
             preset: Some("dev".into()),
             cpus: Some(1),
@@ -617,11 +623,7 @@ async fn a_codespace_pushes_and_opens_pull_requests_with_the_credentials_of_its_
         })
         .await
         .unwrap();
-    assert_eq!(created.warnings, Vec::<String>::new());
-    let ready = wait_codespace(device, &created.codespace.id, |c| {
-        c.state == CodespaceState::Ready
-    })
-    .await;
+    let ready = wait_codespace(device, &created.id, |c| c.state == CodespaceState::Ready).await;
     let instance_dir = env.codespaces.join(&ready.instance);
     let home = instance_dir.join("home");
     let agent = connect_agent(&env.url, &ready, &env.laptop).await.unwrap();
@@ -768,7 +770,18 @@ async fn a_codespace_pushes_and_opens_pull_requests_with_the_credentials_of_its_
             .ends_with("/acme/app/pull/1")
     );
 
-    device.set_preset("dev", "git: {}\n").await.unwrap();
+    device
+        .update_workspace_with_access(
+            "acme",
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(WorkspaceAccess::default()),
+        )
+        .await
+        .unwrap();
     let deadline = tokio::time::Instant::now() + WAIT;
     while std::fs::read_to_string(&hosts_file)
         .unwrap()
@@ -952,7 +965,7 @@ async fn a_codespace_starts_its_first_turn_with_the_model_account_of_its_preset(
         .unwrap();
     let preset = |account: &str| {
         format!(
-            "llm:\n  default_model: anthropic/claude-test\n  accounts:\n    anthropic: {account}\n  providers:\n    anthropic:\n      base_url: {}\nenvironment:\n  secrets:\n    NPM_TOKEN: npm-work\n  secret_files:\n    ~/.kube/config: kube\n",
+            "llm:\n  default_model: anthropic/claude-test\n  accounts:\n    anthropic: {account}\n  providers:\n    anthropic:\n      base_url: {}\n",
             llm.uri()
         )
     };
@@ -988,7 +1001,19 @@ async fn a_codespace_starts_its_first_turn_with_the_model_account_of_its_preset(
     );
 
     device
-        .create_workspace("acme", "box", vec![repository(format!("{files}/app.git"))])
+        .create_workspace_with_access(
+            "acme",
+            "box",
+            None,
+            vec![repository(format!("{files}/app.git"))],
+            vec![],
+            Default::default(),
+            WorkspaceAccess {
+                secrets: [("NPM_TOKEN".into(), "npm-work".into())].into(),
+                secret_files: [("~/.kube/config".into(), "kube".into())].into(),
+                ..Default::default()
+            },
+        )
         .await
         .unwrap();
     device
@@ -1110,6 +1135,17 @@ async fn a_codespace_starts_its_first_turn_with_the_model_account_of_its_preset(
     assert_eq!(bearer(&request), "Bearer access-personal-1");
     let home = env.codespaces.join(&other.instance).join("home");
     assert!(!home.join(".config/loom/AGENTS.md").exists());
+    let other_env = home.join(".local/share/loom/secrets.env");
+    let other_file = home.join(".kube/config");
+    assert_eq!(
+        std::fs::read_to_string(&other_env).unwrap(),
+        "NPM_TOKEN='npm-token-2'\n"
+    );
+    assert!(
+        std::fs::read_to_string(&other_file)
+            .unwrap()
+            .contains("kube-token-2")
+    );
 
     device
         .set_full_preset("work", &preset("personal"), None, None)
@@ -1138,6 +1174,58 @@ async fn a_codespace_starts_its_first_turn_with_the_model_account_of_its_preset(
         "NOTE FROM THE ORACLE",
         "a running codespace keeps its notes changes"
     );
+
+    device
+        .create_workspace(
+            "isolated",
+            "box",
+            vec![repository(format!("{files}/app.git"))],
+        )
+        .await
+        .unwrap();
+    let isolated = device
+        .create_codespace(NewCodespace {
+            workspace: "isolated".into(),
+            preset: Some("work".into()),
+            cpus: Some(1),
+            memory_mib: Some(512),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_codespace(device, &isolated.id, |c| c.state == CodespaceState::Ready).await;
+    let isolated_home = env.codespaces.join(&isolated.instance).join("home");
+    assert_eq!(
+        std::fs::read_to_string(isolated_home.join(".local/share/loom/secrets.env")).unwrap(),
+        ""
+    );
+    assert!(!isolated_home.join(".kube/config").exists());
+    device.close_codespace(&isolated.id).await.unwrap();
+
+    device
+        .update_workspace_with_access(
+            "acme",
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(WorkspaceAccess::default()),
+        )
+        .await
+        .unwrap();
+    wait_for(
+        "the agents did not remove the workspace secrets",
+        async || {
+            let vars_removed = [&env_file, &other_env]
+                .iter()
+                .all(|path| std::fs::read_to_string(path).is_ok_and(|value| value.is_empty()));
+            let files_removed = [&kubeconfig, &other_file].iter().all(|path| !path.exists());
+            (vars_removed && files_removed).then_some(())
+        },
+    )
+    .await;
+
     device.close_codespace(&created.id).await.unwrap();
     let closed = wait_codespace(device, &created.id, |c| c.state == CodespaceState::Closed).await;
     assert_eq!(

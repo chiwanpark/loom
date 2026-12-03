@@ -9,7 +9,8 @@ use loom_oracle_proto::{
     FirstMessage, Host, HostCall, HostChecks, HostEnvironment, HostReport, InstanceEnvironment,
     InstanceReport, NamedEnvironment, OracleError, PrebuildImage, PrebuildResult, Reply,
     Repository, Role, ServerMessage, VolumeKind, VolumeUsage, VolumeUsages, Workspace,
-    WorkspaceDefaults, WorkspaceVolume, valid_name, valid_ssh_destination,
+    WorkspaceAccess, WorkspaceDefaults, WorkspaceResult, WorkspaceVolume, valid_name,
+    valid_ssh_destination,
 };
 use loom_proto::relay::HostId;
 use serde_json::Value;
@@ -205,6 +206,7 @@ fn workspace(row: &WorkspaceRow) -> Workspace {
         repositories: row.repositories.clone(),
         volumes: row.volumes.clone(),
         defaults: row.defaults.clone(),
+        access: row.access.clone(),
         created_at: row.created_at,
     }
 }
@@ -675,6 +677,35 @@ impl Oracle {
             .map_err(|err| bad_request(format!("the default of the workspace: {}", err.message)))
     }
 
+    fn check_access(
+        &self,
+        name: &str,
+        repositories: &[Repository],
+        access: &WorkspaceAccess,
+    ) -> Result<Vec<String>, OracleError> {
+        let credentials = self.resolve_workspace_credentials(name, &access.git_credentials)?;
+        for variable in access.secrets.keys() {
+            if !loom_config::valid_variable_name(variable) {
+                return Err(bad_request(format!(
+                    "{variable:?} is not an environment variable name"
+                )));
+            }
+        }
+        for path in access.secret_files.keys() {
+            if !loom_config::valid_secret_file_path(path) {
+                return Err(bad_request(format!(
+                    "{path:?} is not a valid secret file path"
+                )));
+            }
+        }
+        for name in access.secrets.values().chain(access.secret_files.values()) {
+            if self.store.secret_by_name(name)?.is_none() {
+                return Err(bad_request(format!("no secret has the name {name:?}")));
+            }
+        }
+        self.credential_warnings(name, repositories, &credentials)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub async fn create_workspace(
         &self,
@@ -686,6 +717,33 @@ impl Oracle {
         defaults: &WorkspaceDefaults,
         by: Option<u64>,
     ) -> Result<Workspace, OracleError> {
+        Ok(self
+            .create_workspace_with_access(
+                name,
+                host,
+                environment,
+                repositories,
+                volumes,
+                defaults,
+                &WorkspaceAccess::default(),
+                by,
+            )
+            .await?
+            .workspace)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_workspace_with_access(
+        &self,
+        name: &str,
+        host: &str,
+        environment: Option<&str>,
+        repositories: &[Repository],
+        volumes: &[WorkspaceVolume],
+        defaults: &WorkspaceDefaults,
+        access: &WorkspaceAccess,
+        by: Option<u64>,
+    ) -> Result<WorkspaceResult, OracleError> {
         let _workspace_guard = self.workspace_lock.lock().await;
         if !valid_name(name) {
             return Err(bad_request(format!(
@@ -705,6 +763,7 @@ impl Oracle {
         let volumes =
             self.resolve_volumes(host.peer.id, &host.peer.label, &repositories, volumes)?;
         self.check_defaults(&host, defaults)?;
+        let warnings = self.check_access(name, &repositories, access)?;
         self.check_host(&host, &repositories, &volumes, false)
             .await?;
         let row = self.store.create_workspace_in(
@@ -714,13 +773,17 @@ impl Oracle {
             &repositories,
             &volumes,
             defaults,
+            access,
         )?;
         self.audit(by, "workspace_created", &format!("workspace {name}"));
         let workspace = workspace(&row);
         self.emit(Event::WorkspaceChanged {
             workspace: workspace.clone(),
         });
-        Ok(workspace)
+        Ok(WorkspaceResult {
+            workspace,
+            warnings,
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -734,6 +797,33 @@ impl Oracle {
         defaults: Option<&WorkspaceDefaults>,
         by: Option<u64>,
     ) -> Result<Workspace, OracleError> {
+        Ok(self
+            .update_workspace_with_access(
+                name,
+                host,
+                environment,
+                repositories,
+                volumes,
+                defaults,
+                None,
+                by,
+            )
+            .await?
+            .workspace)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn update_workspace_with_access(
+        &self,
+        name: &str,
+        host: Option<&str>,
+        environment: Option<Option<&str>>,
+        repositories: Option<&[Repository]>,
+        volumes: Option<&[WorkspaceVolume]>,
+        defaults: Option<&WorkspaceDefaults>,
+        access: Option<&WorkspaceAccess>,
+        by: Option<u64>,
+    ) -> Result<WorkspaceResult, OracleError> {
         let _workspace_guard = self.workspace_lock.lock().await;
         let current = self
             .store
@@ -761,6 +851,7 @@ impl Oracle {
         if defaults.is_some() || host.peer.id != current.host {
             self.check_defaults(&host, defaults.unwrap_or(&current.defaults))?;
         }
+        let warnings = self.check_access(name, checked, access.unwrap_or(&current.access))?;
         self.check_host(&host, checked, &mounts, false).await?;
         let row = self
             .store
@@ -771,6 +862,7 @@ impl Oracle {
                 repositories.as_deref(),
                 volumes.is_some().then_some(mounts.as_slice()),
                 defaults,
+                access,
             )?
             .ok_or_else(|| not_found(format!("no workspace has the name {name}")))?;
         self.audit(by, "workspace_changed", &format!("workspace {name}"));
@@ -778,7 +870,23 @@ impl Oracle {
         self.emit(Event::WorkspaceChanged {
             workspace: workspace.clone(),
         });
-        Ok(workspace)
+        if workspace.access.git_credentials != current.access.git_credentials {
+            self.emit(Event::GitChanged {
+                workspaces: vec![name.to_owned()],
+            });
+        }
+        if workspace.access.secrets != current.access.secrets
+            || workspace.access.secret_files != current.access.secret_files
+        {
+            self.emit(Event::ConfigChanged {
+                presets: Vec::new(),
+                workspaces: vec![name.to_owned()],
+            });
+        }
+        Ok(WorkspaceResult {
+            workspace,
+            warnings,
+        })
     }
 
     pub async fn delete_workspace(&self, name: &str, by: Option<u64>) -> Result<(), OracleError> {
@@ -864,7 +972,7 @@ impl Oracle {
         self: &Arc<Self>,
         args: NewCodespaceArgs,
         by: Option<u64>,
-    ) -> Result<(Codespace, Vec<String>), OracleError> {
+    ) -> Result<Codespace, OracleError> {
         let NewCodespaceArgs {
             workspace,
             preset,
@@ -925,7 +1033,6 @@ impl Oracle {
         self.check_host(&host, &repositories, &workspace.volumes, true)
             .await?;
         let volumes = self.instance_volumes(host.peer.id, &host.peer.label, &workspace.volumes)?;
-        let warnings = self.credential_warnings(&repositories, &preset)?;
         let guard = self
             .codespace_lock
             .lock()
@@ -1020,7 +1127,7 @@ impl Oracle {
         };
         self.volume_hosts_changed(host.peer.id, name, &call.volumes);
         tokio::spawn(self.clone().provision(row, call));
-        Ok((created, warnings))
+        Ok(created)
     }
 
     async fn provision(self: Arc<Self>, row: CodespaceRow, call: CreateInstance) {
@@ -1358,8 +1465,8 @@ impl Oracle {
         } else {
             row.repositories.clone()
         };
-        let git = self.git_setup(row.preset, &repositories)?;
-        let agent = self.preset_bundle(row.preset)?;
+        let git = self.git_setup(row.workspace, &repositories)?;
+        let agent = self.agent_bundle(row.preset, row.workspace)?;
         let notes = self.shared_notes(workspace.id)?;
         let workspace_name = workspace.name.clone();
         Ok(Bundle {

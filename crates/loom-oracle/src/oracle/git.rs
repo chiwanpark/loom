@@ -131,23 +131,12 @@ pub(super) fn preset(row: &PresetRow) -> Preset {
     Preset {
         name: row.name.clone(),
         yaml: row.yaml.clone(),
-        git_credentials: row.credentials.clone(),
         agents_md: row.agents_md.clone(),
         skills: row.skills.clone(),
         model_accounts: row
             .accounts
             .iter()
             .map(|(provider, _, name)| (provider.clone(), name.clone()))
-            .collect(),
-        secrets: row
-            .secrets
-            .iter()
-            .map(|(variable, _, name)| (variable.clone(), name.clone()))
-            .collect(),
-        secret_files: row
-            .secret_files
-            .iter()
-            .map(|(path, _, name)| (path.clone(), name.clone()))
             .collect(),
         created_at: row.created_at,
         updated_at: row.updated_at,
@@ -406,8 +395,18 @@ impl Oracle {
         ))
     }
 
-    pub(super) fn git_changed(&self) {
-        self.emit(Event::GitChanged);
+    fn git_changed(&self) {
+        self.emit(Event::GitChanged {
+            workspaces: Vec::new(),
+        });
+    }
+
+    fn credential_changed(&self, id: u64) -> Result<(), OracleError> {
+        let workspaces = self.store.workspaces_with_credential(id)?;
+        if !workspaces.is_empty() {
+            self.emit(Event::GitChanged { workspaces });
+        }
+        Ok(())
     }
 
     pub fn git_providers(&self) -> Result<Vec<GitProvider>, OracleError> {
@@ -560,7 +559,7 @@ impl Oracle {
         if row.checked_at.is_none() {
             return self.check_git_credential(name).await;
         }
-        self.git_changed();
+        self.credential_changed(row.id)?;
         let credential = git_credential(&row);
         self.emit(Event::GitCredentialChanged {
             credential: credential.clone(),
@@ -597,7 +596,7 @@ impl Oracle {
             .store
             .credential_by_name(name)?
             .ok_or_else(|| not_found(format!("no Git credential has the name {name}")))?;
-        self.git_changed();
+        self.credential_changed(row.id)?;
         let credential = git_credential(&row);
         self.emit(Event::GitCredentialChanged {
             credential: credential.clone(),
@@ -620,26 +619,26 @@ impl Oracle {
         Ok(self.store.presets()?.iter().map(preset).collect())
     }
 
-    pub(super) fn preset_git_credentials(
+    pub(super) fn resolve_workspace_credentials(
         &self,
         name: &str,
-        config: &AgentConfig,
-    ) -> Result<Vec<u64>, OracleError> {
-        let mut ids = Vec::new();
-        for credential in &config.git.credentials {
+        names: &[String],
+    ) -> Result<Vec<CredentialRow>, OracleError> {
+        let mut credentials = Vec::<CredentialRow>::new();
+        for credential in names {
             let row = self.store.credential_by_name(credential)?.ok_or_else(|| {
                 bad_request(format!(
-                    "preset {name}: git.credentials names {credential:?}, but the oracle has no such Git credential"
+                    "workspace {name}: no Git credential has the name {credential:?}"
                 ))
             })?;
-            if ids.contains(&row.id) {
+            if credentials.iter().any(|other| other.id == row.id) {
                 return Err(bad_request(format!(
-                    "preset {name}: git.credentials names {credential:?} twice"
+                    "workspace {name}: Git credential {credential:?} is listed twice"
                 )));
             }
-            ids.push(row.id);
+            credentials.push(row);
         }
-        Ok(ids)
+        Ok(credentials)
     }
 
     pub fn delete_preset(&self, name: &str, by: Option<u64>) -> Result<(), OracleError> {
@@ -736,26 +735,13 @@ impl Oracle {
         Ok(())
     }
 
-    pub fn codespace_warnings(
-        &self,
-        workspace: &str,
-        preset: Option<String>,
-    ) -> Result<Vec<String>, OracleError> {
-        let workspace = self
-            .store
-            .workspace_by_name(workspace)?
-            .ok_or_else(|| not_found(format!("no workspace has the name {workspace}")))?;
-        let preset = self.chosen_preset(&workspace, preset)?;
-        self.credential_warnings(&workspace.repositories, &preset)
-    }
-
     pub(super) fn credential_warnings(
         &self,
+        workspace: &str,
         repositories: &[Repository],
-        preset: &PresetRow,
+        credentials: &[CredentialRow],
     ) -> Result<Vec<String>, OracleError> {
         let providers = self.repository_providers(repositories)?;
-        let credentials = self.store.preset_credentials(preset.id)?;
         let mut warnings = Vec::new();
         for repository in repositories {
             let Some(provider) = providers
@@ -767,16 +753,15 @@ impl Oracle {
             let Some((owner, name)) = provider_path(&provider.web_url, &repository.url) else {
                 continue;
             };
-            if select_credential(&credentials, provider.id, &owner, &name).is_none() {
+            if select_credential(credentials, provider.id, &owner, &name).is_none() {
                 warnings.push(format!(
-                    "the preset {} has no Git credential for {owner}/{name} on {}; the codespace can only read it if it is public",
-                    preset.name,
+                    "the workspace {workspace} has no Git credential for {owner}/{name} on {}; the codespace can only read it if it is public",
                     provider.name
                 ));
             }
         }
         for provider in &providers {
-            let chosen = main_credential(provider, repositories, &credentials);
+            let chosen = main_credential(provider, repositories, credentials);
             if identity(provider, chosen).1.is_none() {
                 warnings.push(format!(
                     "the Git provider {} has no Git email; set one, or commits in its clones fail",
@@ -789,14 +774,11 @@ impl Oracle {
 
     pub(super) fn git_setup(
         &self,
-        preset: Option<u64>,
+        workspace: u64,
         repositories: &[Repository],
     ) -> Result<GitSetup, OracleError> {
         let all = self.store.providers()?;
-        let credentials = match preset {
-            Some(preset) => self.store.preset_credentials(preset)?,
-            None => Vec::new(),
-        };
+        let credentials = self.store.workspace_credentials(workspace)?;
         let mut names: Vec<&str> = Vec::new();
         for name in repositories
             .iter()
@@ -839,9 +821,6 @@ impl Oracle {
 
     pub fn git_token(&self, peer: u64, url: &str) -> Result<GitTokenResult, OracleError> {
         let row = self.codespace_of_peer(peer)?;
-        let Some(preset) = row.preset else {
-            return Ok(GitTokenResult { token: None });
-        };
         let Some(url) = normalize_url(url) else {
             return Err(bad_request(format!("{url:?} is not an HTTPS URL")));
         };
@@ -852,7 +831,7 @@ impl Oracle {
         let Some((provider, (owner, repository))) = found else {
             return Ok(GitTokenResult { token: None });
         };
-        let credentials = self.store.preset_credentials(preset)?;
+        let credentials = self.store.workspace_credentials(row.workspace)?;
         let Some(credential) = select_credential(&credentials, provider.id, &owner, &repository)
         else {
             return Ok(GitTokenResult { token: None });

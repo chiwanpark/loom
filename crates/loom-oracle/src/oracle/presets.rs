@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use loom_config::AgentConfig;
+use loom_config::{AgentConfig, ConfigDocument};
 use loom_llm::{limit_to_accounts, validate_config};
 use loom_oracle_proto::{
     CodespaceSession, Event, FirstMessage, MAX_AGENTS_MD, MAX_FIRST_MESSAGE, MAX_SECRET,
@@ -60,7 +60,6 @@ impl Oracle {
         let config = parse_preset(name, yaml)?;
         AgentConfig::check_new_preset(yaml, &format!("preset {name}"))
             .map_err(|err| bad_request(err.to_string()))?;
-        let credentials = self.preset_git_credentials(name, &config)?;
         let mut accounts = Vec::new();
         for (provider, account) in &config.llm.accounts {
             let row = self.store.model_account_by_name(account)?.ok_or_else(|| {
@@ -83,24 +82,6 @@ impl Oracle {
                 "preset {name}: {err}; a provider needs an account in llm.accounts"
             ))
         })?;
-        let mut secrets = Vec::new();
-        for (variable, secret) in &config.environment.secrets {
-            let row = self.store.secret_by_name(secret)?.ok_or_else(|| {
-                bad_request(format!(
-                    "preset {name}: environment.secrets names {secret:?}, but the oracle has no such secret"
-                ))
-            })?;
-            secrets.push((variable.clone(), row.id));
-        }
-        let mut secret_files = Vec::new();
-        for (path, secret) in &config.environment.secret_files {
-            let row = self.store.secret_by_name(secret)?.ok_or_else(|| {
-                bad_request(format!(
-                    "preset {name}: environment.secret_files names {secret:?}, but the oracle has no such secret"
-                ))
-            })?;
-            secret_files.push((path.clone(), row.id));
-        }
         if agents_md.is_some_and(|text| text.len() > MAX_AGENTS_MD || text.contains('\0')) {
             return Err(bad_request(format!(
                 "AGENTS.md of a preset is a text of up to {MAX_AGENTS_MD} bytes"
@@ -114,10 +95,7 @@ impl Oracle {
             yaml,
             agents_md,
             skills: skills.as_deref(),
-            credentials: &credentials,
             accounts: &accounts,
-            secrets: &secrets,
-            secret_files: &secret_files,
         })?;
         self.audit(by, "preset_set", &format!("preset {name}"));
         let preset = preset(&row);
@@ -126,8 +104,8 @@ impl Oracle {
         });
         self.emit(Event::ConfigChanged {
             presets: vec![name.to_owned()],
+            workspaces: Vec::new(),
         });
-        self.git_changed();
         Ok(preset)
     }
 
@@ -138,13 +116,17 @@ impl Oracle {
         })
     }
 
-    pub(super) fn preset_bundle(&self, preset: Option<u64>) -> Result<PresetBundle, OracleError> {
+    pub(super) fn agent_bundle(
+        &self,
+        preset: Option<u64>,
+        workspace: u64,
+    ) -> Result<PresetBundle, OracleError> {
         let Some(row) = preset
             .map(|id| self.store.preset(id))
             .transpose()?
             .flatten()
         else {
-            return Ok(PresetBundle::default());
+            return Err(not_found("the preset of the codespace is gone"));
         };
         let files = self
             .store
@@ -155,22 +137,33 @@ impl Oracle {
                 content,
             })
             .collect();
-        let mut secrets = BTreeMap::new();
-        for (variable, id, _) in &row.secrets {
-            let value = self.store.secret_value(*id)?;
-            secrets.insert(variable.clone(), Secret::new(value.as_str()));
-        }
+        let bindings = self.store.workspace_secret_bindings(workspace)?;
+        let value = |id| -> Result<Secret, OracleError> {
+            Ok(Secret::new(self.store.secret_value(id)?.as_str()))
+        };
         let mut secret_files = BTreeMap::new();
-        for (path, id, _) in &row.secret_files {
-            let value = self.store.secret_value(*id)?;
-            secret_files.insert(path.clone(), Secret::new(value.as_str()));
+        let mut yaml = row.yaml.clone();
+        if !bindings.files.is_empty() {
+            let mut doc = ConfigDocument::parse(&yaml, &row.name)
+                .map_err(|err| bad_request(err.to_string()))?;
+            let mut names = BTreeMap::new();
+            for (target, (id, name)) in bindings.files {
+                names.insert(target.clone(), name);
+                secret_files.insert(target, value(id)?);
+            }
+            doc.set("environment.secret_files", serde_json::json!(names));
+            yaml = doc.to_yaml();
         }
         Ok(PresetBundle {
             name: row.name.clone(),
-            yaml: row.yaml.clone(),
+            yaml,
             agents_md: row.agents_md.clone(),
             files,
-            secrets,
+            secrets: bindings
+                .variables
+                .into_iter()
+                .map(|(target, id)| Ok((target, value(id)?)))
+                .collect::<Result<_, OracleError>>()?,
             secret_files,
             accounts: row
                 .accounts
@@ -183,7 +176,7 @@ impl Oracle {
     fn secret_info(&self, row: &SecretRow) -> Result<SecretInfo, OracleError> {
         Ok(SecretInfo {
             name: row.name.clone(),
-            presets: self.store.presets_with_secret(row.id)?,
+            workspaces: self.store.workspaces_with_secret(row.id)?,
             created_at: row.created_at,
             updated_at: row.updated_at,
         })
@@ -217,9 +210,10 @@ impl Oracle {
         let row = self.store.put_secret(name, value)?;
         self.audit(by, "secret_set", &format!("secret {name}"));
         let info = self.secret_info(&row)?;
-        if !info.presets.is_empty() {
+        if !info.workspaces.is_empty() {
             self.emit(Event::ConfigChanged {
-                presets: info.presets.clone(),
+                presets: Vec::new(),
+                workspaces: info.workspaces.clone(),
             });
         }
         self.emit(Event::SecretChanged {

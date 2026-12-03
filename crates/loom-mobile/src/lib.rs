@@ -30,7 +30,7 @@ pub use highlight::{CodeLine, Highlight, Span};
 pub use hosts::{CLIENT_NAME, Loom};
 pub use jobs::{JobSummary, JobsStop, jobs_warning};
 pub use oracle::{
-    BaseBranch, Codespace, CodespaceSession, CodespaceStatus, CreatedCodespace, FoundRepository,
+    BaseBranch, Codespace, CodespaceSession, CodespaceStatus, CreatedWorkspace, FoundRepository,
     HostVolume, NewCodespaceForm, NewCodespaceRequest, NewWorkspaceForm, NewWorkspaceRequest,
     OracleConnection, OracleHost, OracleLists, OracleModel, OracleModels, OraclePreset,
     OracleRepository, OracleWorkspace, PullRequestOutcome, RepositorySearchResult, RepositoryState,

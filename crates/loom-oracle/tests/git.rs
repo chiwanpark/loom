@@ -5,7 +5,8 @@ use loom_client::oracle_proto::{
     AccountKind, CheckResult, CodespaceState, Command, ErrorCode, Event, FirstMessage,
     GitCredentialInput, GitProviderInput, HostCall, HostCheck, HostCheckStatus, HostReport,
     ModelLoginMethod, OracleError, PresetFile, ProviderRoute, Repository, Role, Secret,
-    SessionSummary, SkillFile, VolumeInput, VolumeKind, WorkspaceCheckResult, WorkspaceVolume,
+    SessionSummary, SkillFile, VolumeInput, VolumeKind, WorkspaceAccess, WorkspaceCheckResult,
+    WorkspaceVolume,
 };
 use loom_client::{
     ClientError, ClientIdentity, NewCodespace, OracleCalls, OracleClient, OracleEvents, pair_oracle,
@@ -309,14 +310,7 @@ async fn providers_credentials_and_presets_set_up_the_git_of_a_codespace() {
         code(laptop.set_preset("dev", "git: [").await.unwrap_err()),
         ErrorCode::BadRequest
     );
-    let preset = laptop
-        .set_preset("dev", "git:\n  credentials: [all, work]\n")
-        .await
-        .unwrap();
-    assert_eq!(
-        preset.git_credentials,
-        vec!["all".to_owned(), "work".to_owned()]
-    );
+    laptop.set_preset("dev", "").await.unwrap();
 
     Mock::given(method("GET"))
         .and(path("/user/repos"))
@@ -417,17 +411,29 @@ async fn providers_credentials_and_presets_set_up_the_git_of_a_codespace() {
         .await
         .unwrap_err();
     assert!(message(err).contains("cannot reach the Git provider far"));
-    let workspace = laptop
-        .create_workspace(
+    let saved = laptop
+        .create_workspace_with_access(
             "acme",
             "box",
+            None,
             vec![
                 repository("github:acme/server"),
                 repository(&format!("{}/team/app", ghe.uri())),
             ],
+            vec![],
+            Default::default(),
+            WorkspaceAccess {
+                git_credentials: vec!["all".into(), "work".into()],
+                ..Default::default()
+            },
         )
         .await
         .unwrap();
+    let warnings = saved.warnings;
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert!(warnings[0].contains("no Git credential for team/app on ghe"));
+    assert!(warnings[1].contains("github has no Git email"));
+    let workspace = saved.workspace;
     assert_eq!(
         workspace.repositories[0].url,
         format!("{web}/acme/server.git")
@@ -464,27 +470,8 @@ async fn providers_credentials_and_presets_set_up_the_git_of_a_codespace() {
         ErrorCode::BadRequest
     );
 
-    let warnings = laptop
-        .codespace_warnings("acme", Some("dev"))
-        .await
-        .unwrap();
-    assert_eq!(warnings.len(), 2, "{warnings:?}");
-    assert!(warnings[0].contains("no Git credential for team/app on ghe"));
-    assert_eq!(
-        code(laptop.codespace_warnings("acme", None).await.unwrap_err()),
-        ErrorCode::BadRequest
-    );
-    assert_eq!(
-        code(
-            laptop
-                .codespace_warnings("acme", Some("missing"))
-                .await
-                .unwrap_err()
-        ),
-        ErrorCode::NotFound
-    );
     let created = laptop
-        .create_codespace_with_warnings(NewCodespace {
+        .create_codespace(NewCodespace {
             workspace: "acme".into(),
             preset: Some("dev".into()),
             base_branches: [("app".to_owned(), "release".to_owned())].into(),
@@ -492,10 +479,7 @@ async fn providers_credentials_and_presets_set_up_the_git_of_a_codespace() {
         })
         .await
         .unwrap();
-    assert_eq!(created.codespace.preset.as_deref(), Some("dev"));
-    assert_eq!(created.warnings.len(), 2, "{:?}", created.warnings);
-    assert!(created.warnings[0].contains("no Git credential for team/app on ghe"));
-    assert!(created.warnings[1].contains("github has no Git email"));
+    assert_eq!(created.preset.as_deref(), Some("dev"));
     let create = loop {
         match tokio::time::timeout(WAIT, calls.recv())
             .await
@@ -515,7 +499,7 @@ async fn providers_credentials_and_presets_set_up_the_git_of_a_codespace() {
         .unwrap();
     agent.subscribe().await.unwrap();
     assert_eq!(
-        created.codespace.repositories[1].base_branch.as_deref(),
+        created.repositories[1].base_branch.as_deref(),
         Some("release")
     );
     laptop
@@ -533,7 +517,7 @@ async fn providers_credentials_and_presets_set_up_the_git_of_a_codespace() {
         bundle.repositories[1].base_branch.as_deref(),
         Some("release")
     );
-    assert_eq!(bundle.repositories, created.codespace.repositories);
+    assert_eq!(bundle.repositories, created.repositories);
     let providers = &bundle.git.providers;
     assert_eq!(providers.len(), 2);
     assert_eq!(providers[0].name, "github");
@@ -574,10 +558,27 @@ async fn providers_credentials_and_presets_set_up_the_git_of_a_codespace() {
     );
 
     laptop
-        .set_preset("dev", "git:\n  credentials: [work]\n")
+        .update_workspace_with_access(
+            "acme",
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(WorkspaceAccess {
+                git_credentials: vec!["work".into()],
+                ..Default::default()
+            }),
+        )
         .await
         .unwrap();
-    next_event(&mut agent_events, |e| matches!(e, Event::GitChanged)).await;
+    let event = next_event(&mut agent_events, |e| matches!(e, Event::GitChanged { .. })).await;
+    assert_eq!(
+        event,
+        Event::GitChanged {
+            workspaces: vec!["acme".into()]
+        }
+    );
     let token = agent
         .git_credential(&format!("{web}/other/thing"))
         .await
@@ -586,7 +587,7 @@ async fn providers_credentials_and_presets_set_up_the_git_of_a_codespace() {
 
     for (result, conflict) in [
         (laptop.delete_git_provider("github").await, "credentials"),
-        (laptop.delete_git_credential("work").await, "presets"),
+        (laptop.delete_git_credential("work").await, "workspaces"),
         (laptop.delete_preset("dev").await, "codespaces"),
     ] {
         let err = result.unwrap_err();
@@ -745,7 +746,7 @@ async fn volumes_require_host_confirmation_and_stay_reserved_until_close() {
             let (result, ()) = tokio::join!(update, answer);
             assert_eq!(result.unwrap().host, name);
         }
-        let create = laptop.create_codespace_with_warnings(NewCodespace {
+        let create = laptop.create_codespace(NewCodespace {
             workspace: "acme".into(),
             preset: Some("dev".into()),
             ..Default::default()
@@ -764,7 +765,7 @@ async fn volumes_require_host_confirmation_and_stay_reserved_until_close() {
             client.reply(id, Ok(json!({}))).await.unwrap();
         };
         let (result, ()) = tokio::join!(create, answer);
-        let codespace = result.unwrap().codespace;
+        let codespace = result.unwrap();
         if name == "other" {
             laptop
                 .update_workspace("acme", None, None, Some(vec![]))
@@ -1020,11 +1021,11 @@ async fn model_accounts_secrets_and_presets_reach_the_codespace() {
         ),
         (
             "environment:\n  secrets:\n    NPM_TOKEN: missing\n",
-            "no such secret",
+            "set access in the workspace",
         ),
         (
             "environment:\n  secret_files:\n    ~/.kube/config: missing\n",
-            "no such secret",
+            "set access in the workspace",
         ),
         (
             "environment:\n  secret_files:\n    .kube/config: kube\n",
@@ -1065,7 +1066,7 @@ async fn model_accounts_secrets_and_presets_reach_the_codespace() {
         ErrorCode::BadRequest
     );
 
-    let yaml = "llm:\n  default_model: openai/gpt-test\n  accounts:\n    openai: key\n    my-llm: mine\n  providers:\n    my-llm:\n      type: openai-compatible\n      base_url: http://127.0.0.1:1\nenvironment:\n  secrets:\n    NPM_TOKEN: npm\n    NODE_AUTH_TOKEN: npm\n  secret_files:\n    ~/.kube/config: kube\n";
+    let yaml = "llm:\n  default_model: openai/gpt-test\n  accounts:\n    openai: key\n    my-llm: mine\n  providers:\n    my-llm:\n      type: openai-compatible\n      base_url: http://127.0.0.1:1\n";
     let skill_file = SkillFile {
         path: "SKILL.md".into(),
         content: "---\nname: review\ndescription: Review.\n---\n".into(),
@@ -1094,8 +1095,6 @@ async fn model_accounts_secrets_and_presets_reach_the_codespace() {
         .await
         .unwrap();
     assert_eq!(preset.model_accounts["openai"], "key");
-    assert_eq!(preset.secrets["NODE_AUTH_TOKEN"], "npm");
-    assert_eq!(preset.secret_files["~/.kube/config"], "kube");
     assert_eq!(preset.skills, vec!["review".to_owned()]);
     let detail = laptop.preset("dev").await.unwrap();
     assert_eq!(detail.preset.agents_md, "RULES");
@@ -1108,10 +1107,34 @@ async fn model_accounts_secrets_and_presets_reach_the_codespace() {
     );
     let accounts = laptop.model_accounts().await.unwrap();
     assert_eq!(accounts[0].presets, vec!["dev".to_owned()]);
+    let saved = laptop
+        .create_workspace_with_access(
+            "acme",
+            "box",
+            None,
+            vec![repository(&format!("{}/app.git", files.uri()))],
+            vec![],
+            Default::default(),
+            WorkspaceAccess {
+                secrets: [
+                    ("NPM_TOKEN".into(), "npm".into()),
+                    ("NODE_AUTH_TOKEN".into(), "npm".into()),
+                ]
+                .into(),
+                secret_files: [("~/.kube/config".into(), "kube".into())].into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(saved.warnings.is_empty());
+    assert_eq!(saved.workspace.access.secrets["NODE_AUTH_TOKEN"], "npm");
+    let listing = serde_json::to_string(&laptop.workspaces().await.unwrap()).unwrap();
+    assert!(!listing.contains("npm-1") && !listing.contains("kube-token-1"));
     let secrets = laptop.secrets().await.unwrap();
     assert_eq!(secrets[0].name, "kube");
-    assert_eq!(secrets[0].presets, vec!["dev".to_owned()]);
-    assert_eq!(secrets[1].presets, vec!["dev".to_owned()]);
+    assert_eq!(secrets[0].workspaces, ["acme"]);
+    assert_eq!(secrets[1].workspaces, ["acme"]);
     assert_eq!(
         code(laptop.delete_secret("npm").await.unwrap_err()),
         ErrorCode::Conflict
@@ -1125,14 +1148,6 @@ async fn model_accounts_secrets_and_presets_reach_the_codespace() {
         ErrorCode::Conflict
     );
 
-    laptop
-        .create_workspace(
-            "acme",
-            "box",
-            vec![repository(&format!("{}/app.git", files.uri()))],
-        )
-        .await
-        .unwrap();
     laptop.set_workspace_notes("acme", "NOTES").await.unwrap();
     let empty = FirstMessage {
         text: " ".into(),
@@ -1223,7 +1238,8 @@ async fn model_accounts_secrets_and_presets_reach_the_codespace() {
     assert_eq!(
         changed,
         Event::ConfigChanged {
-            presets: vec!["dev".into()]
+            presets: vec![],
+            workspaces: vec!["acme".into()],
         }
     );
     let bundle = agent.bundle().await.unwrap();
@@ -1237,7 +1253,8 @@ async fn model_accounts_secrets_and_presets_reach_the_codespace() {
     assert_eq!(
         changed,
         Event::ConfigChanged {
-            presets: vec!["dev".into()]
+            presets: vec![],
+            workspaces: vec!["acme".into()],
         }
     );
     let bundle = agent.bundle().await.unwrap();
@@ -1261,7 +1278,8 @@ async fn model_accounts_secrets_and_presets_reach_the_codespace() {
     assert_eq!(
         changed,
         Event::ConfigChanged {
-            presets: vec!["dev".into()]
+            presets: vec!["dev".into()],
+            workspaces: vec![],
         }
     );
     let bundle = agent.bundle().await.unwrap();

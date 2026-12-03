@@ -12,7 +12,7 @@ use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::{ActiveTheme, Disableable, Icon, Selectable, Sizable, h_flex, v_flex};
 use gpui_kit_assets::IconName;
 use loom_client::oracle_proto::Models;
-use loom_config::{ConfigDocument, PolicyRule, valid_secret_file_path, valid_variable_name};
+use loom_config::{ConfigDocument, PolicyRule};
 use loom_view_model::agent_settings::{self as settings, Field, Kind, POLICY_ACTIONS, SECTIONS};
 use serde_json::Value;
 
@@ -74,78 +74,10 @@ fn section_icon(id: &str) -> IconName {
         "web_search" => IconName::Globe,
         "comment_guard" => IconName::MessageSquareOff,
         "environment" => IconName::Variable,
-        "git" => IconName::GitBranch,
-        "sandbox" => IconName::Box,
         "context" => IconName::Gauge,
         "terminal" => IconName::SquareTerminal,
         "telemetry" => IconName::Activity,
         _ => IconName::SlidersHorizontal,
-    }
-}
-
-#[derive(Clone, Copy)]
-enum SecretUse {
-    Variable,
-    File,
-}
-
-impl SecretUse {
-    fn path(self) -> &'static str {
-        match self {
-            Self::Variable => "environment.secrets",
-            Self::File => "environment.secret_files",
-        }
-    }
-
-    fn id(self) -> &'static str {
-        match self {
-            Self::Variable => "secret",
-            Self::File => "secret-file",
-        }
-    }
-
-    fn title(self) -> &'static str {
-        match self {
-            Self::Variable => "Add secret variable",
-            Self::File => "Add secret file",
-        }
-    }
-
-    fn description(self) -> &'static str {
-        match self {
-            Self::Variable => {
-                "The codespace sets the variable to the value of the secret. The model sees only the name."
-            }
-            Self::File => {
-                "The codespace writes the value of the secret to the file, with mode 0600. The model does not see the secret values in it."
-            }
-        }
-    }
-
-    fn field(self) -> FormField {
-        match self {
-            Self::Variable => FormField::text("Variable").placeholder("NPM_TOKEN"),
-            Self::File => FormField::text("Path").placeholder("~/.kube/config"),
-        }
-    }
-
-    fn check(self, name: &str) -> Result<(), &'static str> {
-        match self {
-            Self::Variable if !valid_variable_name(name) => {
-                Err("Give a variable name without spaces and =.")
-            }
-            Self::File if !valid_secret_file_path(name) => {
-                Err("Give a path that starts with ~/ or /, without . or .. in it.")
-            }
-            _ => Ok(()),
-        }
-    }
-
-    fn width(self) -> f32 {
-        match self {
-            Self::Variable => 160.,
-            Self::File => 240.,
-        }
     }
 }
 
@@ -448,53 +380,6 @@ impl AgentForm {
         );
     }
 
-    fn add_secret(&mut self, kind: SecretUse, window: &mut Window, cx: &mut Context<Self>) {
-        let secrets: Vec<String> = self
-            .link
-            .read(cx)
-            .config
-            .secrets
-            .iter()
-            .map(|s| s.name.clone())
-            .collect();
-        if secrets.is_empty() {
-            return crate::ui::notify::error(window, cx, "Add a secret on the Secrets page first.");
-        }
-        let taken: Vec<String> = self
-            .doc
-            .as_ref()
-            .map(|doc| {
-                settings::pairs(doc.get(kind.path()))
-                    .into_iter()
-                    .map(|(name, _)| name)
-                    .collect()
-            })
-            .unwrap_or_default();
-        let this = cx.entity().downgrade();
-        form::open(
-            kind.title(),
-            Some(kind.description().to_owned()),
-            vec![kind.field(), FormField::choice("Secret", secrets)],
-            "Add",
-            move |values, done, window, cx| {
-                let name = values.text(0);
-                if let Err(message) = kind.check(&name) {
-                    return done.fail(message, window, cx);
-                }
-                if taken.contains(&name) {
-                    return done.fail(format!("The preset sets {name} already."), window, cx);
-                }
-                let secret = values.text(1);
-                let _ = this.update(cx, |form, cx| {
-                    form.set_pair(kind.path(), &name, Some(secret), window, cx)
-                });
-                done.finish(Ok(()), window, cx);
-            },
-            window,
-            cx,
-        );
-    }
-
     fn dropdown(
         &self,
         id: SharedString,
@@ -749,143 +634,6 @@ impl AgentForm {
         list.into_any_element()
     }
 
-    fn render_credentials(&self, doc: &ConfigDocument, cx: &mut Context<Self>) -> AnyElement {
-        let known: Vec<(String, String)> = self
-            .link
-            .read(cx)
-            .config
-            .credentials
-            .iter()
-            .map(|c| {
-                let scope = match (&c.owner, &c.repository) {
-                    (Some(owner), Some(repository)) => format!(", {owner}/{repository}"),
-                    (Some(owner), None) => format!(", {owner}"),
-                    _ => String::new(),
-                };
-                (
-                    c.name.clone(),
-                    format!("{} ({}{scope})", c.name, c.provider),
-                )
-            })
-            .collect();
-        let chosen = settings::strings(doc.get("git.credentials"));
-        let mut names: Vec<String> = chosen.clone();
-        names.extend(
-            known
-                .iter()
-                .map(|(name, _)| name.clone())
-                .filter(|name| !chosen.contains(name)),
-        );
-        if names.is_empty() {
-            return detail(
-                "The oracle has no Git credentials. Add them on the Git providers page.",
-                cx,
-            )
-            .into_any_element();
-        }
-        let mut list = v_flex().gap_1();
-        for (ix, name) in names.into_iter().enumerate() {
-            let label = known
-                .iter()
-                .find(|(known, _)| *known == name)
-                .map(|(_, label)| label.clone())
-                .unwrap_or_else(|| format!("{name} (not in the oracle)"));
-            let checked = chosen.contains(&name);
-            let chosen = chosen.clone();
-            list = list.child(
-                Checkbox::new(id("credential", ix))
-                    .label(label)
-                    .checked(checked)
-                    .on_click(cx.listener(move |form, checked: &bool, window, cx| {
-                        let mut list = chosen.clone();
-                        list.retain(|n| *n != name);
-                        if *checked {
-                            list.push(name.clone());
-                        }
-                        form.set(
-                            "git.credentials",
-                            Some(settings::strings_value(&list)),
-                            window,
-                            cx,
-                        );
-                    })),
-            );
-        }
-        list.into_any_element()
-    }
-
-    fn render_secrets(
-        &self,
-        kind: SecretUse,
-        doc: &ConfigDocument,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let secrets: Vec<String> = self
-            .link
-            .read(cx)
-            .config
-            .secrets
-            .iter()
-            .map(|s| s.name.clone())
-            .collect();
-        let chosen = settings::pairs(doc.get(kind.path()));
-        let mut list = v_flex().gap_1();
-        for (ix, (name, secret)) in chosen.into_iter().enumerate() {
-            let mut items: Vec<(Option<String>, String)> = secrets
-                .iter()
-                .map(|s| (Some(s.clone()), s.clone()))
-                .collect();
-            if !secrets.contains(&secret) {
-                items.push((
-                    Some(secret.clone()),
-                    format!("{secret} (not in the oracle)"),
-                ));
-            }
-            let (pick, remove) = (name.clone(), name.clone());
-            list = list.child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        div()
-                            .w(px(kind.width()))
-                            .text_sm()
-                            .truncate()
-                            .child(name.clone()),
-                    )
-                    .child(self.dropdown(
-                        id(kind.id(), ix),
-                        Some(secret),
-                        items,
-                        move |form, value, window, cx| {
-                            if value.is_some() {
-                                form.set_pair(kind.path(), &pick, value, window, cx)
-                            }
-                        },
-                        cx,
-                    ))
-                    .child(
-                        small_button(id(&format!("remove-{}", kind.id()), ix), "Remove").on_click(
-                            cx.listener(move |form, _, window, cx| {
-                                form.set_pair(kind.path(), &remove, None, window, cx)
-                            }),
-                        ),
-                    ),
-            );
-        }
-        list.child(
-            h_flex().child(
-                small_button(
-                    SharedString::from(format!("agent-add-{}", kind.id())),
-                    format!("{}…", kind.title()),
-                )
-                .on_click(
-                    cx.listener(move |form, _, window, cx| form.add_secret(kind, window, cx)),
-                ),
-            ),
-        )
-        .into_any_element()
-    }
-
     fn render_rules(&self, cx: &mut Context<Self>) -> AnyElement {
         let rules = match self.rules() {
             Ok(rules) => rules,
@@ -998,9 +746,6 @@ impl AgentForm {
             Kind::Choice(_) | Kind::OptionalChoice(_) => self.render_choice(field, doc, cx),
             Kind::Model(provider) => self.render_model(field, provider, doc, cx),
             Kind::Accounts => self.render_accounts(doc, cx),
-            Kind::Credentials => self.render_credentials(doc, cx),
-            Kind::Secrets => self.render_secrets(SecretUse::Variable, doc, cx),
-            Kind::SecretFiles => self.render_secrets(SecretUse::File, doc, cx),
             Kind::Rules => self.render_rules(cx),
             _ => match self.texts.get(path) {
                 Some(TextControl::Line(input)) => Input::new(input).small().into_any_element(),
@@ -1101,7 +846,6 @@ impl Render for AgentForm {
 mod tests {
     use gpui::TestAppContext;
     use gpui_component::Root;
-    use loom_client::oracle_proto::Secret;
     use serde_json::json;
 
     use super::*;
@@ -1153,17 +897,14 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_form_names_the_secrets_and_the_rules(cx: &mut TestAppContext) {
+    fn the_form_edits_policy_rules(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let test = TestOracle::start(&root);
-        test.oracle
-            .set_secret("npm-work", &Secret::new("token"), None)
-            .unwrap();
         cx.update(gpui_component::init);
         let (entry, env, backend) = (test.entry.clone(), test.env.clone(), test.backend.clone());
         let link = cx.new(|cx| OracleLink::new(entry, env, backend, cx));
-        wait(cx, |cx| !link.read(cx).config.secrets.is_empty());
+        wait(cx, |cx| !link.read(cx).config.devices.is_empty());
         let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
         let (_, cx) = cx.add_window_view({
             let (slot, link) = (slot.clone(), link.clone());
@@ -1183,20 +924,6 @@ mod tests {
             |cx: &mut gpui::VisualTestContext| yaml.read_with(cx, |e, _| e.value().to_string());
 
         form.update_in(cx, |form, window, cx| {
-            form.set_pair(
-                "environment.secrets",
-                "NPM_TOKEN",
-                Some("npm-work".into()),
-                window,
-                cx,
-            );
-            form.set_pair(
-                "environment.secret_files",
-                "~/.kube/config",
-                Some("npm-work".into()),
-                window,
-                cx,
-            );
             form.change_rules(
                 |rules| {
                     rules.push(PolicyRule {
@@ -1215,14 +942,6 @@ mod tests {
         }
         let doc = ConfigDocument::parse(&text(cx), "agent.yaml").unwrap();
         assert_eq!(
-            doc.get("environment.secrets"),
-            Some(&json!({"NPM_TOKEN": "npm-work"}))
-        );
-        assert_eq!(
-            doc.get("environment.secret_files"),
-            Some(&json!({"~/.kube/config": "npm-work"}))
-        );
-        assert_eq!(
             doc.get("policy.rules"),
             Some(&json!([
                 {"tool": "read", "action": "allow"},
@@ -1233,14 +952,6 @@ mod tests {
 
         form.update_in(cx, |form, window, cx| {
             form.change_rules(|rules| rules.truncate(1), window, cx);
-            form.set_pair("environment.secrets", "NPM_TOKEN", None, window, cx);
-            form.set_pair(
-                "environment.secret_files",
-                "~/.kube/config",
-                None,
-                window,
-                cx,
-            );
         });
         assert_eq!(text(cx), "policy:\n  default: ask\n");
 

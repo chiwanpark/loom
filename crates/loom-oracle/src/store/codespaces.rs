@@ -1,11 +1,13 @@
 use loom_oracle_proto::{
     AgentAddress, CodespaceMetrics, CodespaceState, HostCheck, HostEnvironment, HostLimits,
-    HostReport, InstanceVolume, Repository, Role, WorkspaceDefaults, WorkspaceVolume,
+    HostReport, InstanceVolume, Repository, Role, WorkspaceAccess, WorkspaceDefaults,
+    WorkspaceVolume,
 };
 use rusqlite::{OptionalExtension, Row, Transaction, params};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use super::access::{put_workspace_access, workspace_access};
 use super::volumes::{put_codespace_volumes, put_workspace_volumes, workspace_volumes};
 use super::{
     PEER_COLUMNS, PeerRow, Store, StoreError, StoreResult, now_unix, peer_row, to_i64, to_u64,
@@ -34,6 +36,7 @@ pub struct WorkspaceRow {
     pub repositories: Vec<Repository>,
     pub volumes: Vec<WorkspaceVolume>,
     pub defaults: WorkspaceDefaults,
+    pub access: WorkspaceAccess,
     pub created_at: u64,
 }
 
@@ -529,6 +532,7 @@ impl Store {
                     environment_name: row.get(9)?,
                     repositories: Vec::new(),
                     volumes: Vec::new(),
+                    access: WorkspaceAccess::default(),
                     defaults: WorkspaceDefaults {
                         preset: row.get(5)?,
                         cpus: row
@@ -544,6 +548,7 @@ impl Store {
             .map(|mut row| {
                 row.repositories = repositories(&conn, row.id)?;
                 row.volumes = workspace_volumes(&conn, row.id)?;
+                row.access = workspace_access(&conn, to_i64(row.id))?;
                 Ok(row)
             })
             .collect()
@@ -568,9 +573,18 @@ impl Store {
         volumes: &[WorkspaceVolume],
         defaults: &WorkspaceDefaults,
     ) -> StoreResult<WorkspaceRow> {
-        self.create_workspace_in(name, host, None, repositories, volumes, defaults)
+        self.create_workspace_in(
+            name,
+            host,
+            None,
+            repositories,
+            volumes,
+            defaults,
+            &WorkspaceAccess::default(),
+        )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn create_workspace_in(
         &self,
         name: &str,
@@ -579,6 +593,7 @@ impl Store {
         repositories: &[Repository],
         volumes: &[WorkspaceVolume],
         defaults: &WorkspaceDefaults,
+        access: &WorkspaceAccess,
     ) -> StoreResult<WorkspaceRow> {
         {
             let mut conn = self.conn();
@@ -602,6 +617,7 @@ impl Store {
             put_workspace_volumes(&tx, id, host, volumes)?;
             put_workspace_defaults(&tx, id, defaults)?;
             put_workspace_environment(&tx, id, environment)?;
+            put_workspace_access(&tx, id, access)?;
             tx.commit()?;
         }
         self.workspace_by_name(name)?
@@ -616,9 +632,10 @@ impl Store {
         volumes: Option<&[WorkspaceVolume]>,
         defaults: Option<&WorkspaceDefaults>,
     ) -> StoreResult<Option<WorkspaceRow>> {
-        self.update_workspace_in(name, host, None, repositories, volumes, defaults)
+        self.update_workspace_in(name, host, None, repositories, volumes, defaults, None)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn update_workspace_in(
         &self,
         name: &str,
@@ -627,6 +644,7 @@ impl Store {
         repositories: Option<&[Repository]>,
         volumes: Option<&[WorkspaceVolume]>,
         defaults: Option<&WorkspaceDefaults>,
+        access: Option<&WorkspaceAccess>,
     ) -> StoreResult<Option<WorkspaceRow>> {
         {
             let mut conn = self.conn();
@@ -659,6 +677,9 @@ impl Store {
             }
             if let Some(environment) = environment {
                 put_workspace_environment(&tx, id, environment)?;
+            }
+            if let Some(access) = access {
+                put_workspace_access(&tx, id, access)?;
             }
             tx.commit()?;
         }

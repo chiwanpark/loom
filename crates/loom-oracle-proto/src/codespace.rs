@@ -217,6 +217,22 @@ impl WorkspaceDefaults {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceAccess {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub git_credentials: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub secrets: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub secret_files: BTreeMap<String, String>,
+}
+
+impl WorkspaceAccess {
+    pub fn is_empty(&self) -> bool {
+        self.git_credentials.is_empty() && self.secrets.is_empty() && self.secret_files.is_empty()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Workspace {
     pub name: String,
@@ -228,6 +244,8 @@ pub struct Workspace {
     pub volumes: Vec<WorkspaceVolume>,
     #[serde(default, skip_serializing_if = "WorkspaceDefaults::is_empty")]
     pub defaults: WorkspaceDefaults,
+    #[serde(default, skip_serializing_if = "WorkspaceAccess::is_empty")]
+    pub access: WorkspaceAccess,
     pub created_at: u64,
 }
 
@@ -650,6 +668,8 @@ pub struct Workspaces {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkspaceResult {
     pub workspace: Workspace,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -660,14 +680,6 @@ pub struct Codespaces {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CodespaceResult {
     pub codespace: Codespace,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub warnings: Vec<String>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Warnings {
-    #[serde(default)]
-    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

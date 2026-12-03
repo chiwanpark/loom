@@ -6,12 +6,13 @@ use gpui::{
     WeakEntity, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::{ActiveTheme, Disableable, Sizable, WindowExt, h_flex, v_flex};
 use loom_client::oracle_proto::{
-    DEFAULT_CPUS, DEFAULT_MEMORY_MIB, RemoteRepository, Repository, Workspace, WorkspaceDefaults,
-    WorkspaceVolume, valid_name,
+    DEFAULT_CPUS, DEFAULT_MEMORY_MIB, RemoteRepository, Repository, Workspace, WorkspaceAccess,
+    WorkspaceDefaults, WorkspaceVolume, valid_name,
 };
 use loom_view_model::codespaces::{directory, format_memory, parse_memory};
 use loom_view_model::settings::{
@@ -30,6 +31,7 @@ pub struct WorkspaceDraft {
     pub environment: Option<String>,
     pub repositories: Vec<Repository>,
     pub volumes: Vec<WorkspaceVolume>,
+    pub access: WorkspaceAccess,
     pub preset: Option<String>,
     pub cpus: Entity<InputState>,
     pub memory: Entity<InputState>,
@@ -94,6 +96,7 @@ impl WorkspaceDraft {
                     || w.environment != self.environment
                     || w.repositories != self.repositories
                     || w.volumes != self.volumes
+                    || w.access != self.access
                     || self.defaults_changed(cx)
             }
             None => {
@@ -101,6 +104,7 @@ impl WorkspaceDraft {
                     || !self.volumes.is_empty()
                     || !self.typed_name(cx).is_empty()
                     || self.environment.is_some()
+                    || !self.access.is_empty()
                     || self.defaults_changed(cx)
             }
         }
@@ -403,6 +407,10 @@ impl SettingsView {
                 .as_ref()
                 .map(|w| w.volumes.clone())
                 .unwrap_or_default(),
+            access: original
+                .as_ref()
+                .map(|w| w.access.clone())
+                .unwrap_or_default(),
             preset: defaults.preset,
             cpus,
             memory,
@@ -503,28 +511,31 @@ impl SettingsView {
         let host = draft.host.clone();
         let environment = draft.environment.clone();
         let (repositories, volumes) = (draft.repositories.clone(), draft.volumes.clone());
+        let access = draft.access.clone();
         let workspace = name.clone();
         let task = self.call(cx, move |client| async move {
             if new {
                 client
-                    .create_workspace_in(
+                    .create_workspace_with_access(
                         &workspace,
                         &host,
                         environment.as_deref(),
                         repositories,
                         volumes,
                         defaults,
+                        access,
                     )
                     .await
             } else {
                 client
-                    .update_workspace_in(
+                    .update_workspace_with_access(
                         &workspace,
                         Some(&host),
                         Some(environment.as_deref()),
                         Some(repositories),
                         Some(volumes),
                         Some(defaults),
+                        Some(access),
                     )
                     .await
             }
@@ -532,8 +543,12 @@ impl SettingsView {
         self.act(
             Some("save-workspace".to_owned()),
             task,
-            move |this, workspace, window, cx| {
+            move |this, saved, window, cx| {
                 this.workspace = None;
+                let workspace = saved.workspace;
+                for warning in saved.warnings {
+                    notify::info(window, cx, format!("Warning: {warning}."));
+                }
                 notify::success(
                     window,
                     cx,
@@ -922,6 +937,7 @@ impl SettingsView {
             );
         }
         el = el.child(self.render_workspace_defaults(draft, cx));
+        el = el.child(self.render_workspace_access(draft, cx));
         el = el.child(detail(
             if new {
                 "Each codespace of the workspace clones the repositories and mounts the volumes."
@@ -931,6 +947,161 @@ impl SettingsView {
             cx,
         ));
         Some(el.into_any_element())
+    }
+
+    fn render_workspace_access(&self, draft: &WorkspaceDraft, cx: &Context<Self>) -> AnyElement {
+        let config = &self.link.read(cx).config;
+        let selected = &draft.access.git_credentials;
+        let mut panel = v_flex().gap_2().child(subheader("Access", Vec::new()));
+        panel = panel.child(detail(
+            "Each codespace of this workspace uses this access. Git uses the credential with the smallest scope. For equal scopes, the first selected credential wins.", cx,
+        ));
+        for credential in selected.iter().chain(
+            config
+                .credentials
+                .iter()
+                .map(|c| &c.name)
+                .filter(|name| !selected.contains(name)),
+        ) {
+            let label = config
+                .credentials
+                .iter()
+                .find(|c| &c.name == credential)
+                .map(|c| format!("{} ({}: {})", c.name, c.provider, c.scope()))
+                .unwrap_or_else(|| credential.clone());
+            let checked = selected.contains(credential);
+            let name = credential.clone();
+            panel = panel.child(
+                Checkbox::new(SharedString::from(format!("workspace-credential-{name}")))
+                    .label(label)
+                    .checked(checked)
+                    .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                        if let Some(draft) = &mut this.workspace {
+                            draft.access.git_credentials.retain(|c| c != &name);
+                            if *checked {
+                                draft.access.git_credentials.push(name.clone());
+                            }
+                        }
+                        cx.notify();
+                    })),
+            );
+        }
+        for file in [false, true] {
+            let (label, bindings) = if file {
+                ("Secret files", &draft.access.secret_files)
+            } else {
+                ("Secret variables", &draft.access.secrets)
+            };
+            panel = panel.child(subheader(
+                label,
+                vec![
+                    small_button(
+                        if file {
+                            "workspace-add-secret-file"
+                        } else {
+                            "workspace-add-secret"
+                        },
+                        "Add…",
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.add_secret_binding(file, window, cx)
+                    }))
+                    .into_any_element(),
+                ],
+            ));
+            for (target, secret) in bindings {
+                let target = target.clone();
+                panel = panel.child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_sm()
+                                .child(format!("{target} ← {secret}")),
+                        )
+                        .child(
+                            small_button(
+                                SharedString::from(format!(
+                                    "workspace-remove-secret-{file}-{target}"
+                                )),
+                                "Remove",
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    if let Some(draft) = &mut this.workspace {
+                                        let bindings = if file {
+                                            &mut draft.access.secret_files
+                                        } else {
+                                            &mut draft.access.secrets
+                                        };
+                                        bindings.remove(&target);
+                                    }
+                                    cx.notify();
+                                },
+                            )),
+                        ),
+                );
+            }
+        }
+        panel.into_any_element()
+    }
+
+    fn add_secret_binding(&mut self, file: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let secrets: Vec<String> = self
+            .link
+            .read(cx)
+            .config
+            .secrets
+            .iter()
+            .map(|s| s.name.clone())
+            .collect();
+        if secrets.is_empty() {
+            return notify::error(window, cx, "Add a secret on the Secrets page first.");
+        }
+        let this = cx.entity().downgrade();
+        form::open(
+            if file {
+                "Set secret file"
+            } else {
+                "Set secret variable"
+            },
+            None,
+            vec![
+                if file {
+                    Field::text("Path").placeholder("~/.kube/config")
+                } else {
+                    Field::text("Variable").placeholder("NPM_TOKEN")
+                },
+                Field::choice("Secret", secrets),
+            ],
+            "Set",
+            move |values, done, window, cx| {
+                let target = values.text(0);
+                if file && !loom_config::valid_secret_file_path(&target) {
+                    return done.fail(
+                        "Give an absolute path or a path that starts with ~/.",
+                        window,
+                        cx,
+                    );
+                }
+                if !file && !loom_config::valid_variable_name(&target) {
+                    return done.fail("Give a variable name without spaces or =.", window, cx);
+                }
+                let secret = values.text(1);
+                draft_update(&this, cx, |draft| {
+                    let bindings = if file {
+                        &mut draft.access.secret_files
+                    } else {
+                        &mut draft.access.secrets
+                    };
+                    bindings.insert(target, secret);
+                });
+                done.finish(Ok(()), window, cx);
+            },
+            window,
+            cx,
+        );
     }
 
     fn render_workspace_defaults(&self, draft: &WorkspaceDraft, cx: &Context<Self>) -> AnyElement {

@@ -22,9 +22,6 @@ pub enum Kind {
     List,
     Map,
     Accounts,
-    Credentials,
-    Secrets,
-    SecretFiles,
     Rules,
 }
 
@@ -391,18 +388,6 @@ pub const SECTIONS: &[Section] = &[
                 "Variables to set, as NAME=value. One variable on each line.",
             ),
             field(
-                "environment.secrets",
-                "Secrets",
-                Kind::Secrets,
-                "The secret of the oracle for each variable. The model sees only the names.",
-            ),
-            field(
-                "environment.secret_files",
-                "Secret files",
-                Kind::SecretFiles,
-                "The secret of the oracle for each file, such as ~/.kube/config. The codespace writes the file with mode 0600. The model does not see the secret values in it.",
-            ),
-            field(
                 "environment.redaction.enabled",
                 "Hide the values of secret variables from the model",
                 Kind::Check,
@@ -416,17 +401,6 @@ pub const SECTIONS: &[Section] = &[
                 "Names of the variables whose values are not secret. One name on each line.",
             ),
         ],
-    },
-    Section {
-        id: "git",
-        title: "Git",
-        help: "For each repository, the codespace uses the credential with the smallest scope that matches. If two credentials have the same scope, the first in the list wins.",
-        fields: &[field(
-            "git.credentials",
-            "Git credentials",
-            Kind::Credentials,
-            "",
-        )],
     },
     Section {
         id: "context",
@@ -955,6 +929,7 @@ mod tests {
         for (path, node) in &found {
             if covered(path, loom_config::MANAGED_SECTIONS)
                 || covered(path, loom_config::ORACLE_SECTIONS)
+                || covered(path, loom_config::WORKSPACE_ACCESS_SECTIONS)
                 || covered(path, YAML_ONLY)
             {
                 continue;

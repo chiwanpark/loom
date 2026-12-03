@@ -7,7 +7,7 @@ use gpui_component::{Disableable, h_flex, v_flex};
 use loom_client::oracle_proto::{
     GitCredential, GitCredentialInput, GitProvider, GitProviderInput, ProviderRoute, Secret,
 };
-use loom_view_model::settings::{age, credential_presets, expiry_warning, until};
+use loom_view_model::settings::{age, credential_workspaces, expiry_warning, until};
 
 use super::form::{self, Field};
 use super::{SettingsView, card, danger, detail, empty, header, now_unix, small_button, warning};
@@ -221,7 +221,7 @@ impl SettingsView {
     fn delete_credential(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
         self.confirm_then(
             format!("Delete the Git credential {name}?"),
-            "The oracle refuses this while a preset names the credential.".to_owned(),
+            "The oracle refuses this while a workspace uses the credential.".to_owned(),
             "Delete",
             move |this, window, cx| {
                 let credential = name.clone();
@@ -243,7 +243,7 @@ impl SettingsView {
     ) -> AnyElement {
         let now = now_unix();
         let link = self.link.read(cx);
-        let presets = credential_presets(&link.presets, &credential.name);
+        let workspaces = credential_workspaces(&link.workspaces, &credential.name);
         let mut facts = vec![format!("scope {}", credential.scope())];
         facts.extend(credential.login.as_ref().map(|l| format!("login {l}")));
         match credential.expires_at {
@@ -253,10 +253,10 @@ impl SettingsView {
         if let Some(checked) = credential.checked_at {
             facts.push(format!("checked {}", age(now, checked)));
         }
-        facts.push(if presets.is_empty() {
-            "no presets".to_owned()
+        facts.push(if workspaces.is_empty() {
+            "no workspaces".to_owned()
         } else {
-            format!("presets {}", presets.join(", "))
+            format!("workspaces {}", workspaces.join(", "))
         });
         let checking = self.is_busy(&format!("credential:{}", credential.name));
         let name = credential.name.clone();
@@ -345,7 +345,7 @@ impl SettingsView {
             .into_any_element();
         let mut page = v_flex().gap_2().child(header(
             "Git providers",
-            "The GitHub instances of your repositories, and the Git credentials for each. A preset names the credentials of its codespaces.",
+            "The GitHub instances of your repositories, and the Git credentials for each. Select credentials on the Workspaces page.",
             vec![add],
             cx,
         ));
