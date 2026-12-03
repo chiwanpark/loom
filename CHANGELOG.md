@@ -12,6 +12,10 @@ All notable changes to Loom are listed here, newest first. Versions follow [Sema
 
 - **Skills page with a file tree.** The oracle settings of the desktop client have a **Skills** page. Add a skill with **New skill…** or **Import folder…**, and edit its files in a tree with **New file…**, **Rename…**, and **Delete**. In the preset editor, select the skills of the preset. Many presets can use the same skill, and a change to a skill goes to the codespaces of all its presets. See [Skills](doc/desktop.md#oracle-settings) and [Skill editor](doc/desktop.md#skill-editor).
 
+### Fixes
+
+- **No disconnect error when a codespace closes.** The desktop client does not show "Disconnected from …; reconnecting…" when you close a codespace, and does not try to connect to its agent again.
+
 ## 0.9.0
 
 ### Upgrade notes

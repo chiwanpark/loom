@@ -1376,7 +1376,7 @@ impl Workspace {
     ) {
         cx.spawn_in(window, async move |this, cx: &mut AsyncWindowContext| {
             let mut delay = RECONNECT_INITIAL;
-            for _ in 0..RECONNECT_ATTEMPTS {
+            for attempt in 0..RECONNECT_ATTEMPTS {
                 cx.background_executor().timer(delay).await;
                 let keep_going = this
                     .update_in(cx, |this, window, cx| {
@@ -1387,9 +1387,22 @@ impl Workspace {
                         }
                         let instance = conn.read(cx).info.instance.0.clone();
                         let host = conn.read(cx).host.name().to_owned();
-                        if let Some(ix) = this.hosts.iter().position(|h| h.entry.name() == host) {
-                            this.connect_with(ix, instance, true, None, window, cx);
+                        let Some(ix) = this.hosts.iter().position(|h| h.entry.name() == host)
+                        else {
+                            return false;
+                        };
+                        if !this.hosts[ix].agents.iter().any(|a| a.instance == instance) {
+                            return false;
                         }
+                        if attempt == 0 {
+                            let title = conn.read(cx).title();
+                            notify::error(
+                                window,
+                                cx,
+                                format!("Disconnected from {title}; reconnecting…"),
+                            );
+                        }
+                        this.connect_with(ix, instance, true, None, window, cx);
                         true
                     })
                     .unwrap_or(false);
@@ -1434,12 +1447,6 @@ impl Workspace {
                 }
                 ConnectionEvent::Closed => {
                     if this.connections.contains(conn) {
-                        let title = conn.read(cx).title();
-                        notify::error(
-                            window,
-                            cx,
-                            format!("Disconnected from {title}; reconnecting…"),
-                        );
                         this.schedule_reconnect(conn.clone(), window, cx);
                     }
                 }
@@ -5070,6 +5077,110 @@ mod tests {
         });
         assert_eq!(infos.len(), 1);
         assert_eq!(infos[0].title.as_deref(), Some("Fix the build"));
+    }
+
+    #[gpui::test]
+    fn closing_a_codespace_drops_its_connection_quietly(cx: &mut TestAppContext) {
+        use crate::oracle::tests::{TestOracle, wait};
+        use loom_client::oracle_proto::{AgentAddress, CodespaceState, Role};
+        use loom_oracle::store::CodespaceRow;
+
+        let agent = TestAgent::start();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let test = TestOracle::start(&root);
+        let _host = test.pair_host("box");
+        let store = test.oracle.store();
+        let host = store.peers(Some(Role::Host)).unwrap()[0].id;
+        let workspace = store
+            .create_workspace("acme", host, &[], &[], &Default::default())
+            .unwrap();
+        let row = CodespaceRow {
+            id: "k3x9".into(),
+            workspace: workspace.id,
+            workspace_name: "acme".into(),
+            host,
+            host_name: "box".into(),
+            preset: None,
+            preset_name: None,
+            peer: None,
+            state: CodespaceState::Ready,
+            cpus: 2,
+            memory_mib: 4096,
+            instance: "loom-k3x9".into(),
+            branch: "loom/k3x9".into(),
+            base_branch: None,
+            repositories: Vec::new(),
+            client_version: None,
+            agent: Some(AgentAddress {
+                host_id: "ab".repeat(32),
+                host_key: "A".repeat(43),
+                instance: Some(agent.info.instance.0.clone()),
+                version: None,
+                notes_sync: false,
+            }),
+            step: None,
+            error: None,
+            first_message: None,
+            created_at: 1,
+            updated_at: 1,
+            stopped_at: None,
+            active: None,
+            active_at: None,
+            metrics: None,
+            archive: None,
+        };
+        store.insert_codespace(&row, &[]).unwrap();
+
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::ui::bind_keys(&Default::default(), cx);
+        });
+        let config = ClientConfig {
+            hosts: vec![test.entry.clone()],
+            ..Default::default()
+        };
+        let conn = agent.connect_as(test.entry.clone(), cx);
+        let (env, backend) = (test.env.clone(), test.backend.clone());
+        let slot = Rc::new(RefCell::new(None));
+        let (_, cx) = cx.add_window_view({
+            let slot = slot.clone();
+            let config_path = root.join("client.yaml");
+            move |window, cx| {
+                let ws = cx.new(|cx| Workspace::new(backend, env, config, config_path, window, cx));
+                *slot.borrow_mut() = Some(ws.clone());
+                Root::new(ws, window, cx)
+            }
+        });
+        let ws: Entity<Workspace> = slot.borrow_mut().take().unwrap();
+        wait(cx, |cx| {
+            ws.read(cx).hosts[0]
+                .oracle
+                .as_ref()
+                .is_some_and(|link| link.read(cx).codespaces.len() == 1)
+        });
+        ws.update_in(cx, |ws, window, cx| {
+            ws.connections.push(conn.clone());
+            ws.watch_connection(&conn, window, cx);
+            ws.active_connection = Some(conn.clone());
+            ws.new_session(conn.clone(), window, cx);
+        });
+        wait(cx, |cx| ws.read(cx).active_group.is_some());
+        assert_eq!(ws.read_with(cx, |ws, _| ws.hosts[0].agents.len()), 1);
+        cx.update(|window, cx| window.clear_notifications(cx));
+
+        conn.update(cx, |conn, cx| {
+            conn.status = LinkStatus::Disconnected("the connection closed".into());
+            cx.emit(ConnectionEvent::Closed);
+        });
+        cx.run_until_parked();
+        let link = ws.read_with(cx, |ws, _| ws.hosts[0].oracle.clone().unwrap());
+        cx.update(|window, cx| codespaces::close_now(link, "k3x9".into(), window, cx));
+        wait(cx, |cx| ws.read(cx).connections.is_empty());
+        assert!(ws.read_with(cx, |ws, _| ws.groups.is_empty()));
+        cx.executor().advance_clock(RECONNECT_INITIAL * 2);
+        cx.run_until_parked();
+        assert_eq!(cx.update(|window, cx| window.notifications(cx).len()), 1);
     }
 
     fn connected_with_unloaded_sessions<'a>(
