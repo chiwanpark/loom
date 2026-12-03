@@ -714,7 +714,7 @@ impl MessageList {
                         .text_color(label_color)
                         .hover(|el| el.underline())
                         .tooltip(|window, cx| {
-                            gpui_component::tooltip::Tooltip::new("Show in the Jobs panel")
+                            gpui_component::tooltip::Tooltip::new("Show the output of the job")
                                 .build(window, cx)
                         })
                         .on_click(move |_, window, cx| {

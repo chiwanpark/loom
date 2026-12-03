@@ -256,6 +256,24 @@ To see the diff of a file from the base to `HEAD`, click the file under **Commit
 
 The Android app shows only the uncommitted changes.
 
+## Jobs
+
+The **Jobs** tab of the right panel shows the [background jobs](sessions.md#background-jobs) of the agent. The tab label shows the number of jobs that run. To open it, you can also choose **panel: jobs** in the command palette.
+
+Each job shows its command, its state, how long it ran, and its session. Running jobs come first.
+
+- Click a job to open its output in a new tab. If the job already has a tab, the client shows that tab.
+- Click the stop button of a running job to stop it.
+
+The output tab shows the last part of the output, at most 2 MiB. While the job runs, the tab reads the new output every second. When the end of the output is visible, the tab scrolls to show the new lines. You can select and search the text. The tab also has buttons to wrap lines, copy the output, stop the job, and read the output again. The path of the full log file is below the header.
+
+The card of a `shell` call that started a job shows the job number and its state, for example `job 3 · running`. Click it to open the output of the job.
+
+The client asks you before an action stops running jobs:
+
+- Archiving a session, also when you close its tab. Clearing a conversation.
+- **Stop codespace…** and **Close codespace…** in the codespace menu.
+
 ## Ports
 
 The **Ports** tab of the right panel shows the TCP ports on the agent host where programs of the agent user listen. To open it, you can also choose **panel: ports** in the command palette.
@@ -270,19 +288,3 @@ The forward uses the same port number if it is free on this machine. If not, it 
 Forwards work over all connections, also through a relay. They continue after the client connects to the agent again.
 
 The agent finds listening ports on Linux only. On other systems, type the port.
-
-## Jobs
-
-The **Jobs** tab of the right panel shows the [background jobs](sessions.md#background-jobs) of the agent. The tab label shows the number of jobs that run. To open it, you can also choose **panel: jobs** in the command palette.
-
-Each job shows its command, its state, how long it ran, and its session. Running jobs come first.
-
-- Click a job to see the last part of its output, at most 64 KiB. The client reads the output again every two seconds while the job runs. The copy button copies the output. The path of the full log file is above the output.
-- Click the stop button of a running job to stop it.
-
-The card of a `shell` call that started a job shows the job number and its state, for example `job 3 · running`. Click it to open the job in the Jobs tab.
-
-The client asks you before an action stops running jobs:
-
-- Archiving a session, also when you close its tab. Clearing a conversation.
-- **Stop codespace…** and **Close codespace…** in the codespace menu.

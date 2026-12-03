@@ -2,8 +2,8 @@ use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Action, AsyncWindowContext, ClipboardItem, Context, Entity, InteractiveElement, IntoElement,
-    ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Task, Window, div,
+    Action, AsyncWindowContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
+    Render, StatefulInteractiveElement, Styled, Subscription, Task, Window, div,
     prelude::FluentBuilder,
 };
 use gpui_component::button::{Button, ButtonVariants};
@@ -16,8 +16,6 @@ use crate::state::{AgentConnection, ConnectionEvent};
 use crate::ui::notify;
 
 const POLL: Duration = Duration::from_secs(2);
-const OUTPUT_BYTES: u32 = 64 * 1024;
-const OUTPUT_LINES: usize = 400;
 
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = loom, no_json)]
@@ -28,9 +26,6 @@ pub struct ShowJob {
 pub struct JobsView {
     connection: Entity<AgentConnection>,
     selected: Option<JobId>,
-    output: Option<String>,
-    error: Option<String>,
-    loading: bool,
     stopping: HashSet<JobId>,
     shown: Option<Instant>,
     _poll: Task<()>,
@@ -50,7 +45,7 @@ impl JobsView {
                             .iter()
                             .any(|job| job.id == *id && job.is_running())
                     });
-                    this.read_output(cx);
+                    cx.notify();
                 }
             }),
         ];
@@ -59,9 +54,6 @@ impl JobsView {
                 cx.background_executor().timer(POLL).await;
                 let alive = this.update(cx, |this, cx| {
                     if this.shown.is_some_and(|shown| shown.elapsed() < POLL * 2) {
-                        if this.selected_job(cx).is_some_and(|job| job.is_running()) {
-                            this.read_output(cx);
-                        }
                         cx.notify();
                     }
                 });
@@ -73,9 +65,6 @@ impl JobsView {
         Self {
             connection,
             selected: None,
-            output: None,
-            error: None,
-            loading: false,
             stopping: HashSet::new(),
             shown: None,
             _poll: poll,
@@ -87,58 +76,11 @@ impl JobsView {
         self.selected
     }
 
-    pub fn output(&self) -> Option<&str> {
-        self.output.as_deref()
-    }
-
     pub fn select(&mut self, job: Option<JobId>, cx: &mut Context<Self>) {
         if self.selected != job {
             self.selected = job;
-            self.output = None;
-            self.error = None;
+            cx.notify();
         }
-        self.read_output(cx);
-        cx.notify();
-    }
-
-    fn selected_job(&self, cx: &Context<Self>) -> Option<JobInfo> {
-        let id = self.selected?;
-        self.connection
-            .read(cx)
-            .jobs
-            .iter()
-            .find(|job| job.id == id)
-            .cloned()
-    }
-
-    fn read_output(&mut self, cx: &mut Context<Self>) {
-        let Some(job) = self.selected else {
-            return;
-        };
-        if self.loading {
-            return;
-        }
-        self.loading = true;
-        let task = self.connection.read(cx).read_job_output(job, OUTPUT_BYTES);
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |this, cx| {
-                this.loading = false;
-                if this.selected != Some(job) {
-                    return;
-                }
-                match result {
-                    Some(Ok(output)) => {
-                        this.output = Some(jobs::plain_output(&output.data, output.offset == 0));
-                        this.error = None;
-                    }
-                    Some(Err(err)) => this.error = Some(err.to_string()),
-                    None => {}
-                }
-                cx.notify();
-            });
-        })
-        .detach();
     }
 
     pub fn stop(&mut self, job: JobId, window: &mut Window, cx: &mut Context<Self>) {
@@ -191,9 +133,9 @@ impl JobsView {
             .cursor_pointer()
             .when(selected, |el| el.bg(theme.list_active))
             .hover(|el| el.bg(theme.list_hover))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                let next = (this.selected != Some(id)).then_some(id);
-                this.select(next, cx)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.select(Some(id), cx);
+                window.dispatch_action(Box::new(ShowJob { id }), cx);
             }))
             .child(Icon::new(icon).small().text_color(color))
             .child(
@@ -239,82 +181,6 @@ impl JobsView {
                 )
             })
     }
-
-    fn render_output(&self, job: &JobInfo, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let log = job.log.display().to_string();
-        let copied = self.output.clone().unwrap_or_default();
-        let body = match (&self.output, &self.error) {
-            (_, Some(error)) => vec![format!("Could not read the output: {error}")],
-            (None, None) => vec!["Reading the output…".to_string()],
-            (Some(text), None) if text.is_empty() => vec!["No output yet.".to_string()],
-            (Some(text), None) => {
-                let lines: Vec<&str> = text.lines().collect();
-                let skip = lines.len().saturating_sub(OUTPUT_LINES);
-                lines[skip..].iter().map(|l| l.to_string()).collect()
-            }
-        };
-        v_flex()
-            .w_full()
-            .gap_1()
-            .px_3()
-            .pt_3()
-            .pb_2()
-            .border_t_1()
-            .border_color(theme.border)
-            .child(
-                h_flex()
-                    .w_full()
-                    .gap_1()
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(theme.muted_foreground)
-                            .child(format!("Output of job {}", job.id)),
-                    )
-                    .child(
-                        Button::new("copy-job-output")
-                            .ghost()
-                            .xsmall()
-                            .icon(Icon::new(IconName::Copy))
-                            .tooltip("Copy the output")
-                            .on_click(move |_, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()))
-                            }),
-                    )
-                    .child(
-                        Button::new("refresh-job-output")
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::RefreshCw)
-                            .tooltip("Read the output again")
-                            .on_click(cx.listener(|this, _, _, cx| this.read_output(cx))),
-                    ),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .whitespace_nowrap()
-                    .child(format!("Full output: {log}")),
-            )
-            .child(
-                div()
-                    .debug_selector(|| "job-output".into())
-                    .w_full()
-                    .p_2()
-                    .rounded_sm()
-                    .bg(theme.muted)
-                    .font_family(theme.mono_font_family.clone())
-                    .text_size(theme.mono_font_size)
-                    .whitespace_normal()
-                    .children(body.into_iter().map(|line| div().child(line))),
-            )
-    }
 }
 
 impl Render for JobsView {
@@ -323,9 +189,6 @@ impl Render for JobsView {
         let theme = cx.theme().clone();
         let now = crate::ui::settings::now_unix();
         let list = jobs::sorted(&self.connection.read(cx).jobs);
-        let selected = self
-            .selected
-            .and_then(|id| list.iter().find(|job| job.id == id).cloned());
         v_flex()
             .id("jobs")
             .size_full()
@@ -349,7 +212,6 @@ impl Render for JobsView {
                         .collect::<Vec<_>>(),
                 ),
             )
-            .when_some(selected, |el, job| el.child(self.render_output(&job, cx)))
     }
 }
 
@@ -389,14 +251,14 @@ mod tests {
     }
 
     #[gpui::test]
-    fn jobs_are_listed_read_and_stopped(cx: &mut TestAppContext) {
+    fn jobs_are_listed_selected_and_stopped(cx: &mut TestAppContext) {
         let agent = TestAgent::start();
         let (conn, view, cx) = open(&agent, cx);
         let client = conn.read_with(cx, |conn, _| conn.client.clone());
         let session = agent
             .block_on(async move { client.create_session(None).await })
             .unwrap();
-        let id = agent.start_job(&session.id, "printf '\\033[1mready\\033[0m\\n'; sleep 30");
+        let id = agent.start_job(&session.id, "sleep 30");
         wait_until(cx, |cx| conn.read(cx).running_jobs(None) == 1);
         cx.run_until_parked();
         assert!(cx.debug_bounds("job-1").is_some());
@@ -404,8 +266,6 @@ mod tests {
         let row = cx.debug_bounds("job-1").unwrap();
         cx.simulate_click(row.center(), gpui::Modifiers::default());
         assert_eq!(view.read_with(cx, |view, _| view.selected()), Some(id));
-        wait_until(cx, |cx| view.read(cx).output() == Some("ready"));
-        assert!(cx.debug_bounds("job-output").is_some());
 
         view.update_in(cx, |view, window, cx| view.stop(id, window, cx));
         wait_until(cx, |cx| {
