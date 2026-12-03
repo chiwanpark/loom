@@ -168,7 +168,8 @@ You do all configuration of an oracle in the desktop client. Click the gear butt
 | Git providers | The URLs, the Git name and email, and the route of each provider. The Git credentials of each provider with their scope, login, and expiry date. You can check a token and replace it. The page shows a warning for a token that expires in 14 days or less. |
 | Models | The model accounts with their provider, kind, email, and organization. **Add account…** signs in with the browser or a device code, or adds an API key. The client catches the redirect of the browser when the provider uses a local URL. Otherwise, paste the code or the URL. |
 | Secrets | The names of the secrets, and the presets, variables, and files that use each secret. You can set, replace, and delete a value. You cannot read a value. A value is one line in **Value**, or the content of a file in **File content**. **Add from file…** reads a file on this computer, for example `~/.kube/config`, as the value of a new secret. |
-| Presets | The presets and the credentials that each names. **Edit** opens `agent.yaml`, `AGENTS.md`, and the skill files. `AGENTS.md` and the skill files open in a text editor. `agent.yaml` opens in a form. **Form** and **YAML** select the form or the text editor. See [Preset form](#preset-form). **Import from this computer…** reads `agent.yaml`, `AGENTS.md`, and the skills in `~/.config/loom`, and removes the sections that a codespace sets itself. **Duplicate…** copies a preset with a new name. |
+| Skills | The skills of the oracle with their description, size, and the presets that select them. **New skill…** makes a skill with a `SKILL.md` template. **Import folder…** reads a skill directory on this computer. **Edit** opens the skill editor. See [Skill editor](#skill-editor). **Duplicate…** copies a skill with a new name. |
+| Presets | The presets and the credentials that each names. **Edit** opens `agent.yaml` and `AGENTS.md`, and shows the skills of the oracle. `AGENTS.md` opens in a text editor. `agent.yaml` opens in a form. **Form** and **YAML** select the form or the text editor. See [Preset form](#preset-form). Select the skills of the preset below the editor. **Import from this computer…** reads `agent.yaml`, `AGENTS.md`, and the skills in `~/.config/loom`, and removes the sections that a preset cannot set, such as `skills.paths`. The preset selects the skills; the oracle gets the skills that it does not have when you save the preset. **Duplicate…** copies a preset with a new name. |
 | Workspaces | The repositories, the volumes, and the host of each workspace, and the volumes of the oracle. **New workspace…** opens the repository search of a Git provider. When you select a repository, the name of the workspace comes from it. Add more repositories and volumes, select the host, and click **Create**. **Edit** changes the host, the repositories, and the volumes. |
 | Audit log | The changes that devices, hosts, and the oracle made, newest first. **Show older entries** loads more. |
 
@@ -189,6 +190,16 @@ The form shows the settings of `agent.yaml` in groups, such as **Model**, **Poli
 - `llm.providers` and `relay.cloudflare_access` are not in the form. Use the YAML view for these settings.
 
 The client checks the file while you change it, and shows the first problem below the form. The oracle also checks the names of the accounts, credentials, and secrets when you save the preset.
+
+### Skill editor
+
+The skill editor shows the files of a skill as a tree on the left side, and the selected file on the right side.
+
+- Click a file to edit it. Click a selected directory to open or close it.
+- **New file…** adds a file in the selected directory. Write `a/b.txt` to make the file `b.txt` in a new directory `a`.
+- **Rename…** changes the path of the selected file or directory. **Delete** removes it. Right-click a file or a directory for the same actions.
+- A dot (•) shows a file with changes. **Save** sends all files of the skill to the oracle.
+- The editor shows a problem when `SKILL.md` is missing or has no description.
 
 ## Terminals
 

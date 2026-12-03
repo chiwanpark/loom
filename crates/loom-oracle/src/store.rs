@@ -12,11 +12,13 @@ use crate::seal::{MasterKey, SealError, Sealer};
 mod codespaces;
 mod git;
 mod models;
+mod skills;
 mod volumes;
 
 pub use codespaces::{ArchiveRow, CodespaceRow, HostRow, WorkspaceRow};
 pub use git::{CredentialCheck, CredentialRow, PresetInput, PresetRow, ProviderRow};
 pub use models::{ModelAccountRow, NewModelAccount, SecretRow, SessionRow};
+pub use skills::SkillRow;
 pub use volumes::VolumeRow;
 
 const MIGRATIONS: &[&str] = &[
@@ -272,7 +274,29 @@ CREATE TABLE preset_secret_files (
 );
 CREATE INDEX preset_secret_files_secret ON preset_secret_files (secret);
 ",
+    "
+CREATE TABLE skills (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE TABLE skill_files (
+    skill INTEGER NOT NULL REFERENCES skills (id) ON DELETE CASCADE,
+    path TEXT NOT NULL,
+    content TEXT NOT NULL,
+    PRIMARY KEY (skill, path)
+);
+CREATE TABLE preset_skills (
+    preset INTEGER NOT NULL REFERENCES presets (id) ON DELETE CASCADE,
+    skill INTEGER NOT NULL REFERENCES skills (id),
+    PRIMARY KEY (preset, skill)
+);
+CREATE INDEX preset_skills_skill ON preset_skills (skill);
+",
 ];
+
+const SKILLS_MIGRATION: usize = 10;
 
 const KEY_CHECK: &str = "master_key_check";
 
@@ -798,6 +822,9 @@ fn migrate(conn: &mut Connection) -> StoreResult<()> {
     for (index, migration) in MIGRATIONS.iter().enumerate().skip(version) {
         let tx = conn.transaction()?;
         tx.execute_batch(migration)?;
+        if index == SKILLS_MIGRATION {
+            skills::move_preset_files(&tx)?;
+        }
         tx.pragma_update(None, "user_version", index as i64 + 1)?;
         tx.commit()?;
     }

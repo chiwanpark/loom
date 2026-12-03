@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use loom_client::oracle_proto::{
     Codespace, CodespaceState, FirstMessage, GitCredentialInput, GitProviderInput, ModelAccount,
-    ModelLoginInput, ModelLoginMethod, ModelLoginPrompt, PresetFile, ProviderRoute, Repository,
-    Role, Secret,
+    ModelLoginInput, ModelLoginMethod, ModelLoginPrompt, ProviderRoute, Repository, Role, Secret,
+    SkillFile,
 };
 use loom_client::{
     Client, ClientIdentity, CloseGuardError, NewCodespace, OracleClient, RelayHost,
@@ -954,16 +954,17 @@ async fn a_codespace_starts_its_first_turn_with_the_model_account_of_its_preset(
             llm.uri()
         )
     };
-    let skill = PresetFile {
-        path: "skills/review/SKILL.md".into(),
+    let skill = SkillFile {
+        path: "SKILL.md".into(),
         content: "---\nname: review\ndescription: Review the work.\n---\nReview it.\n".into(),
     };
+    device.set_skill("review", vec![skill]).await.unwrap();
     device
         .set_full_preset(
             "work",
             &preset("work"),
             Some("PRESET RULE"),
-            Some(vec![skill]),
+            Some(vec!["review".into()]),
         )
         .await
         .unwrap();

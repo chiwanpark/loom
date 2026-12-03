@@ -14,6 +14,8 @@ pub const MAX_SECRET: usize = 64 * 1024;
 pub const MAX_NOTES: usize = 256 * 1024;
 pub const MAX_FIRST_MESSAGE: usize = 64 * 1024;
 pub const SKILLS_DIR: &str = "skills";
+pub const SKILL_FILE: &str = "SKILL.md";
+pub const MAX_SKILL_NAME: usize = 64;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -189,8 +191,42 @@ pub struct PresetFile {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PresetDetail {
     pub preset: crate::Preset,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillFile {
+    pub path: String,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Skill {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
     #[serde(default)]
-    pub files: Vec<PresetFile>,
+    pub files: Vec<String>,
+    #[serde(default)]
+    pub bytes: u64,
+    pub created_at: u64,
+    pub updated_at: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillDetail {
+    pub skill: Skill,
+    #[serde(default)]
+    pub files: Vec<SkillFile>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Skills {
+    pub skills: Vec<Skill>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillResult {
+    pub skill: Skill,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -258,20 +294,100 @@ pub struct FirstMessageResult {
     pub message: Option<FirstMessage>,
 }
 
+fn valid_path_part(part: &str) -> bool {
+    !part.is_empty()
+        && part != "."
+        && part != ".."
+        && part.len() <= 100
+        && part
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
 pub fn valid_preset_path(path: &str) -> bool {
     let mut parts = path.split('/');
     parts.next() == Some(SKILLS_DIR)
         && path.split('/').count() >= 3
         && path.len() <= 300
-        && parts.all(|part| {
-            !part.is_empty()
-                && part != "."
-                && part != ".."
-                && part.len() <= 100
-                && part
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-        })
+        && parts.all(valid_path_part)
+}
+
+pub fn valid_skill_path(path: &str) -> bool {
+    path.len() <= 300 && path.split('/').all(valid_path_part)
+}
+
+pub fn valid_skill_name(name: &str) -> bool {
+    (1..=MAX_SKILL_NAME).contains(&name.len())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        && !name.starts_with('-')
+        && !name.ends_with('-')
+        && !name.contains("--")
+}
+
+pub fn skill_name_from(text: &str) -> String {
+    let mut name = String::new();
+    for c in text.chars() {
+        let c = c.to_ascii_lowercase();
+        if c.is_ascii_lowercase() || c.is_ascii_digit() {
+            name.push(c);
+        } else if !name.is_empty() && !name.ends_with('-') {
+            name.push('-');
+        }
+    }
+    name.truncate(MAX_SKILL_NAME);
+    let name = name.trim_end_matches('-');
+    if name.is_empty() {
+        "skill".to_owned()
+    } else {
+        name.to_owned()
+    }
+}
+
+pub fn skill_description(text: &str) -> String {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut lines = text.lines();
+    if lines.next().map(str::trim_end) != Some("---") {
+        return String::new();
+    }
+    let mut description: Option<Vec<String>> = None;
+    for line in lines {
+        if line.trim_end() == "---" {
+            break;
+        }
+        let top = !line.starts_with(char::is_whitespace);
+        if let Some(parts) = &mut description {
+            if top {
+                break;
+            }
+            parts.push(line.trim().to_owned());
+            continue;
+        }
+        if !top {
+            continue;
+        }
+        if let Some(value) = line.strip_prefix("description:") {
+            let value = value.trim();
+            let value = if matches!(value.chars().next(), Some('>' | '|')) {
+                ""
+            } else {
+                value
+                    .strip_prefix('"')
+                    .and_then(|v| v.strip_suffix('"'))
+                    .or_else(|| value.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')))
+                    .unwrap_or(value)
+            };
+            description = Some(vec![value.to_owned()]);
+        }
+    }
+    let parts = description.unwrap_or_default();
+    parts
+        .iter()
+        .map(|p| p.as_str())
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 #[cfg(test)]
@@ -296,6 +412,40 @@ mod tests {
         ] {
             assert!(!valid_preset_path(path), "{path}");
         }
+    }
+
+    #[test]
+    fn skill_names_and_paths_are_checked() {
+        for name in ["review", "pdf-tools", "a1"] {
+            assert!(valid_skill_name(name), "{name}");
+        }
+        for name in ["", "Review", "-a", "a-", "a--b", "a_b", &"a".repeat(65)] {
+            assert!(!valid_skill_name(name), "{name}");
+        }
+        assert_eq!(skill_name_from("My_Skill.v2"), "my-skill-v2");
+        assert_eq!(skill_name_from("__"), "skill");
+        assert!(valid_skill_path("SKILL.md"));
+        assert!(valid_skill_path("scripts/run.sh"));
+        for path in ["", "/a", "a//b", "../a", "a b"] {
+            assert!(!valid_skill_path(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn descriptions_come_from_the_frontmatter() {
+        assert_eq!(
+            skill_description("---\nname: a\ndescription: \"Reviews code.\"\n---\nBody\n"),
+            "Reviews code."
+        );
+        assert_eq!(
+            skill_description("---\ndescription: >\n  Reviews\n  code.\nname: a\n---\n"),
+            "Reviews code."
+        );
+        assert_eq!(skill_description("# Review\n"), "");
+        assert_eq!(
+            skill_description("---\nname: a\nmetadata:\n  description: x\n---\n"),
+            ""
+        );
     }
 
     #[test]

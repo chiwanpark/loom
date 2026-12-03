@@ -18,7 +18,7 @@ The agent looks for skills in these directories, in this order:
 
 1. `.loom/skills/` and `.agents/skills/` in the workspace.
 2. `~/.config/loom/skills/` and `~/.agents/skills/`.
-3. The directories in `skills.paths` in `agent.yaml`. A relative path is relative to the workspace. A directory can contain skills, or it can be one skill.
+3. The directories in `skills.paths` in `agent.yaml`. A relative path is relative to the workspace. A directory can contain skills, or it can be one skill. A preset of the oracle cannot set `skills.paths`; it selects the [skills of the oracle](oracle.md#skills).
 
 If two skills have the same name, the agent uses the first skill that it finds. Thus, a skill of the workspace replaces a skill of the user.
 

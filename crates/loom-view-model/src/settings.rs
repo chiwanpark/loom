@@ -366,7 +366,7 @@ mod tests {
             yaml: String::new(),
             git_credentials: credentials.iter().map(|c| (*c).to_owned()).collect(),
             agents_md: String::new(),
-            files: Vec::new(),
+            skills: Vec::new(),
             model_accounts: BTreeMap::new(),
             secrets: secrets
                 .iter()

@@ -29,6 +29,7 @@ mod git;
 mod lifecycle;
 mod models;
 mod presets;
+mod skills;
 mod update;
 mod volumes;
 

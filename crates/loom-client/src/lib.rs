@@ -26,6 +26,8 @@ pub use oracle::{
     ArchivedSessionData, NewCodespace, OracleCalls, OracleClient, OracleEndpoint, OracleEvents,
     pair_oracle,
 };
-pub use preset_import::{ImportedPreset, import_local_preset, read_skills};
+pub use preset_import::{
+    ImportedPreset, ImportedSkill, import_local_preset, read_skill, read_skills,
+};
 pub use protocol::agent_protocol;
 pub use relay::{RelayHost, client_identity_path, load_client_identity};

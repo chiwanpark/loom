@@ -48,7 +48,7 @@ pub struct PresetRow {
     pub yaml: String,
     pub credentials: Vec<String>,
     pub agents_md: String,
-    pub files: Vec<String>,
+    pub skills: Vec<String>,
     pub accounts: Vec<(String, u64, String)>,
     pub secrets: Vec<(String, u64, String)>,
     pub secret_files: Vec<(String, u64, String)>,
@@ -61,7 +61,7 @@ pub struct PresetInput<'a> {
     pub name: &'a str,
     pub yaml: &'a str,
     pub agents_md: Option<&'a str>,
-    pub files: Option<&'a [(String, String)]>,
+    pub skills: Option<&'a [u64]>,
     pub credentials: &'a [u64],
     pub accounts: &'a [(String, u64)],
     pub secrets: &'a [(String, u64)],
@@ -386,7 +386,7 @@ impl Store {
                     yaml: r.get(2)?,
                     credentials: Vec::new(),
                     agents_md: r.get(5)?,
-                    files: Vec::new(),
+                    skills: Vec::new(),
                     accounts: Vec::new(),
                     secrets: Vec::new(),
                     secret_files: Vec::new(),
@@ -404,8 +404,11 @@ impl Store {
                 )?
                 .query_map([to_i64(row.id)], |r| r.get(0))?
                 .collect::<Result<Vec<String>, _>>()?;
-            row.files = conn
-                .prepare("SELECT path FROM preset_files WHERE preset = ?1 ORDER BY path")?
+            row.skills = conn
+                .prepare(
+                    "SELECT k.name FROM preset_skills s JOIN skills k ON k.id = s.skill
+                     WHERE s.preset = ?1 ORDER BY k.name",
+                )?
                 .query_map([to_i64(row.id)], |r| r.get(0))?
                 .collect::<Result<Vec<String>, _>>()?;
             row.accounts = conn
@@ -506,12 +509,12 @@ impl Store {
                     params![id, path, to_i64(*secret)],
                 )?;
             }
-            if let Some(files) = input.files {
-                tx.execute("DELETE FROM preset_files WHERE preset = ?1", [id])?;
-                for (path, content) in files {
+            if let Some(skills) = input.skills {
+                tx.execute("DELETE FROM preset_skills WHERE preset = ?1", [id])?;
+                for skill in skills {
                     tx.execute(
-                        "INSERT INTO preset_files (preset, path, content) VALUES (?1, ?2, ?3)",
-                        params![id, path, content],
+                        "INSERT OR IGNORE INTO preset_skills (preset, skill) VALUES (?1, ?2)",
+                        params![id, to_i64(*skill)],
                     )?;
                 }
             }
@@ -519,15 +522,6 @@ impl Store {
         }
         self.preset_by_name(input.name)?
             .ok_or(StoreError::Malformed("new preset"))
-    }
-
-    pub fn preset_files(&self, preset: u64) -> StoreResult<Vec<(String, String)>> {
-        let files = self
-            .conn()
-            .prepare("SELECT path, content FROM preset_files WHERE preset = ?1 ORDER BY path")?
-            .query_map([to_i64(preset)], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(files)
     }
 
     pub fn delete_preset(&self, name: &str) -> StoreResult<bool> {
@@ -704,13 +698,15 @@ mod tests {
             .unwrap();
         let secret = store.put_secret("npm", "token").unwrap();
         let kubeconfig = store.put_secret("kube", "apiVersion: v1\n").unwrap();
-        let files = vec![("skills/a/SKILL.md".to_owned(), "x".to_owned())];
+        let skill = store
+            .put_skill("a", &vec![("SKILL.md".to_owned(), "x".to_owned())])
+            .unwrap();
         let preset = store
             .put_preset(&PresetInput {
                 name: "dev",
                 yaml: "git: {}\n",
                 agents_md: Some("rules"),
-                files: Some(&files),
+                skills: Some(&[skill.id]),
                 credentials: &[all.id, work.id],
                 accounts: &[("anthropic".to_owned(), account.id)],
                 secrets: &[("NPM_TOKEN".to_owned(), secret.id)],
@@ -722,7 +718,7 @@ mod tests {
             vec!["all".to_owned(), "work".to_owned()]
         );
         assert_eq!(preset.agents_md, "rules");
-        assert_eq!(preset.files, vec!["skills/a/SKILL.md".to_owned()]);
+        assert_eq!(preset.skills, vec!["a".to_owned()]);
         assert_eq!(
             preset.accounts,
             vec![("anthropic".to_owned(), account.id, "work".to_owned())]
@@ -791,7 +787,7 @@ mod tests {
         assert_eq!(again.id, preset.id);
         assert_eq!(again.credentials, vec!["all".to_owned()]);
         assert_eq!(again.agents_md, "rules");
-        assert_eq!(again.files, vec!["skills/a/SKILL.md".to_owned()]);
+        assert_eq!(again.skills, vec!["a".to_owned()]);
         assert!(again.accounts.is_empty());
         assert!(again.secret_files.is_empty());
         assert!(store.delete_secret("npm").unwrap());
