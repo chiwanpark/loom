@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::Context;
 use loom_agent_core::{
     Agent, AgentOptions, ConfigLoader, Observers, Repositories, SessionArchive, SessionObserver,
-    TelemetryReport, watch_config,
+    SharedNotes, TelemetryReport, watch_config,
 };
 use loom_config::{AgentConfig, Dirs};
 use loom_crypto::HostIdentity;
@@ -35,6 +35,7 @@ pub struct ServeOptions {
     pub credentials: Option<CredentialStore>,
     pub config_loader: Option<ConfigLoader>,
     pub repository_dirs: Vec<PathBuf>,
+    pub shared_notes: Option<Arc<dyn SharedNotes>>,
 }
 
 pub struct Started {
@@ -66,6 +67,7 @@ pub async fn serve(options: ServeOptions) -> anyhow::Result<i32> {
         credentials,
         config_loader,
         repository_dirs,
+        shared_notes,
     } = options;
     let workspace = resolve_workspace(workspace.as_deref(), &config, &dirs)?;
     let instance = new_instance_id();
@@ -102,6 +104,7 @@ pub async fn serve(options: ServeOptions) -> anyhow::Result<i32> {
     options.credentials = credentials;
     options.config_loader = config_loader;
     options.repository_dirs = repository_dirs;
+    options.shared_notes = shared_notes;
     // Notifications go through the relay, so only an agent with one sends them.
     let (push_observer, push_events) = match relay_endpoint {
         Some(_) => {

@@ -148,6 +148,8 @@ When you archive a session that changed the notes, the model of the session clea
 
 To turn off the cleanup, set `tools.notes.cleanup: false` in `agent.yaml`.
 
+In a codespace, the agent then sends its notes to the oracle. If a different codespace changed the notes of the workspace, the same request to the model also merges their changes. See [Agent configuration in a codespace](oracle.md#agent-configuration-in-a-codespace).
+
 An agent from a version with notes for each session starts with the old notes of all its sessions. Each part has a heading with the title of the session.
 
 ### Tasks

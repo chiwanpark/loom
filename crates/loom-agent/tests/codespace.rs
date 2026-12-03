@@ -1077,11 +1077,6 @@ async fn a_codespace_starts_its_first_turn_with_the_model_account_of_its_preset(
         .write_notes("NOTE FROM THE AGENT".into(), notes.version)
         .await
         .unwrap();
-    wait_for("the oracle did not get the notes", async || {
-        let notes = device.workspace_notes("acme").await.unwrap();
-        (notes.text == "NOTE FROM THE AGENT").then_some(())
-    })
-    .await;
 
     device.set_secret("npm-work", "npm-token-2").await.unwrap();
     wait_for("the agent did not write the new secret", async || {
@@ -1136,8 +1131,17 @@ async fn a_codespace_starts_its_first_turn_with_the_model_account_of_its_preset(
     let request = model_request(&llm, "Again with personal").await;
     assert_eq!(bearer(&request), "Bearer access-personal-1");
 
+    assert_eq!(
+        device.workspace_notes("acme").await.unwrap().text,
+        "NOTE FROM THE ORACLE",
+        "a running codespace keeps its notes changes"
+    );
     device.close_codespace(&created.id).await.unwrap();
     let closed = wait_codespace(device, &created.id, |c| c.state == CodespaceState::Closed).await;
+    assert_eq!(
+        device.workspace_notes("acme").await.unwrap().text,
+        "NOTE FROM THE AGENT"
+    );
     let archive = closed.archive.expect("a closed codespace has an archive");
     assert_eq!(archive.error, None);
     assert!(archive.saved_at.is_some() && archive.size > 0);

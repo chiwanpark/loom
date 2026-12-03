@@ -1,6 +1,6 @@
 use loom_crypto::Zeroizing;
 use loom_oracle_proto::{AccountKind, SessionSummary};
-use rusqlite::{OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use super::{Store, StoreError, StoreResult, now_unix, to_i64, to_u64};
 
@@ -35,6 +35,13 @@ pub struct SecretRow {
     pub name: String,
     pub created_at: u64,
     pub updated_at: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotesRow {
+    pub text: String,
+    pub updated_at: u64,
+    pub revision: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,6 +86,22 @@ fn account_context(id: u64) -> String {
 
 fn secret_context(id: u64) -> String {
     format!("secrets.value/{id}")
+}
+
+fn notes_row(conn: &Connection, workspace: u64) -> StoreResult<Option<NotesRow>> {
+    Ok(conn
+        .query_row(
+            "SELECT text, updated_at, revision FROM notes WHERE workspace = ?1",
+            [to_i64(workspace)],
+            |r| {
+                Ok(NotesRow {
+                    text: r.get(0)?,
+                    updated_at: to_u64(r.get(1)?),
+                    revision: to_u64(r.get(2)?),
+                })
+            },
+        )
+        .optional()?)
 }
 
 const SESSION_SELECT: &str = "SELECT s.codespace, w.name, s.id, s.title, s.state, s.archived, \
@@ -368,26 +391,38 @@ impl Store {
         Ok(names)
     }
 
-    pub fn notes(&self, workspace: u64) -> StoreResult<Option<(String, u64)>> {
-        Ok(self
-            .conn()
-            .query_row(
-                "SELECT text, updated_at FROM notes WHERE workspace = ?1",
-                [to_i64(workspace)],
-                |r| Ok((r.get(0)?, to_u64(r.get(1)?))),
-            )
-            .optional()?)
+    pub fn notes(&self, workspace: u64) -> StoreResult<Option<NotesRow>> {
+        notes_row(&self.conn(), workspace)
     }
 
-    pub fn set_notes(&self, workspace: u64, text: &str) -> StoreResult<u64> {
-        let now = now_unix();
-        self.conn().execute(
-            "INSERT INTO notes (workspace, text, updated_at) VALUES (?1, ?2, ?3)
+    pub fn set_notes(
+        &self,
+        workspace: u64,
+        text: &str,
+        base: Option<u64>,
+    ) -> StoreResult<Option<NotesRow>> {
+        let conn = self.conn();
+        let revision = notes_row(&conn, workspace)?.map_or(0, |row| row.revision);
+        if base.is_some_and(|base| base != revision) {
+            return Ok(None);
+        }
+        let row = NotesRow {
+            text: text.to_owned(),
+            updated_at: now_unix(),
+            revision: revision + 1,
+        };
+        conn.execute(
+            "INSERT INTO notes (workspace, text, updated_at, revision) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT (workspace) DO UPDATE SET text = excluded.text,
-                 updated_at = excluded.updated_at",
-            params![to_i64(workspace), text, to_i64(now)],
+                 updated_at = excluded.updated_at, revision = excluded.revision",
+            params![
+                to_i64(workspace),
+                text,
+                to_i64(row.updated_at),
+                to_i64(row.revision)
+            ],
         )?;
-        Ok(now)
+        Ok(Some(row))
     }
 
     pub fn sessions(&self, codespace: Option<&str>) -> StoreResult<Vec<SessionRow>> {

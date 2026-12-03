@@ -22,6 +22,7 @@ use crate::notes_cleanup;
 use crate::observer::{Observers, SessionObserver};
 use crate::runtime::{Runtime, RuntimeCell};
 use crate::session::{Session, SessionParams};
+use crate::shared_notes::{self, NotesSync, SharedNotes, SyncOutcome};
 use crate::store::{EventStore, Stored, StoredSession, jobs_dir, store_path};
 use crate::terminals::Terminals;
 
@@ -68,6 +69,7 @@ pub struct AgentOptions {
     pub credentials: Option<CredentialStore>,
     pub config_loader: Option<ConfigLoader>,
     pub repository_dirs: Vec<PathBuf>,
+    pub shared_notes: Option<Arc<dyn SharedNotes>>,
 }
 
 pub type ConfigLoader = Arc<
@@ -96,6 +98,7 @@ impl AgentOptions {
             credentials: None,
             config_loader: None,
             repository_dirs: Vec::new(),
+            shared_notes: None,
         }
     }
 }
@@ -114,6 +117,7 @@ struct Inner {
     notices: broadcast::Sender<AgentNotice>,
     store: Option<EventStore>,
     notes: Arc<AgentNotes>,
+    notes_sync: Option<Arc<NotesSync>>,
     metrics: Arc<Metrics>,
     observer: Arc<dyn SessionObserver>,
     telemetry: Option<TelemetryReport>,
@@ -208,6 +212,16 @@ fn job_ended(inner: &Weak<Inner>, job: &loom_proto::JobInfo) {
     }
 }
 
+fn log_sync(result: &std::result::Result<SyncOutcome, String>) {
+    match result {
+        Ok(SyncOutcome::Refused) => {
+            tracing::warn!("the shared notes changed on each try; they keep their version")
+        }
+        Ok(outcome) => tracing::info!(?outcome, "synced the notes with the shared notes"),
+        Err(err) => tracing::warn!(error = %err, "cannot sync the notes with the shared notes"),
+    }
+}
+
 impl Agent {
     pub fn new(options: AgentOptions) -> Result<Self> {
         let workspace = Arc::new(Workspace::new(&options.workspace)?);
@@ -284,6 +298,12 @@ impl Agent {
                 notices,
                 store,
                 notes,
+                notes_sync: options.shared_notes.map(|shared| {
+                    Arc::new(NotesSync {
+                        shared,
+                        lock: tokio::sync::Mutex::new(()),
+                    })
+                }),
                 metrics: Arc::new(Metrics::default()),
                 observer: Arc::new(Observers(
                     std::iter::once(
@@ -494,7 +514,8 @@ impl Agent {
     }
 
     fn clean_up_notes_after(&self, session: &Session) {
-        if !self.inner.runtime.current().config.tools.notes.cleanup {
+        let cleanup = self.inner.runtime.current().config.tools.notes.cleanup;
+        if !cleanup && self.inner.notes_sync.is_none() {
             return;
         }
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
@@ -503,11 +524,41 @@ impl Agent {
         let Some(input) = session.take_notes_cleanup() else {
             return;
         };
-        handle.spawn(notes_cleanup::run(
-            self.inner.notes.clone(),
-            self.inner.runtime.clone(),
-            input,
-        ));
+        let Some(sync) = self.inner.notes_sync.clone() else {
+            handle.spawn(notes_cleanup::run(
+                self.inner.notes.clone(),
+                self.inner.runtime.clone(),
+                input,
+            ));
+            return;
+        };
+        let notes = self.inner.notes.clone();
+        let runtime = self.inner.runtime.clone();
+        handle.spawn(async move {
+            let model = Some(input.model.clone());
+            let cleanup = cleanup.then_some(input);
+            log_sync(&shared_notes::sync(&sync, &notes, &runtime, model, cleanup).await);
+        });
+    }
+
+    pub async fn save_shared_notes(&self) -> std::result::Result<SyncOutcome, String> {
+        let Some(sync) = &self.inner.notes_sync else {
+            return Ok(SyncOutcome::Unchanged);
+        };
+        let model = self
+            .sessions()
+            .into_iter()
+            .filter_map(|session| Some((session.updated_at(), session.model_ref()?)))
+            .max_by_key(|(updated_at, _)| *updated_at)
+            .map(|(_, model)| model)
+            .or_else(|| {
+                let runtime = self.inner.runtime.current();
+                new_session_model(&runtime, None).ok().flatten()
+            });
+        let result =
+            shared_notes::sync(sync, &self.inner.notes, &self.inner.runtime, model, None).await;
+        log_sync(&result);
+        result
     }
 
     pub fn archived_sessions(&self) -> Vec<ArchivedSessionInfo> {

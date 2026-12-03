@@ -17,7 +17,7 @@ mod volumes;
 
 pub use codespaces::{ArchiveRow, CodespaceRow, HostRow, WorkspaceRow};
 pub use git::{CredentialCheck, CredentialRow, PresetInput, PresetRow, ProviderRow};
-pub use models::{ModelAccountRow, NewModelAccount, SecretRow, SessionRow};
+pub use models::{ModelAccountRow, NewModelAccount, NotesRow, SecretRow, SessionRow};
 pub use skills::SkillRow;
 pub use volumes::VolumeRow;
 
@@ -293,6 +293,9 @@ CREATE TABLE preset_skills (
     PRIMARY KEY (preset, skill)
 );
 CREATE INDEX preset_skills_skill ON preset_skills (skill);
+",
+    "
+ALTER TABLE notes ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;
 ",
 ];
 

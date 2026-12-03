@@ -13,11 +13,14 @@ pub(crate) const NO_CHANGES: &str = "NO CHANGES";
 const CHANGES_CHARS: usize = 12_000;
 const CONVERSATION_CHARS: usize = 12_000;
 
-const SYSTEM: &str = "\
+const INTRO: &str = "\
 You keep the notes of a coding agent short and current. The notes are a \
 Markdown scratchpad that all sessions of the agent share: findings, \
 decisions, and open questions about the work in a workspace, with each piece \
-of work under its own heading. The user archived a session, so its work is \
+of work under its own heading.";
+
+const CLEANUP: &str = "\
+The user archived a session, so its work is \
 finished, abandoned, or paused. Change the notes so that they keep only what \
 later work needs:
 - Find the sections of the archived session's work from its changes to the \
@@ -30,7 +33,22 @@ current plan. Remove the history of how the work got there: old plans, old \
 statuses, and answers that a later line replaces.
 - Remove lines that repeat a fact that the notes already have.
 - Do not change the sections of other work, except to remove lines that \
-repeat other lines. Do not add new facts.
+repeat other lines. Do not add new facts.";
+
+const MERGE: &str = "\
+The agents of other codespaces of the same workspace share the notes too, \
+through a shared copy. This agent's notes started from the shared notes in \
+<base_shared_notes>; since then, others changed the shared notes to \
+<latest_shared_notes>. Change the notes so that they also have the changes \
+from the base to the latest shared notes:
+- Add the lines that the others added or changed, in the sections where \
+they belong.
+- Remove the lines that the others removed, unless this agent changed them.
+- When this agent and the others changed the same facts, keep the newest \
+facts of both and remove the facts that they replace.
+- Keep this agent's own changes.";
+
+const ANSWER: &str = "\
 Answer with the hunks of a patch to the notes in unified diff format, without \
 file headers. Each hunk starts with an `@@ -<line>,<count> +<line>,<count> @@` \
 line, and each of its lines starts with ' ' (unchanged), '-' (removed) or '+' \
@@ -44,6 +62,12 @@ pub(crate) struct CleanupInput {
     pub title: Option<String>,
     pub tasks: Vec<Task>,
     pub history: Vec<Message>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Merge<'a> {
+    pub base: &'a str,
+    pub latest: &'a str,
 }
 
 fn user_text(message: &Message) -> Option<String> {
@@ -142,14 +166,14 @@ fn status(status: TaskStatus) -> &'static str {
     }
 }
 
-pub(crate) fn request(input: &CleanupInput, notes: &str) -> CompletionRequest {
+fn session_text(input: &CleanupInput) -> String {
     let tasks: Vec<String> = input
         .tasks
         .iter()
         .map(|task| format!("#{} [{}] {}", task.id, status(task.status), task.text))
         .collect();
-    let text = format!(
-        "<session_title>\n{}\n</session_title>\n\n<session_tasks>\n{}\n</session_tasks>\n\n<session_changes_to_the_notes>\n{}\n</session_changes_to_the_notes>\n\n<end_of_session_conversation>\n{}\n</end_of_session_conversation>\n\n<notes>\n{}\n</notes>\n\nThe session above was archived. Answer with a patch to the notes, or with {NO_CHANGES}.",
+    format!(
+        "<session_title>\n{}\n</session_title>\n\n<session_tasks>\n{}\n</session_tasks>\n\n<session_changes_to_the_notes>\n{}\n</session_changes_to_the_notes>\n\n<end_of_session_conversation>\n{}\n</end_of_session_conversation>\n\n",
         input.title.as_deref().unwrap_or("(none)"),
         if tasks.is_empty() {
             "(none)".to_owned()
@@ -158,11 +182,41 @@ pub(crate) fn request(input: &CleanupInput, notes: &str) -> CompletionRequest {
         },
         last_within(changes(&input.history), CHANGES_CHARS),
         last_within(conversation(&input.history), CONVERSATION_CHARS),
+    )
+}
+
+pub(crate) fn request(
+    model: &ModelRef,
+    cleanup: Option<&CleanupInput>,
+    merge: Option<Merge<'_>>,
+    notes: &str,
+) -> CompletionRequest {
+    let mut system = vec![INTRO];
+    let mut text = String::new();
+    let mut asks = Vec::new();
+    if let Some(input) = cleanup {
+        system.push(CLEANUP);
+        text.push_str(&session_text(input));
+        asks.push("The session above was archived.");
+    }
+    if let Some(merge) = merge {
+        system.push(MERGE);
+        text.push_str(&format!(
+            "<base_shared_notes>\n{}\n</base_shared_notes>\n\n<latest_shared_notes>\n{}\n</latest_shared_notes>\n\n",
+            merge.base.trim_end(),
+            merge.latest.trim_end(),
+        ));
+        asks.push("Others changed the shared notes.");
+    }
+    system.push(ANSWER);
+    text.push_str(&format!(
+        "<notes>\n{}\n</notes>\n\n{} Answer with a patch to the notes, or with {NO_CHANGES}.",
         notes.trim_end(),
-    );
+        asks.join(" "),
+    ));
     CompletionRequest {
-        model: input.model.model.clone(),
-        system: Some(SYSTEM.into()),
+        model: model.model.clone(),
+        system: Some(system.join("\n")),
         messages: vec![Message::User {
             content: vec![InputContent::text(text)],
         }],
@@ -195,42 +249,42 @@ pub(crate) fn parse(answer: &str) -> loom_tools::Result<Option<Vec<Hunk>>> {
     parse_hunks(&format!("{}\n", patch.join("\n"))).map(Some)
 }
 
-pub(crate) async fn run(notes: Arc<AgentNotes>, runtime: RuntimeCell, input: CleanupInput) {
-    let text = notes.text();
-    if text.trim().is_empty() {
-        return;
-    }
+pub(crate) async fn pass(
+    notes: &AgentNotes,
+    runtime: &RuntimeCell,
+    model: &ModelRef,
+    cleanup: Option<&CleanupInput>,
+    merge: Option<Merge<'_>>,
+) -> Result<bool, String> {
     let runtime = runtime.current();
-    let provider = match runtime.providers.get(&input.model.provider) {
-        Ok(provider) => provider,
-        Err(err) => {
-            tracing::warn!(error = %err, "cannot clean up the notes");
-            return;
-        }
-    };
-    let mut request = request(&input, &text);
+    let provider = runtime
+        .providers
+        .get(&model.provider)
+        .map_err(|err| err.to_string())?;
+    let mut request = request(model, cleanup, merge, &notes.text());
     request.capabilities = runtime
         .models
-        .capabilities(provider.as_ref(), &input.model.model)
+        .capabilities(provider.as_ref(), &model.model)
         .await;
     let answer = async {
         let stream = provider.stream(request).await?;
         loom_llm::collect(stream).await
     }
-    .await;
-    let answer = match answer {
-        Ok(message) => message.text(),
-        Err(err) => {
-            tracing::warn!(error = %err, "cannot clean up the notes");
-            return;
-        }
-    };
-    match parse(&answer) {
-        Ok(None) => tracing::debug!("the notes need no cleanup"),
-        Ok(Some(hunks)) => match notes.apply(&hunks) {
-            Ok(changed) => tracing::info!(changed, "cleaned up the notes"),
-            Err(err) => tracing::warn!(error = %err, "cannot clean up the notes"),
-        },
+    .await
+    .map_err(|err| err.to_string())?
+    .text();
+    match parse(&answer).map_err(|err| err.to_string())? {
+        None => Ok(false),
+        Some(hunks) => notes.apply(&hunks).map_err(|err| err.to_string()),
+    }
+}
+
+pub(crate) async fn run(notes: Arc<AgentNotes>, runtime: RuntimeCell, input: CleanupInput) {
+    if notes.text().trim().is_empty() {
+        return;
+    }
+    match pass(&notes, &runtime, &input.model, Some(&input), None).await {
+        Ok(changed) => tracing::info!(changed, "cleaned up the notes"),
         Err(err) => tracing::warn!(error = %err, "cannot clean up the notes"),
     }
 }

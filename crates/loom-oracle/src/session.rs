@@ -57,12 +57,16 @@ fn forbidden(role: Role, who: &str) -> OracleError {
 
 fn shown_to(role: Role, event: &Event) -> bool {
     match role {
-        Role::Device => !matches!(event, Event::DeviceKeysChanged | Event::GitChanged),
+        Role::Device => !matches!(
+            event,
+            Event::DeviceKeysChanged | Event::GitChanged | Event::CodespaceNotesWanted { .. }
+        ),
         Role::Codespace => matches!(
             event,
             Event::DeviceKeysChanged
                 | Event::GitChanged
                 | Event::ConfigChanged { .. }
+                | Event::CodespaceNotesWanted { .. }
                 | Event::EventsLost
         ),
         _ => false,
@@ -195,6 +199,11 @@ impl Session {
                 Step::Stop => break,
                 Step::Call(call) => call,
                 Step::Event(Ok(event)) if !shown_to(self.peer.role, &event) => continue,
+                Step::Event(Ok(event))
+                    if !self.oracle.event_for_codespace(self.peer.id, &event) =>
+                {
+                    continue;
+                }
                 Step::Event(Ok(event)) => ServerMessage::Event {
                     event: Box::new(event),
                 },
@@ -465,8 +474,12 @@ impl Session {
                 ok(Empty {})
             }
             Command::GitCredential { url } => ok(self.oracle.git_token(me, &url)?),
-            Command::CodespaceNotes { text } => {
-                self.oracle.codespace_notes(me, &text)?;
+            Command::CodespaceNotes { text, base } => {
+                ok(self.oracle.codespace_notes(me, &text, base)?)
+            }
+            Command::CodespaceLatestNotes => ok(self.oracle.codespace_latest_notes(me)?),
+            Command::CodespaceNotesDone => {
+                self.oracle.codespace_notes_done(me)?;
                 ok(Empty {})
             }
             Command::SessionSummaries {

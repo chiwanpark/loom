@@ -876,8 +876,7 @@ impl Oracle {
         if start {
             self.audit(by, action, &format!("codespace {id}"));
             tracing::info!(codespace = %id, "closing a codespace");
-            self.revoke_codespace(&row);
-            tokio::spawn(self.clone().delete_instance(row.clone()));
+            tokio::spawn(self.clone().close_instance(row.clone()));
         }
         Ok(self.view(&row))
     }
@@ -902,21 +901,39 @@ impl Oracle {
         }
     }
 
-    async fn delete_instance(self: Arc<Self>, row: CodespaceRow) {
-        let id = row.id.clone();
-        if !self
-            .deleting
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(id.clone())
-        {
-            return;
-        }
-        self.clone().delete_instance_once(row).await;
+    fn begin_delete(&self, id: &str) -> bool {
         self.deleting
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .remove(&id);
+            .insert(id.to_owned())
+    }
+
+    fn end_delete(&self, id: &str) {
+        self.deleting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id);
+    }
+
+    async fn close_instance(self: Arc<Self>, row: CodespaceRow) {
+        let id = row.id.clone();
+        if !self.begin_delete(&id) {
+            self.revoke_codespace(&row);
+            return;
+        }
+        self.collect_notes(&row).await;
+        self.revoke_codespace(&row);
+        self.clone().delete_instance_once(row).await;
+        self.end_delete(&id);
+    }
+
+    async fn delete_instance(self: Arc<Self>, row: CodespaceRow) {
+        let id = row.id.clone();
+        if !self.begin_delete(&id) {
+            return;
+        }
+        self.clone().delete_instance_once(row).await;
+        self.end_delete(&id);
     }
 
     async fn delete_instance_once(self: Arc<Self>, row: CodespaceRow) {
@@ -1124,7 +1141,7 @@ impl Oracle {
         };
         let git = self.git_setup(row.preset, &repositories)?;
         let agent = self.preset_bundle(row.preset)?;
-        let notes = self.store.notes(workspace.id)?.map(|(text, _)| text);
+        let notes = self.shared_notes(workspace.id)?;
         let workspace_name = workspace.name.clone();
         Ok(Bundle {
             codespace: row.id.clone(),
@@ -1136,7 +1153,8 @@ impl Oracle {
             preset: row.preset_name.clone(),
             git,
             agent,
-            notes,
+            notes: Some(notes.text).filter(|text| !text.is_empty()),
+            notes_revision: Some(notes.revision),
         })
     }
 

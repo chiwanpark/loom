@@ -17,11 +17,11 @@ use loom_oracle_proto::{
     HostReport, HostResult, Hosts, InstanceReport, ModelAccount, ModelAccountResult, ModelAccounts,
     ModelCredentials, ModelLogin, ModelLoginInput, ModelLoginMethod, Models, ORACLE_INSTANCE,
     OracleError, OracleInfo, PROTOCOL_VERSION, Pairing, PairingLink, Pairings, Preset,
-    PresetDetail, PresetResult, Presets, Reply, Repository, RepositorySearch, Request, Secret,
-    SecretInfo, SecretResult, Secrets, ServerHello, ServerMessage, SessionSummary, Sessions, Skill,
-    SkillDetail, SkillFile, SkillResult, Skills, UpdateResult, Volume, VolumeInput, VolumeResult,
-    VolumeUsage, VolumeUsages, Volumes, Warnings, Workspace, WorkspaceNotes, WorkspaceResult,
-    WorkspaceVolume, Workspaces, encode, parse_server_message,
+    PresetDetail, PresetResult, Presets, Reply, Repository, RepositorySearch, Request, SavedNotes,
+    Secret, SecretInfo, SecretResult, Secrets, ServerHello, ServerMessage, SessionSummary,
+    Sessions, SharedNotes, Skill, SkillDetail, SkillFile, SkillResult, Skills, UpdateResult,
+    Volume, VolumeInput, VolumeResult, VolumeUsage, VolumeUsages, Volumes, Warnings, Workspace,
+    WorkspaceNotes, WorkspaceResult, WorkspaceVolume, Workspaces, encode, parse_server_message,
 };
 use loom_proto::relay::{AgentId, HostId};
 use loom_proto::{InstanceId, SequencedEvent};
@@ -990,7 +990,27 @@ impl OracleClient {
 
     pub async fn codespace_notes(&self, text: &str) -> Result<()> {
         let text = text.to_owned();
-        done(self.call(Command::CodespaceNotes { text }).await)
+        done(
+            self.call(Command::CodespaceNotes { text, base: None })
+                .await,
+        )
+    }
+
+    pub async fn save_codespace_notes(&self, text: &str, base: u64) -> Result<SavedNotes> {
+        let text = text.to_owned();
+        self.call(Command::CodespaceNotes {
+            text,
+            base: Some(base),
+        })
+        .await
+    }
+
+    pub async fn codespace_latest_notes(&self) -> Result<SharedNotes> {
+        self.call(Command::CodespaceLatestNotes).await
+    }
+
+    pub async fn codespace_notes_done(&self) -> Result<()> {
+        done(self.call(Command::CodespaceNotesDone).await)
     }
 
     pub async fn session_summaries(

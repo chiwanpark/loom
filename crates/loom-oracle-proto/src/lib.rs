@@ -255,7 +255,11 @@ pub enum Command {
     ModelCredentials,
     CodespaceNotes {
         text: String,
+        #[serde(default)]
+        base: Option<u64>,
     },
+    CodespaceLatestNotes,
+    CodespaceNotesDone,
     SessionSummaries {
         #[serde(default)]
         sessions: Vec<SessionSummary>,
@@ -591,6 +595,9 @@ pub enum Event {
         workspace: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         updated_at: Option<u64>,
+    },
+    CodespaceNotesWanted {
+        codespace: String,
     },
     SessionChanged {
         session: CodespaceSession,

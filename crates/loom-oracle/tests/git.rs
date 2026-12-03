@@ -1100,6 +1100,7 @@ async fn model_accounts_secrets_and_presets_reach_the_codespace() {
 
     let bundle = agent.bundle().await.unwrap();
     assert_eq!(bundle.notes.as_deref(), Some("NOTES"));
+    assert_eq!(bundle.notes_revision, Some(1));
     assert_eq!(bundle.agent.name, "dev");
     assert_eq!(bundle.agent.agents_md, "RULES");
     assert_eq!(

@@ -7,7 +7,7 @@ use bytes::Bytes;
 use loom_client::oracle_proto::{
     AgentAddress, ArchiveFile, Codespace, CodespaceConnection, CodespaceMetrics, CodespaceState,
     ErrorCode, Event, HostCall, HostLimits, HostReport, InstanceReport, OracleError, Repository,
-    Role, SessionSummary, ssh_command,
+    Role, SavedNotes, SessionSummary, SharedNotes, ssh_command,
 };
 use loom_client::{
     ClientError, ClientIdentity, NewCodespace, OracleCalls, OracleClient, OracleEndpoint,
@@ -663,6 +663,7 @@ async fn hosts_make_codespaces_whose_agents_report_to_the_oracle() {
             host_key: loom_crypto::encode_key(&relay_agent.host.static_public()),
             instance: Some("codespace".into()),
             version: Some("0.1.0".into()),
+            notes_sync: false,
         })
         .await
         .unwrap();
@@ -1459,6 +1460,7 @@ async fn devices_update_hosts_and_the_agents_of_codespaces() {
             host_key: loom_crypto::encode_key(&relay_agent.host.static_public()),
             instance: Some("codespace".into()),
             version: Some("0.1.0 (abc 2026-11-01)".into()),
+            notes_sync: false,
         })
         .await
         .unwrap();
@@ -1568,4 +1570,176 @@ async fn a_device_updates_the_oracle_which_then_restarts() {
         .expect("the oracle did not stop to restart");
     let audit = oracle.oracle.store().audit_log(10).unwrap();
     assert!(audit.iter().any(|e| e.action == "oracle_updated"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn codespaces_save_their_notes_before_they_stop_or_close() {
+    let oracle = start_oracle().await;
+    let (laptop, _events) = oracle.device("laptop").await;
+    let link = laptop.create_host_pairing(None).await.unwrap();
+    let host_key = ClientIdentity::generate().unwrap();
+    let endpoint = pair_oracle(&link.link, &host_key, "box", None)
+        .await
+        .unwrap();
+    let (host, _host_events, mut calls) =
+        OracleClient::connect_with_calls(&endpoint, &host_key, "test-host")
+            .await
+            .unwrap();
+    host.host_report(HostReport {
+        version: "test".into(),
+        driver: "process".into(),
+        cpus: 4,
+        memory_mib: 8192,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    host.host_instances(Vec::new()).await.unwrap();
+    laptop
+        .create_workspace(
+            "acme",
+            "box",
+            vec![Repository {
+                url: "https://github.com/acme/server.git".into(),
+                provider: None,
+                directory: None,
+                base_branch: None,
+            }],
+        )
+        .await
+        .unwrap();
+    laptop.set_workspace_notes("acme", "SHARED").await.unwrap();
+    let created = laptop
+        .create_codespace(NewCodespace {
+            workspace: "acme".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let (call_id, call) = next_call(&mut calls).await;
+    let HostCall::CreateInstance(create) = call else {
+        panic!("expected a create call, got {call:?}");
+    };
+    host.reply(call_id, Ok(serde_json::json!({})))
+        .await
+        .unwrap();
+    let agent_key = ClientIdentity::generate().unwrap();
+    let agent_endpoint = pair_oracle(&create.bootstrap.link, &agent_key, "agent", None)
+        .await
+        .unwrap();
+    let connect = async || {
+        let (agent, events) = OracleClient::connect(&agent_endpoint, &agent_key, "test-agent")
+            .await
+            .unwrap();
+        agent.subscribe().await.unwrap();
+        (agent, events)
+    };
+    let (agent, mut agent_events) = connect().await;
+    let agent_dir = tempfile::tempdir().unwrap();
+    let agent_host = HostIdentity::load_or_create(agent_dir.path()).unwrap();
+    agent
+        .codespace_agent(AgentAddress {
+            host_id: agent_host.host_id().to_string(),
+            host_key: loom_crypto::encode_key(&agent_host.static_public()),
+            instance: Some("codespace".into()),
+            version: None,
+            notes_sync: true,
+        })
+        .await
+        .unwrap();
+    agent.codespace_ready().await.unwrap();
+    wait_codespace(&laptop, &created.id, |c| c.state == CodespaceState::Ready).await;
+
+    let bundle = agent.bundle().await.unwrap();
+    assert_eq!(bundle.notes.as_deref(), Some("SHARED"));
+    assert_eq!(bundle.notes_revision, Some(1));
+    laptop.set_workspace_notes("acme", "OTHER").await.unwrap();
+    assert_eq!(
+        agent.save_codespace_notes("MINE", 1).await.unwrap(),
+        SavedNotes {
+            saved: false,
+            revision: 2
+        }
+    );
+    assert_eq!(laptop.workspace_notes("acme").await.unwrap().text, "OTHER");
+    assert_eq!(
+        agent.codespace_latest_notes().await.unwrap(),
+        SharedNotes {
+            text: "OTHER".into(),
+            revision: 2
+        }
+    );
+    assert_eq!(
+        agent.save_codespace_notes("MERGED", 2).await.unwrap(),
+        SavedNotes {
+            saved: true,
+            revision: 3
+        }
+    );
+    assert_eq!(laptop.workspace_notes("acme").await.unwrap().text, "MERGED");
+
+    let stop = HostCall::StopInstance {
+        codespace: created.id.clone(),
+        instance: created.instance.clone(),
+    };
+    laptop.stop_codespace(&created.id).await.unwrap();
+    next_event(
+        &mut agent_events,
+        |e| matches!(e, Event::CodespaceNotesWanted { codespace } if *codespace == created.id),
+    )
+    .await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), calls.recv())
+            .await
+            .is_err(),
+        "the oracle stops the instance only after the notes are saved"
+    );
+    agent.codespace_notes_done().await.unwrap();
+    reply_ok(&host, &mut calls, stop.clone()).await;
+    wait_codespace(&laptop, &created.id, |c| c.state == CodespaceState::Stopped).await;
+
+    laptop.resume_codespace(&created.id).await.unwrap();
+    reply_ok(
+        &host,
+        &mut calls,
+        HostCall::StartInstance {
+            codespace: created.id.clone(),
+            instance: created.instance.clone(),
+        },
+    )
+    .await;
+    let (agent, mut agent_events) = connect().await;
+    agent.codespace_ready().await.unwrap();
+    wait_codespace(&laptop, &created.id, |c| c.state == CodespaceState::Ready).await;
+
+    laptop.close_codespace(&created.id).await.unwrap();
+    next_event(
+        &mut agent_events,
+        |e| matches!(e, Event::CodespaceNotesWanted { codespace } if *codespace == created.id),
+    )
+    .await;
+    assert_eq!(
+        agent.codespace_latest_notes().await.unwrap().text,
+        "MERGED",
+        "the agent can still save its notes while the codespace closes"
+    );
+    agent.codespace_notes_done().await.unwrap();
+    reply_ok(&host, &mut calls, stop).await;
+    let (call_id, call) = next_call(&mut calls).await;
+    assert!(matches!(&call, HostCall::ArchiveFiles { .. }), "{call:?}");
+    host.reply(call_id, Ok(serde_json::json!({"files": []})))
+        .await
+        .unwrap();
+    reply_ok(
+        &host,
+        &mut calls,
+        HostCall::DeleteInstance {
+            codespace: created.id.clone(),
+            instance: created.instance.clone(),
+        },
+    )
+    .await;
+    wait_codespace(&laptop, &created.id, |c| c.state == CodespaceState::Closed).await;
+    assert!(agent.bundle().await.is_err());
+    oracle.shutdown.cancel();
 }
