@@ -251,11 +251,17 @@ pub struct CreatedCodespace {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct HostVolume {
+    pub host: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct NewWorkspaceForm {
     pub hosts: Vec<OracleHost>,
     pub host: Option<String>,
     pub providers: Vec<String>,
-    pub volumes: Vec<String>,
+    pub volumes: Vec<HostVolume>,
     pub presets: Vec<String>,
 }
 
@@ -1024,8 +1030,10 @@ impl OracleConnection {
                 providers: providers.into_iter().map(|p| p.name).collect(),
                 volumes: volumes
                     .into_iter()
-                    .filter(|v| !v.deleting)
-                    .map(|v| v.name)
+                    .map(|v| HostVolume {
+                        host: v.host,
+                        name: v.name,
+                    })
                     .collect(),
                 presets,
             })

@@ -372,8 +372,13 @@ impl Session {
                     async move { ok(oracle.list_branches(&provider, &owner, &repository).await?) },
                 )
             }
-            Command::DeleteVolume { name } => Box::pin(async move {
-                oracle.delete_volume(&name, me).await?;
+            Command::CreateVolume(input) => Box::pin(async move {
+                ok(VolumeResult {
+                    volume: oracle.create_volume(&input, me).await?,
+                })
+            }),
+            Command::DeleteVolume { host, name } => Box::pin(async move {
+                oracle.delete_volume(&host, &name, me).await?;
                 ok(Empty {})
             }),
             Command::CheckHost { name, docker } => Box::pin(async move {
@@ -690,9 +695,6 @@ impl Session {
             }),
             Command::ListVolumes => ok(Volumes {
                 volumes: oracle.volumes()?,
-            }),
-            Command::CreateVolume(input) => ok(VolumeResult {
-                volume: oracle.create_volume(&input, me)?,
             }),
             Command::HostReport { .. }
             | Command::HostInstances { .. }

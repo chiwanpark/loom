@@ -460,11 +460,9 @@ impl Oracle {
         let row = self.host_by_name(name)?;
         let volumes: Vec<String> = self
             .store
-            .volumes()?
+            .volumes_of_host(row.peer.id)?
             .into_iter()
-            .filter(|v| {
-                v.kind == VolumeKind::Incus && v.hosts.iter().any(|(h, _)| *h == row.peer.id)
-            })
+            .filter(|v| v.kind == VolumeKind::Incus && v.created_on_host)
             .map(|v| v.name)
             .collect();
         if volumes.is_empty() {
@@ -558,9 +556,10 @@ impl Oracle {
         if self.store.workspace_by_name(name)?.is_some() {
             return Err(conflict(format!("a workspace has the name {name} already")));
         }
-        let repositories = self.resolve_repositories(repositories)?;
-        let volumes = self.resolve_volumes(&repositories, volumes)?;
         let host = self.host_by_name(host)?;
+        let repositories = self.resolve_repositories(repositories)?;
+        let volumes =
+            self.resolve_volumes(host.peer.id, &host.peer.label, &repositories, volumes)?;
         self.check_defaults(&host, defaults)?;
         self.check_host(&host, &repositories, &volumes, false)
             .await?;
@@ -594,8 +593,6 @@ impl Oracle {
             None => None,
         };
         let checked = repositories.as_ref().unwrap_or(&current.repositories);
-        let mounts = volumes.unwrap_or(&current.volumes);
-        let mounts = self.resolve_volumes(checked, mounts)?;
         let host = match host {
             Some(host) => self.host_by_name(host)?,
             None => self
@@ -603,6 +600,8 @@ impl Oracle {
                 .host(current.host)?
                 .ok_or_else(|| not_found("the host of the workspace is gone"))?,
         };
+        let mounts = volumes.unwrap_or(&current.volumes);
+        let mounts = self.resolve_volumes(host.peer.id, &host.peer.label, checked, mounts)?;
         if defaults.is_some() || host.peer.id != current.host {
             self.check_defaults(&host, defaults.unwrap_or(&current.defaults))?;
         }
@@ -768,7 +767,7 @@ impl Oracle {
         check_limits(&host, Some(cpus), Some(memory_mib))?;
         self.check_host(&host, &repositories, &workspace.volumes, true)
             .await?;
-        let volumes = self.instance_volumes(&workspace.volumes)?;
+        let volumes = self.instance_volumes(host.peer.id, &host.peer.label, &workspace.volumes)?;
         let warnings = self.credential_warnings(&repositories, &preset)?;
         let guard = self
             .codespace_lock
@@ -858,7 +857,7 @@ impl Oracle {
             agent_version: row.client_version.clone(),
             volumes,
         };
-        self.volume_hosts_changed(&call.volumes);
+        self.volume_hosts_changed(host.peer.id, name, &call.volumes);
         tokio::spawn(self.clone().provision(row, call));
         Ok((created, warnings))
     }

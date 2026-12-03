@@ -456,12 +456,12 @@ impl Store {
             )));
         }
         let volumes = tx
-            .prepare("SELECT v.name FROM volume_hosts h JOIN volumes v ON v.id = h.volume WHERE h.host = ?1 ORDER BY v.name")?
+            .prepare("SELECT name FROM volumes WHERE host = ?1 ORDER BY name")?
             .query_map([to_i64(peer)], |row| row.get::<_, String>(0))?
             .collect::<Result<Vec<_>, _>>()?;
         if !volumes.is_empty() {
             return Err(StoreError::Conflict(format!(
-                "this host may hold the volumes {}; delete them first",
+                "this host has the volumes {}; delete them first",
                 volumes.join(", ")
             )));
         }
@@ -555,7 +555,7 @@ impl Store {
             )?;
             let id = tx.last_insert_rowid();
             put_repositories(&tx, id, repositories)?;
-            put_workspace_volumes(&tx, id, volumes)?;
+            put_workspace_volumes(&tx, id, host, volumes)?;
             put_workspace_defaults(&tx, id, defaults)?;
             tx.commit()?;
         }
@@ -574,14 +574,17 @@ impl Store {
         {
             let mut conn = self.conn();
             let tx = conn.transaction()?;
-            let Some(id) = tx
-                .query_row("SELECT id FROM workspaces WHERE name = ?1", [name], |row| {
-                    row.get::<_, i64>(0)
-                })
+            let Some((id, current_host)) = tx
+                .query_row(
+                    "SELECT id, host FROM workspaces WHERE name = ?1",
+                    [name],
+                    |row| Ok((row.get::<_, i64>(0)?, to_u64(row.get::<_, i64>(1)?))),
+                )
                 .optional()?
             else {
                 return Ok(None);
             };
+            let effective_host = host.unwrap_or(current_host);
             if let Some(host) = host {
                 tx.execute(
                     "UPDATE workspaces SET host = ?1 WHERE id = ?2",
@@ -592,7 +595,7 @@ impl Store {
                 put_repositories(&tx, id, repositories)?;
             }
             if let Some(volumes) = volumes {
-                put_workspace_volumes(&tx, id, volumes)?;
+                put_workspace_volumes(&tx, id, effective_host, volumes)?;
             }
             if let Some(defaults) = defaults {
                 put_workspace_defaults(&tx, id, defaults)?;

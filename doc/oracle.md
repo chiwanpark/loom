@@ -314,17 +314,17 @@ When you save a workspace, the oracle checks that the preset exists and that the
 
 ## Workspace volumes
 
-A volume keeps data after a codespace closes. Define volumes and mount them in workspaces on the **Workspaces** page of the oracle settings in the desktop client.
+A volume keeps data after a codespace closes. Each volume belongs to one host, and its name is unique on that host. Define volumes in the details of each host on the **Hosts** page of the oracle settings in the desktop client, and mount them in workspaces on the **Workspaces** page.
 
 Each mount specifies a volume, an absolute mount path, and whether the mount is read-only.
+A workspace can mount only volumes of its host. If a workspace moves to a different host, the oracle refuses the change when the new host does not have all mounted volumes.
 Mount paths cannot overlap each other, the repository clones, the agent data directories, or system directories.
-Host directory volumes must use paths permitted by the host. See [host setup](host.md#host-directories).
+Host directory volumes must use paths permitted by their host. The oracle checks the path against the rules of the host when you create the volume. See [host setup](host.md#host-directories).
 The oracle checks volume support and directory paths when it saves a workspace with a connected host. It checks again before it starts each codespace.
 
 Updating a workspace replaces its mount list for new codespaces only.
 Before you delete a volume, remove its mounts from all workspaces and close the codespaces that still use it.
-The oracle must reach each host where it requested the custom volume. If deletion is pending, fix the host error and delete the volume again.
-Hosts that already confirmed deletion are skipped on retry. A volume whose deletion is pending cannot be mounted again.
+If a custom volume has already been created on the host, the oracle must reach that host to delete it.
 
 ## Control service
 
@@ -398,8 +398,8 @@ Commands of devices:
 | `update_workspace` | `name`, optional `host`, `repositories`, `volumes`, and `defaults` | `workspace` |
 | `delete_workspace` | `name` | |
 | `list_volumes` | | `volumes` |
-| `create_volume` | `name`, `kind` (`incus` or `directory`), optional `size_mib` or `path` | `volume` |
-| `delete_volume` | `name` | |
+| `create_volume` | `host`, `name`, `kind` (`incus` or `directory`), optional `size_mib` or `path` | `volume` |
+| `delete_volume` | `host`, `name` | |
 | `list_codespaces` | | `codespaces` |
 | `create_codespace` | `workspace`, optional `preset`, `cpus`, `memory_mib`, `base_branch`, `base_branches` (directory to branch), `branch` (the branch of the codespace; default `loom/<codespace>`), `client_version`, `first_message` (`text` and optional `model`) | `codespace`, `warnings` |
 | `codespace_warnings` | `workspace`, optional `preset` | `warnings`: the warnings that `create_codespace` gives for this workspace and preset |
@@ -409,7 +409,7 @@ The environment of a host has `base_image`, `setup_script`, `variables`, `ca_cer
 
 The `defaults` of a workspace have optional `preset`, `cpus`, and `memory_mib`. In `update_workspace`, `defaults` replaces all three values. Without `defaults`, the workspace keeps its defaults.
 
-Each workspace mount has `volume`, `path`, and optional `read_only`. The volume list includes `hosts` and `deleting`.
+Each workspace mount has `volume`, `path`, and optional `read_only`. Each volume has `host`, `name`, `kind`, `created_on_host`, and optional `size_mib` or `path`.
 
 Commands of hosts:
 
@@ -457,7 +457,7 @@ A codespace has one of these states: `provisioning`, `starting`, `ready`, `closi
 
 The events are `device_changed`, `device_removed`, `pairing_changed`, `pairing_removed`, `host_changed`, `host_removed`, `workspace_changed`, `workspace_removed`, `codespace_changed`, `codespace_progress`, `codespace_removed`, `git_provider_changed`, `git_provider_removed`, `git_credential_changed`, `git_credential_removed`, `preset_changed`, and `preset_removed`. A closed codespace is removed with its workspace or its host. If a client reads the events too slowly, the oracle sends `events_lost`. Then the client reads the lists again.
 
-Volume changes send `volume_changed` and `volume_removed` to devices.
+Volume changes send `volume_changed` and `volume_removed` (with `host` and `name`) to devices.
 
 Other events for devices are: `model_account_changed`, `model_account_removed`, `model_login_finished`, `secret_changed`, `secret_removed`, `workspace_notes_changed`, `session_changed`, `session_removed`, and `config_changed`. A device sign-in with a device code ends with `model_login_finished`.
 

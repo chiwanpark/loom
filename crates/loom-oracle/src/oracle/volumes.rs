@@ -18,18 +18,14 @@ fn unavailable(message: impl Into<String>) -> OracleError {
     OracleError::new(ErrorCode::Unavailable, message)
 }
 
-fn conflict(message: impl Into<String>) -> OracleError {
-    OracleError::new(ErrorCode::Conflict, message)
-}
-
 fn volume(row: &VolumeRow) -> Volume {
     Volume {
+        host: row.host_name.clone(),
         name: row.name.clone(),
         kind: row.kind,
         size_mib: row.size_mib,
         path: row.path.clone(),
-        hosts: row.hosts.iter().map(|(_, name)| name.clone()).collect(),
-        deleting: row.deleting,
+        created_on_host: row.created_on_host,
         created_at: row.created_at,
     }
 }
@@ -39,17 +35,21 @@ impl Oracle {
         Ok(self.store.volumes()?.iter().map(volume).collect())
     }
 
-    fn volume_row(&self, name: &str) -> Result<VolumeRow, OracleError> {
+    fn volume_row(&self, host: u64, host_name: &str, name: &str) -> Result<VolumeRow, OracleError> {
         self.store
-            .volume_by_name(name)?
-            .ok_or_else(|| not_found(format!("no volume has the name {name}")))
+            .volume(host, name)?
+            .ok_or_else(|| not_found(format!("the host {host_name} has no volume {name}")))
     }
 
-    pub fn create_volume(
+    pub async fn create_volume(
         &self,
         input: &VolumeInput,
         by: Option<u64>,
     ) -> Result<Volume, OracleError> {
+        let host = self
+            .store
+            .host_by_name(&input.host)?
+            .ok_or_else(|| not_found(format!("no host has the name {}", input.host)))?;
         let name = &input.name;
         if !valid_name(name) {
             return Err(bad_request(format!(
@@ -84,16 +84,27 @@ impl Oracle {
                         "{path:?} is not a path of a directory on the host"
                     )));
                 }
+                self.check_host_directories(
+                    host.peer.id,
+                    &host.peer.label,
+                    &[path.to_owned()],
+                    true,
+                )
+                .await?;
             }
             VolumeKind::Unknown => return Err(bad_request("the kind is incus or directory")),
         }
-        let row =
-            self.store
-                .create_volume(name, input.kind, input.size_mib, input.path.as_deref())?;
+        let row = self.store.create_volume(
+            host.peer.id,
+            name,
+            input.kind,
+            input.size_mib,
+            input.path.as_deref(),
+        )?;
         self.audit(
             by,
             "volume_created",
-            &format!("volume {name} ({})", input.kind),
+            &format!("volume {name} on {} ({})", host.peer.label, input.kind),
         );
         let volume = volume(&row);
         self.emit(Event::VolumeChanged {
@@ -102,30 +113,31 @@ impl Oracle {
         Ok(volume)
     }
 
-    pub async fn delete_volume(&self, name: &str, by: Option<u64>) -> Result<(), OracleError> {
+    pub async fn delete_volume(
+        &self,
+        host_name: &str,
+        name: &str,
+        by: Option<u64>,
+    ) -> Result<(), OracleError> {
         let _delete_guard = self.volume_delete_lock.lock().await;
-        let mut row = {
+        let row = {
             let _workspace_guard = self.workspace_lock.lock().await;
-            let mut row = self.volume_row(name)?;
-            self.store.begin_volume_delete(row.id)?;
-            if !row.deleting {
-                row.deleting = true;
-                self.emit(Event::VolumeChanged {
-                    volume: volume(&row),
-                });
-            }
+            let host = self
+                .store
+                .host_by_name(host_name)?
+                .ok_or_else(|| not_found(format!("no host has the name {host_name}")))?;
+            let row = self.volume_row(host.peer.id, host_name, name)?;
+            self.store.check_volume_delete(row.id)?;
             row
         };
-        for (host, host_name) in &row.hosts {
-            if !self.host_connected(*host) {
+        if row.kind == VolumeKind::Incus && row.created_on_host {
+            if !self.host_connected(row.host) {
                 return Err(unavailable(format!(
                     "the host {host_name} keeps the volume and is not connected"
                 )));
             }
-        }
-        for (host, host_name) in std::mem::take(&mut row.hosts) {
             self.call_host(
-                host,
+                row.host,
                 HostCall::DeleteVolume {
                     volume: name.to_owned(),
                 },
@@ -141,15 +153,20 @@ impl Oracle {
                     ),
                 )
             })?;
-            self.store.remove_volume_host(row.id, host)?;
-            let changed = self.volume_row(name)?;
+            self.store.mark_volume_removed(row.id)?;
+            let changed = self.volume_row(row.host, host_name, name)?;
             self.emit(Event::VolumeChanged {
                 volume: volume(&changed),
             });
         }
         self.store.delete_volume(row.id)?;
-        self.audit(by, "volume_deleted", &format!("volume {name}"));
+        self.audit(
+            by,
+            "volume_deleted",
+            &format!("volume {name} on {host_name}"),
+        );
         self.emit(Event::VolumeRemoved {
+            host: host_name.to_owned(),
             name: name.to_owned(),
         });
         Ok(())
@@ -157,6 +174,8 @@ impl Oracle {
 
     pub(super) fn resolve_volumes(
         &self,
+        host: u64,
+        host_name: &str,
         repositories: &[Repository],
         inputs: &[WorkspaceVolume],
     ) -> Result<Vec<WorkspaceVolume>, OracleError> {
@@ -172,12 +191,7 @@ impl Oracle {
         let clones = clone_paths(&directories);
         let mut resolved: Vec<WorkspaceVolume> = Vec::new();
         for input in inputs {
-            if self.volume_row(&input.volume)?.deleting {
-                return Err(conflict(format!(
-                    "the volume {} is being deleted",
-                    input.volume
-                )));
-            }
+            self.volume_row(host, host_name, &input.volume)?;
             check_mount_path(&input.path, &clones).map_err(bad_request)?;
             if resolved.iter().any(|v| v.volume == input.volume) {
                 return Err(bad_request(format!(
@@ -196,23 +210,16 @@ impl Oracle {
         Ok(resolved)
     }
 
-    pub(super) async fn check_volumes(
+    async fn check_host_directories(
         &self,
         host: u64,
         host_name: &str,
-        volumes: &[WorkspaceVolume],
+        directories: &[String],
         required: bool,
     ) -> Result<(), OracleError> {
-        if volumes.is_empty() {
+        if directories.is_empty() {
             return Ok(());
         }
-        let mut directories: Vec<_> = self
-            .instance_volumes(volumes)?
-            .into_iter()
-            .filter_map(|mount| mount.source)
-            .collect();
-        directories.sort_unstable();
-        directories.dedup();
         if !self.host_connected(host) {
             return if required {
                 Err(unavailable(format!(
@@ -227,7 +234,7 @@ impl Oracle {
                 host,
                 HostCall::CheckWorkspace(WorkspaceCheck {
                     providers: Vec::new(),
-                    directories: directories.clone(),
+                    directories: directories.to_vec(),
                 }),
                 CHECK_TIMEOUT,
             )
@@ -244,7 +251,7 @@ impl Oracle {
             )));
         }
         for path in directories {
-            let mut results = checked.directories.iter().filter(|d| d.name == path);
+            let mut results = checked.directories.iter().filter(|d| d.name == *path);
             let result = results.next().filter(|_| results.next().is_none());
             let Some(result) = result else {
                 return Err(unavailable(format!(
@@ -260,19 +267,36 @@ impl Oracle {
         Ok(())
     }
 
+    pub(super) async fn check_volumes(
+        &self,
+        host: u64,
+        host_name: &str,
+        volumes: &[WorkspaceVolume],
+        required: bool,
+    ) -> Result<(), OracleError> {
+        if volumes.is_empty() {
+            return Ok(());
+        }
+        let mut directories: Vec<_> = self
+            .instance_volumes(host, host_name, volumes)?
+            .into_iter()
+            .filter_map(|mount| mount.source)
+            .collect();
+        directories.sort_unstable();
+        directories.dedup();
+        self.check_host_directories(host, host_name, &directories, required)
+            .await
+    }
+
     pub(super) fn instance_volumes(
         &self,
+        host: u64,
+        host_name: &str,
         volumes: &[WorkspaceVolume],
     ) -> Result<Vec<InstanceVolume>, OracleError> {
         let mut result = Vec::new();
         for mount in volumes {
-            let row = self.volume_row(&mount.volume)?;
-            if row.deleting {
-                return Err(conflict(format!(
-                    "the volume {} is being deleted",
-                    row.name
-                )));
-            }
+            let row = self.volume_row(host, host_name, &mount.volume)?;
             result.push(InstanceVolume {
                 name: row.name.clone(),
                 kind: row.kind,
@@ -285,9 +309,14 @@ impl Oracle {
         Ok(result)
     }
 
-    pub(super) fn volume_hosts_changed(&self, volumes: &[InstanceVolume]) {
+    pub(super) fn volume_hosts_changed(
+        &self,
+        host: u64,
+        host_name: &str,
+        volumes: &[InstanceVolume],
+    ) {
         for mount in volumes.iter().filter(|v| v.kind == VolumeKind::Incus) {
-            if let Ok(Some(row)) = self.store.volume_by_name(&mount.name) {
+            if let Ok(row) = self.volume_row(host, host_name, &mount.name) {
                 self.emit(Event::VolumeChanged {
                     volume: volume(&row),
                 });

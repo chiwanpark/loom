@@ -164,6 +164,7 @@ fun NewWorkspaceScreen(app: LoomApplication, oracle: OracleLink) {
             }
             return@Scaffold
         }
+        val hostVolumes = loaded.volumes.filter { it.host == host }.map { it.name }
         Column(
             Modifier.fillMaxSize().padding(padding).imePadding().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -219,7 +220,11 @@ fun NewWorkspaceScreen(app: LoomApplication, oracle: OracleLink) {
                             if (choice.connected) choice.name else "${choice.name} (offline)",
                             if (choice.name == host) LoomIcons.Check else LoomIcons.Circle,
                             { hostMenu = false },
-                        ) { host = choice.name }
+                        ) {
+                            host = choice.name
+                            val allowed = loaded.volumes.filter { it.host == choice.name }.map { it.name }.toSet()
+                            volumes.removeAll { it.volume !in allowed }
+                        }
                     }
                 }
             }
@@ -231,13 +236,13 @@ fun NewWorkspaceScreen(app: LoomApplication, oracle: OracleLink) {
             HorizontalDivider()
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Volumes (optional)", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                if (loaded.volumes.isNotEmpty()) {
+                if (hostVolumes.isNotEmpty()) {
                     TextButton(onClick = { addingVolume = true }) { Text("Add volume") }
                 }
             }
-            if (loaded.volumes.isEmpty()) {
+            if (hostVolumes.isEmpty()) {
                 Text(
-                    "The oracle has no volumes. Make volumes in the oracle settings of the desktop client.",
+                    "This host has no volumes. Make volumes on the Hosts page of the desktop client.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -329,7 +334,7 @@ fun NewWorkspaceScreen(app: LoomApplication, oracle: OracleLink) {
         }
         if (addingVolume) {
             AddVolumeDialog(
-                volumes = loaded.volumes.filter { name -> volumes.none { it.volume == name } },
+                volumes = hostVolumes.filter { name -> volumes.none { it.volume == name } },
                 onAdd = { volumes.add(it) },
                 onDismiss = { addingVolume = false },
             )

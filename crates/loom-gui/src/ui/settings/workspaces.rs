@@ -10,12 +10,12 @@ use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::{ActiveTheme, Disableable, Sizable, WindowExt, h_flex, v_flex};
 use loom_client::oracle_proto::{
-    DEFAULT_CPUS, DEFAULT_MEMORY_MIB, RemoteRepository, Repository, VolumeInput, VolumeKind,
-    Workspace, WorkspaceDefaults, WorkspaceVolume, valid_name,
+    DEFAULT_CPUS, DEFAULT_MEMORY_MIB, RemoteRepository, Repository, Workspace, WorkspaceDefaults,
+    WorkspaceVolume, valid_name,
 };
 use loom_view_model::codespaces::{directory, format_memory, parse_memory};
 use loom_view_model::settings::{
-    age, defaults_label, mount_label, repository_label, suggest_name, volume_label,
+    age, defaults_label, mount_label, repository_label, suggest_name, volumes_on_host,
 };
 
 use super::form::{self, Field};
@@ -626,17 +626,19 @@ impl SettingsView {
     }
 
     pub(super) fn add_mount(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let volumes: Vec<String> = self
-            .link
-            .read(cx)
-            .config
-            .volumes
-            .iter()
-            .filter(|v| !v.deleting)
+        let Some(host) = self.workspace.as_ref().map(|d| d.host.clone()) else {
+            return;
+        };
+        let volumes: Vec<String> = volumes_on_host(&self.link.read(cx).config.volumes, &host)
+            .into_iter()
             .map(|v| v.name.clone())
             .collect();
         if volumes.is_empty() {
-            return notify::error(window, cx, "Make a volume first.");
+            return notify::error(
+                window,
+                cx,
+                format!("Make a volume on {host} on the Hosts page first."),
+            );
         }
         let this = cx.entity().downgrade();
         form::open(
@@ -813,11 +815,27 @@ impl SettingsView {
         if draft.volumes.is_empty() {
             el = el.child(detail("No volumes.", cx));
         }
+        let host_volumes = volumes_on_host(&self.link.read(cx).config.volumes, &draft.host);
         for (ix, mount) in draft.volumes.iter().enumerate() {
+            let missing = !host_volumes.iter().any(|v| v.name == mount.volume);
             el = el.child(
                 h_flex()
                     .gap_2()
-                    .child(div().flex_1().text_sm().child(mount_label(mount)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_sm()
+                            .child(mount_label(mount))
+                            .when(missing, |el| {
+                                el.child(danger(
+                                    format!(
+                                        "The host {} has no volume {}.",
+                                        draft.host, mount.volume
+                                    ),
+                                    cx,
+                                ))
+                            }),
+                    )
                     .child(
                         small_button(
                             SharedString::from(format!("workspace-remove-volume-{ix}")),
@@ -907,66 +925,6 @@ impl SettingsView {
         el.into_any_element()
     }
 
-    fn new_volume(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let link = self.link.clone();
-        form::open(
-            "New volume",
-            Some("A volume keeps its files when codespaces close. An Incus volume is a custom storage volume on the host. A host directory is a directory on the host.".to_owned()),
-            vec![
-                Field::text("Name").placeholder("cache"),
-                Field::choice("Kind", vec!["incus".to_owned(), "directory".to_owned()]),
-                Field::text("Size limit")
-                    .placeholder("20GiB")
-                    .help("Only for an Incus volume. Empty for no limit."),
-                Field::text("Host path")
-                    .placeholder("/srv/data")
-                    .help("Only for a host directory: an absolute path on the host."),
-            ],
-            "Create",
-            move |values, done, window, cx| {
-                let name = values.text(0);
-                if !valid_name(&name) {
-                    return done.fail("Use lowercase letters, digits, and dashes.", window, cx);
-                }
-                let kind = VolumeKind::parse(&values.text(1));
-                let size_mib = match values.optional(2) {
-                    None => None,
-                    Some(text) => match parse_memory(&text) {
-                        Some(mib) => Some(mib),
-                        None => return done.fail(format!("{text:?} is not a size such as 20GiB."), window, cx),
-                    },
-                };
-                let input = VolumeInput {
-                    name,
-                    kind,
-                    size_mib: size_mib.filter(|_| kind == VolumeKind::Incus),
-                    path: values.optional(3).filter(|_| kind == VolumeKind::Directory),
-                };
-                let task = super::call(&link, cx, move |client| async move {
-                    client.create_volume(input).await
-                });
-                done.wait(task, |_, _, _| {}, window, cx);
-            },
-            window,
-            cx,
-        );
-    }
-
-    fn delete_volume(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.confirm_then(
-            format!("Delete the volume {name}?"),
-            "The hosts delete the files of the volume. The oracle refuses this while a workspace uses the volume.".to_owned(),
-            "Delete",
-            move |this, window, cx| {
-                let volume = name.clone();
-                let task = this.call(cx, move |client| async move { client.delete_volume(&volume).await });
-                this.act(None, task, |_, _, _, _| {}, window, cx);
-            },
-            window,
-            cx,
-        );
-    }
-
     pub(super) fn render_workspaces(
         &mut self,
         _: &mut Window,
@@ -975,7 +933,6 @@ impl SettingsView {
         let now = now_unix();
         let link = self.link.read(cx);
         let workspaces = link.workspaces.clone();
-        let volumes = link.config.volumes.clone();
         let hosts = link.hosts.clone();
         let codespaces = link.codespaces.clone();
         let add = small_button("new-workspace", "New workspace…")
@@ -1058,58 +1015,6 @@ impl SettingsView {
                 el = el.child(detail(format!("defaults: {defaults}"), cx));
             }
             page = page.child(el);
-        }
-        page = page.child(subheader(
-            "Volumes",
-            vec![
-                small_button("new-volume", "New volume…")
-                    .on_click(cx.listener(|this, _, window, cx| this.new_volume(window, cx)))
-                    .into_any_element(),
-            ],
-        ));
-        if volumes.is_empty() {
-            page = page.child(empty("No volumes.", cx));
-        }
-        for (ix, volume) in volumes.iter().enumerate() {
-            let used: Vec<String> = workspaces
-                .iter()
-                .filter(|w| w.volumes.iter().any(|m| m.volume == volume.name))
-                .map(|w| w.name.clone())
-                .collect();
-            let delete = volume.name.clone();
-            let mut facts = vec![volume_label(volume)];
-            facts.push(if volume.hosts.is_empty() {
-                "on no host yet".to_owned()
-            } else {
-                format!("on {}", volume.hosts.join(", "))
-            });
-            facts.push(if used.is_empty() {
-                "no workspaces".to_owned()
-            } else {
-                format!("workspaces {}", used.join(", "))
-            });
-            page = page.child(
-                card(cx)
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(div().flex_1().text_sm().child(volume.name.clone()))
-                            .child(
-                                small_button(
-                                    SharedString::from(format!("delete-volume-{ix}")),
-                                    "Delete…",
-                                )
-                                .danger()
-                                .disabled(volume.deleting)
-                                .on_click(cx.listener(
-                                    move |this, _, window, cx| {
-                                        this.delete_volume(delete.clone(), window, cx)
-                                    },
-                                )),
-                            ),
-                    )
-                    .child(detail(facts.join(" · "), cx)),
-            );
         }
         page.into_any_element()
     }

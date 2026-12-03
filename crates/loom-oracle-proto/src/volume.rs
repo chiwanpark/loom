@@ -40,21 +40,21 @@ impl fmt::Display for VolumeKind {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Volume {
+    pub host: String,
     pub name: String,
     pub kind: VolumeKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size_mib: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub hosts: Vec<String>,
     #[serde(default)]
-    pub deleting: bool,
+    pub created_on_host: bool,
     pub created_at: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VolumeInput {
+    pub host: String,
     pub name: String,
     #[serde(default)]
     pub kind: VolumeKind,

@@ -7,8 +7,8 @@ use loom_client::oracle_proto::{
 use loom_client::{ClientIdentity, pair_oracle};
 use loom_config::{Dirs, OracleConfig};
 use loom_mobile::{
-    Loom, NewWorkspaceRequest, OracleConnection, OracleLists, WorkspaceMount, WorkspaceRepository,
-    repository_directory, repository_url,
+    HostVolume, Loom, NewWorkspaceRequest, OracleConnection, OracleLists, WorkspaceMount,
+    WorkspaceRepository, repository_directory, repository_url,
 };
 use loom_oracle::Oracle;
 use tokio_util::sync::CancellationToken;
@@ -238,6 +238,7 @@ async fn the_app_makes_a_workspace() {
     oracle
         .create_volume(
             &VolumeInput {
+                host: "box".into(),
                 name: "cache".into(),
                 kind: Default::default(),
                 size_mib: None,
@@ -245,6 +246,7 @@ async fn the_app_makes_a_workspace() {
             },
             None,
         )
+        .await
         .unwrap();
 
     let loom = Loom::new(dir.path().join("app").to_string_lossy().into_owned()).unwrap();
@@ -262,7 +264,13 @@ async fn the_app_makes_a_workspace() {
     let form = connection.clone().new_workspace_form().await.unwrap();
     assert_eq!(form.host.as_deref(), Some("box"));
     assert_eq!(form.providers, ["acme"]);
-    assert_eq!(form.volumes, ["cache"]);
+    assert_eq!(
+        form.volumes,
+        [HostVolume {
+            host: "box".into(),
+            name: "cache".into()
+        }]
+    );
 
     assert_eq!(
         repository_url(" https://git.acme.test/acme/web.git ".into()).as_deref(),

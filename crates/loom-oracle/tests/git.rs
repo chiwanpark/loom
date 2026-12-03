@@ -614,24 +614,57 @@ async fn volumes_require_host_confirmation_and_stay_reserved_until_close() {
     let (host, mut calls) = connect_host(&oracle, "box").await;
     let (other, mut other_calls) = connect_host(&oracle, "other").await;
     laptop.set_preset("dev", "{}").await.unwrap();
-    let cache = VolumeInput {
+    let cache = |host: &str| VolumeInput {
+        host: host.into(),
         name: "cache".into(),
         kind: VolumeKind::Incus,
         size_mib: Some(128),
         path: None,
     };
-    let directory = VolumeInput {
+    let directory = |host: &str| VolumeInput {
+        host: host.into(),
         name: "data".into(),
         kind: VolumeKind::Directory,
         size_mib: None,
         path: Some("/srv/data".into()),
     };
-    laptop.create_volume(directory.clone()).await.unwrap();
-    laptop.create_volume(cache.clone()).await.unwrap();
+    let confirmed = json!({"volumes": true, "directories": [{"name": "/srv/data"}]});
+    let bad_dir = laptop.create_volume(directory("box"));
+    let answer = async {
+        let (id, call) = host_call(&mut calls).await;
+        assert!(
+            matches!(call, HostCall::CheckWorkspace(check) if check.directories == ["/srv/data"])
+        );
+        host.reply(
+            id,
+            Ok(json!({"volumes": true, "directories": [{"name": "/srv/data", "error": "not allowed"}]})),
+        )
+        .await
+        .unwrap();
+    };
+    let (result, ()) = tokio::join!(bad_dir, answer);
+    assert_eq!(code(result.unwrap_err()), ErrorCode::BadRequest);
+    for (client, calls, name) in [
+        (&host, &mut calls, "box"),
+        (&other, &mut other_calls, "other"),
+    ] {
+        let create = laptop.create_volume(directory(name));
+        let answer = async {
+            let (id, call) = host_call(calls).await;
+            assert!(
+                matches!(call, HostCall::CheckWorkspace(check) if check.directories == ["/srv/data"])
+            );
+            client.reply(id, Ok(confirmed.clone())).await.unwrap();
+        };
+        let (result, ()) = tokio::join!(create, answer);
+        result.unwrap();
+        laptop.create_volume(cache(name)).await.unwrap();
+    }
     assert_eq!(
-        code(laptop.create_volume(cache).await.unwrap_err()),
+        code(laptop.create_volume(cache("box")).await.unwrap_err()),
         ErrorCode::Conflict
     );
+    assert_eq!(laptop.volumes().await.unwrap().len(), 4);
     let repos = vec![repository("https://example.com/team/app.git")];
     let mounts = vec![
         WorkspaceVolume {
@@ -656,7 +689,6 @@ async fn volumes_require_host_confirmation_and_stay_reserved_until_close() {
         ),
         ErrorCode::BadRequest
     );
-    let confirmed = json!({"volumes": true, "directories": [{"name": "/srv/data"}]});
     for response in [json!({}), json!({"volumes": true}), confirmed.clone()] {
         let expected = response == confirmed;
         let create =
@@ -676,13 +708,34 @@ async fn volumes_require_host_confirmation_and_stay_reserved_until_close() {
             assert!(laptop.workspaces().await.unwrap().is_empty());
         }
     }
-    let err = laptop.delete_volume("cache").await.unwrap_err();
+    let err = laptop.delete_volume("box", "cache").await.unwrap_err();
     assert!(message(err).contains("workspaces acme"));
+    laptop
+        .create_volume(VolumeInput {
+            host: "box".into(),
+            name: "box-only".into(),
+            kind: VolumeKind::Incus,
+            size_mib: None,
+            path: None,
+        })
+        .await
+        .unwrap();
     for (name, client, calls) in [
         ("box", &host, &mut calls),
         ("other", &other, &mut other_calls),
     ] {
         if name == "other" {
+            let bad_move = laptop.update_workspace(
+                "acme",
+                Some(name),
+                None,
+                Some(vec![WorkspaceVolume {
+                    volume: "box-only".into(),
+                    path: "/workspaces/only".into(),
+                    read_only: false,
+                }]),
+            );
+            assert_eq!(code(bad_move.await.unwrap_err()), ErrorCode::NotFound);
             let update = laptop.update_workspace("acme", Some(name), None, None);
             let answer = async {
                 let (id, call) = host_call(calls).await;
@@ -718,7 +771,7 @@ async fn volumes_require_host_confirmation_and_stay_reserved_until_close() {
                 .await
                 .unwrap();
             for name in ["cache", "data"] {
-                let err = laptop.delete_volume(name).await.unwrap_err();
+                let err = laptop.delete_volume("other", name).await.unwrap_err();
                 assert!(message(err).contains(&codespace.id));
             }
         }
@@ -745,9 +798,26 @@ async fn volumes_require_host_confirmation_and_stay_reserved_until_close() {
         .await;
     }
     let volumes = laptop.volumes().await.unwrap();
-    assert_eq!(volumes[0].hosts, vec!["box", "other"]);
-    assert!(!volumes[0].deleting);
-    assert!(volumes[1].hosts.is_empty());
+    assert!(
+        volumes
+            .iter()
+            .any(|v| v.host == "box" && v.name == "cache" && v.created_on_host)
+    );
+    assert!(
+        volumes
+            .iter()
+            .any(|v| v.host == "other" && v.name == "cache" && v.created_on_host)
+    );
+    assert!(
+        volumes
+            .iter()
+            .any(|v| v.host == "box" && v.name == "box-only" && !v.created_on_host)
+    );
+    assert!(
+        volumes
+            .iter()
+            .any(|v| v.host == "box" && v.name == "data" && !v.created_on_host)
+    );
     let sizes = laptop.host_volumes("box");
     let answer = async {
         let (id, call) = host_call(&mut calls).await;
@@ -766,20 +836,14 @@ async fn volumes_require_host_confirmation_and_stay_reserved_until_close() {
         (sizes[0].name.as_str(), sizes[0].used_bytes),
         ("cache", Some(4096))
     );
-    laptop.delete_volume("data").await.unwrap();
+    laptop.delete_volume("box", "box-only").await.unwrap();
+    laptop.delete_volume("box", "data").await.unwrap();
+    laptop.delete_volume("other", "data").await.unwrap();
 
-    let delete = laptop.delete_volume("cache");
+    let delete_other = laptop.delete_volume("other", "cache");
     let answer = async {
-        let (id, call) = host_call(&mut calls).await;
-        assert!(matches!(call, HostCall::DeleteVolume { volume } if volume == "cache"));
-        host.reply(id, Ok(json!({}))).await.unwrap();
         let (id, call) = host_call(&mut other_calls).await;
         assert!(matches!(call, HostCall::DeleteVolume { volume } if volume == "cache"));
-        let err = laptop
-            .update_workspace("acme", None, None, Some(vec![mounts[0].clone()]))
-            .await
-            .unwrap_err();
-        assert!(message(err).contains("being deleted"));
         other
             .reply(
                 id,
@@ -791,18 +855,31 @@ async fn volumes_require_host_confirmation_and_stay_reserved_until_close() {
             .await
             .unwrap();
     };
-    let (result, ()) = tokio::join!(delete, answer);
+    let (result, ()) = tokio::join!(delete_other, answer);
     assert_eq!(code(result.unwrap_err()), ErrorCode::Conflict);
-    let volumes = laptop.volumes().await.unwrap();
-    assert_eq!(volumes[0].hosts, vec!["other"]);
-    assert!(volumes[0].deleting);
-    let retry = laptop.delete_volume("cache");
+    let retry = laptop.delete_volume("other", "cache");
     let answer = async {
         let (id, call) = host_call(&mut other_calls).await;
         assert!(matches!(call, HostCall::DeleteVolume { volume } if volume == "cache"));
         other.reply(id, Ok(json!({}))).await.unwrap();
     };
     let (result, ()) = tokio::join!(retry, answer);
+    result.unwrap();
+    assert!(
+        laptop
+            .volumes()
+            .await
+            .unwrap()
+            .iter()
+            .any(|v| v.host == "box" && v.name == "cache")
+    );
+    let delete_box = laptop.delete_volume("box", "cache");
+    let answer = async {
+        let (id, call) = host_call(&mut calls).await;
+        assert!(matches!(call, HostCall::DeleteVolume { volume } if volume == "cache"));
+        host.reply(id, Ok(json!({}))).await.unwrap();
+    };
+    let (result, ()) = tokio::join!(delete_box, answer);
     result.unwrap();
     assert!(laptop.volumes().await.unwrap().is_empty());
 }

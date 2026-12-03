@@ -389,10 +389,13 @@ impl OracleLink {
                 upsert(&mut self.config.secrets, secret, |a, b| a.name == b.name)
             }
             Event::SecretRemoved { name } => self.config.secrets.retain(|s| s.name != name),
-            Event::VolumeChanged { volume } => {
-                upsert(&mut self.config.volumes, volume, |a, b| a.name == b.name)
-            }
-            Event::VolumeRemoved { name } => self.config.volumes.retain(|v| v.name != name),
+            Event::VolumeChanged { volume } => upsert(&mut self.config.volumes, volume, |a, b| {
+                a.host == b.host && a.name == b.name
+            }),
+            Event::VolumeRemoved { host, name } => self
+                .config
+                .volumes
+                .retain(|v| !(v.host == host && v.name == name)),
             Event::SkillChanged { skill } => {
                 upsert(&mut self.config.skills, skill, |a, b| a.name == b.name)
             }

@@ -187,6 +187,7 @@ pub enum Command {
     ListVolumes,
     CreateVolume(VolumeInput),
     DeleteVolume {
+        host: String,
         name: String,
     },
     HostReport {
@@ -574,6 +575,7 @@ pub enum Event {
         volume: Volume,
     },
     VolumeRemoved {
+        host: String,
         name: String,
     },
     ModelAccountChanged {

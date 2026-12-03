@@ -302,9 +302,11 @@ ALTER TABLE workspaces ADD COLUMN preset INTEGER REFERENCES presets (id);
 ALTER TABLE workspaces ADD COLUMN cpus INTEGER;
 ALTER TABLE workspaces ADD COLUMN memory_mib INTEGER;
 ",
+    "",
 ];
 
 const SKILLS_MIGRATION: usize = 10;
+const VOLUMES_HOST_MIGRATION: usize = 13;
 
 const KEY_CHECK: &str = "master_key_check";
 
@@ -833,6 +835,9 @@ fn migrate(conn: &mut Connection) -> StoreResult<()> {
         if index == SKILLS_MIGRATION {
             skills::move_preset_files(&tx)?;
         }
+        if index == VOLUMES_HOST_MIGRATION {
+            volumes::scope_volumes_to_hosts(&tx)?;
+        }
         tx.pragma_update(None, "user_version", index as i64 + 1)?;
         tx.commit()?;
     }
@@ -908,6 +913,98 @@ mod tests {
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
         assert_eq!(version, MIGRATIONS.len() as i64);
+    }
+
+    #[test]
+    fn migration_splits_volumes_by_host_and_assigns_unhosted_volumes() {
+        let setup = |sql: &str| -> Connection {
+            let mut conn = Connection::open_in_memory().unwrap();
+            conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+            let tx = conn.transaction().unwrap();
+            for (index, migration) in MIGRATIONS[..VOLUMES_HOST_MIGRATION].iter().enumerate() {
+                tx.execute_batch(migration).unwrap();
+                if index == SKILLS_MIGRATION {
+                    skills::move_preset_files(&tx).unwrap();
+                }
+            }
+            tx.pragma_update(None, "user_version", VOLUMES_HOST_MIGRATION as i64)
+                .unwrap();
+            tx.execute_batch(sql).unwrap();
+            tx.commit().unwrap();
+            conn
+        };
+
+        let conn = setup(
+            "INSERT INTO peers (id, role, label, pubkey, added_at) VALUES
+                 (1, 'host', 'box', x'01', 0),
+                 (2, 'host', 'other', x'02', 0);
+             INSERT INTO hosts (peer) VALUES (1), (2);
+             INSERT INTO volumes (id, name, kind, size_mib, path, created_at) VALUES
+                 (1, 'cache', 'incus', 128, NULL, 10),
+                 (2, 'data', 'directory', NULL, '/srv/data', 20);
+             INSERT INTO volume_hosts (volume, host) VALUES (1, 1), (1, 2);
+             INSERT INTO workspaces (id, name, host, created_at) VALUES
+                 (1, 'acme', 1, 1),
+                 (2, 'beta', 2, 2);
+             INSERT INTO workspace_volumes (workspace, position, volume, path, read_only) VALUES
+                 (1, 0, 1, '/cache', 0),
+                 (1, 1, 2, '/data', 1),
+                 (2, 0, 1, '/cache', 0);
+             INSERT INTO codespaces (id, workspace, host, state, cpus, memory_mib, instance, branch, created_at, updated_at) VALUES
+                 ('c1', 1, 1, 'ready', 2, 4096, 'loom-c1', 'loom/c1', 1, 1),
+                 ('c2', 2, 2, 'closed', 2, 4096, 'loom-c2', 'loom/c2', 2, 2);
+             INSERT INTO codespace_volumes (codespace, volume) VALUES ('c1', 1), ('c2', 1);",
+        );
+        let store = Store::setup(conn).unwrap();
+        let box_volumes = store.volumes_of_host(1).unwrap();
+        assert_eq!(box_volumes.len(), 2);
+        assert_eq!(box_volumes[0].name, "cache");
+        assert!(box_volumes[0].created_on_host);
+        assert_eq!(box_volumes[1].name, "data");
+        assert!(!box_volumes[1].created_on_host);
+        let other_volumes = store.volumes_of_host(2).unwrap();
+        assert_eq!(other_volumes.len(), 1);
+        assert_eq!(other_volumes[0].name, "cache");
+        assert!(other_volumes[0].created_on_host);
+        assert_eq!(
+            store
+                .workspace_by_name("acme")
+                .unwrap()
+                .unwrap()
+                .volumes
+                .len(),
+            2
+        );
+        assert_eq!(
+            store
+                .workspace_by_name("beta")
+                .unwrap()
+                .unwrap()
+                .volumes
+                .len(),
+            1
+        );
+
+        let one_host = setup(
+            "INSERT INTO peers (id, role, label, pubkey, added_at) VALUES (1, 'host', 'box', x'01', 0);
+             INSERT INTO hosts (peer) VALUES (1);
+             INSERT INTO volumes (id, name, kind, created_at) VALUES (1, 'unused', 'incus', 10);",
+        );
+        let store = Store::setup(one_host).unwrap();
+        assert_eq!(store.volumes_of_host(1).unwrap()[0].name, "unused");
+        assert!(!store.volumes_of_host(1).unwrap()[0].created_on_host);
+
+        let ambiguous = setup(
+            "INSERT INTO peers (id, role, label, pubkey, added_at) VALUES
+                 (1, 'host', 'box', x'01', 0),
+                 (2, 'host', 'other', x'02', 0);
+             INSERT INTO hosts (peer) VALUES (1), (2);
+             INSERT INTO volumes (id, name, kind, created_at) VALUES (1, 'unused', 'incus', 10);",
+        );
+        assert!(matches!(
+            Store::setup(ambiguous),
+            Err(StoreError::Conflict(_))
+        ));
     }
 
     #[test]

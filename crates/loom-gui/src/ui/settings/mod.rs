@@ -823,19 +823,27 @@ mod tests {
         assert!(models::read_secret_file(&kubeconfig).is_err());
         assert!(models::read_secret_file(&root.join("missing")).is_err());
 
-        click("settings-page-workspaces", cx);
-        test.oracle
-            .create_volume(
-                &VolumeInput {
-                    name: "cache".into(),
-                    kind: VolumeKind::Incus,
-                    size_mib: None,
-                    path: None,
-                },
-                None,
-            )
-            .unwrap();
+        let oracle = test.oracle.clone();
+        futures::executor::block_on(test.backend.run(async move {
+            oracle
+                .create_volume(
+                    &VolumeInput {
+                        host: "box".into(),
+                        name: "cache".into(),
+                        kind: VolumeKind::Incus,
+                        size_mib: None,
+                        path: None,
+                    },
+                    None,
+                )
+                .await
+                .unwrap();
+        }));
         wait(cx, |cx| !link.read(cx).config.volumes.is_empty());
+        click("settings-page-hosts", cx);
+        click("host-details-0", cx);
+        assert!(cx.debug_bounds("delete-volume-0-0").is_some());
+        click("settings-page-workspaces", cx);
         view.update_in(cx, |view, window, cx| view.new_workspace(window, cx));
         cx.run_until_parked();
         assert!(cx.debug_bounds("settings-workspace-editor").is_some());
