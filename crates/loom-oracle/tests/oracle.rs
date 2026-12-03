@@ -1778,9 +1778,11 @@ async fn codespaces_save_their_notes_before_they_stop_or_close() {
         .await
         .unwrap();
     laptop.set_workspace_notes("acme", "SHARED").await.unwrap();
+    laptop.set_preset("dev", "").await.unwrap();
     let created = laptop
         .create_codespace(NewCodespace {
             workspace: "acme".into(),
+            preset: Some("dev".into()),
             ..Default::default()
         })
         .await
