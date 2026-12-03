@@ -76,7 +76,8 @@ impl SettingsView {
             file.saved = saved(&file.saved);
         }
         let (link, yaml) = (self.link.clone(), texts[0].editor.clone());
-        let form = cx.new(|cx| AgentForm::new(link, yaml, window, cx));
+        let saved_name = (!new).then(|| name.clone());
+        let form = cx.new(|cx| AgentForm::new(link, yaml, saved_name, window, cx));
         self.preset = Some(PresetDraft {
             name,
             new,
@@ -419,6 +420,8 @@ impl SettingsView {
                     for file in &mut draft.files {
                         file.mark_saved(cx);
                     }
+                    let (form, name) = (draft.form.clone(), preset.name.clone());
+                    form.update(cx, |form, cx| form.load_models(Some(name), cx));
                 }
                 notify::success(window, cx, format!("Saved the preset {}.", preset.name));
             },
