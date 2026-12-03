@@ -49,6 +49,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -269,8 +270,9 @@ private fun ZoomableImage(bitmap: Bitmap) {
                     do {
                         val event = awaitPointerEvent()
                         val pinching = event.changes.count { it.pressed } >= 2
-                        if (pinching || scale > 1.01f) {
-                            zoomTo(scale * event.calculateZoom(), event.calculateCentroid(), event.calculatePan())
+                        val centroid = event.calculateCentroid()
+                        if ((pinching || scale > 1.01f) && centroid.isSpecified) {
+                            zoomTo(scale * event.calculateZoom(), centroid, event.calculatePan())
                             event.changes.forEach { if (it.positionChanged()) it.consume() }
                         }
                     } while (event.changes.any { it.pressed })
@@ -343,12 +345,14 @@ private fun PdfPages(pdf: PdfDocument) {
                     do {
                         val event = awaitPointerEvent(PointerEventPass.Initial)
                         if (event.changes.count { it.pressed } >= 2) {
-                            pinched = true
-                            val before = zoom
-                            zoom = (zoom * event.calculateZoom()).coerceIn(1f, MAX_ZOOM)
-                            val centroid = event.calculateCentroid().x
-                            val target = (sideways.value + centroid) * (zoom / before) - centroid
-                            scope.launch { sideways.scrollTo(target.roundToInt()) }
+                            val centroid = event.calculateCentroid()
+                            if (centroid.isSpecified) {
+                                pinched = true
+                                val before = zoom
+                                zoom = (zoom * event.calculateZoom()).coerceIn(1f, MAX_ZOOM)
+                                val target = (sideways.value + centroid.x) * (zoom / before) - centroid.x
+                                scope.launch { sideways.scrollTo(target.roundToInt()) }
+                            }
                             event.changes.forEach { it.consume() }
                         }
                     } while (event.changes.any { it.pressed })
