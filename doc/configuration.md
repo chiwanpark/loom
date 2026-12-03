@@ -23,8 +23,8 @@ loom-agent config schema   # show the JSON Schema
 | `tools` | The settings of the tools. See [Tools](#tools). |
 | `tools.comment_guard` | Stops the model when it adds comments to code. See [Comment guard](comment-guard.md). |
 | `policy` | Tells if the agent runs a tool call, refuses it, or asks for your approval. See [Policy and harmful tool calls](policy.md). |
-| `environment` | The environment variables of shell commands and terminals, and the env file with secrets. See [Environment variables and secrets](environment.md). In a preset, `secrets` gives the secret of the oracle for each variable, and `secret_files` gives the secret of the oracle for each file. |
-| `git` | `credentials` names the Git credentials of the oracle that a codespace can use. See [Presets](oracle.md#presets). |
+| `environment` | The environment variables of shell commands and terminals, and the env file with secrets. See [Environment variables and secrets](environment.md). A preset cannot set `secrets` and `secret_files`. The secrets of a codespace come from the [access of its workspace](oracle.md#workspace-access). |
+| `git` | A preset cannot set `credentials`. The Git credentials of a codespace come from the [access of its workspace](oracle.md#workspace-access). |
 | `context` | The limits of tool output, and when to compact a long conversation. |
 | `limits` | See [Limits](#limits). |
 | `instructions` | More instructions for the model. The agent also adds the `AGENTS.md` files of the workspace. |
