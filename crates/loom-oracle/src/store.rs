@@ -10,12 +10,14 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use crate::seal::{MasterKey, SealError, Sealer};
 
 mod codespaces;
+mod environments;
 mod git;
 mod models;
 mod skills;
 mod volumes;
 
 pub use codespaces::{ArchiveRow, CodespaceRow, HostRow, WorkspaceRow};
+pub use environments::EnvironmentRow;
 pub use git::{CredentialCheck, CredentialRow, PresetInput, PresetRow, ProviderRow};
 pub use models::{ModelAccountRow, NewModelAccount, NotesRow, SecretRow, SessionRow};
 pub use skills::SkillRow;
@@ -303,10 +305,21 @@ ALTER TABLE workspaces ADD COLUMN cpus INTEGER;
 ALTER TABLE workspaces ADD COLUMN memory_mib INTEGER;
 ",
     "",
+    "
+CREATE TABLE environments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    data TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+ALTER TABLE workspaces ADD COLUMN environment INTEGER REFERENCES environments (id);
+",
 ];
 
 const SKILLS_MIGRATION: usize = 10;
 const VOLUMES_HOST_MIGRATION: usize = 13;
+const ENVIRONMENTS_MIGRATION: usize = 14;
 
 const KEY_CHECK: &str = "master_key_check";
 
@@ -838,6 +851,9 @@ fn migrate(conn: &mut Connection) -> StoreResult<()> {
         if index == VOLUMES_HOST_MIGRATION {
             volumes::scope_volumes_to_hosts(&tx)?;
         }
+        if index == ENVIRONMENTS_MIGRATION {
+            environments::split_host_environments(&tx)?;
+        }
         tx.pragma_update(None, "user_version", index as i64 + 1)?;
         tx.commit()?;
     }
@@ -1005,6 +1021,83 @@ mod tests {
             Store::setup(ambiguous),
             Err(StoreError::Conflict(_))
         ));
+    }
+
+    #[test]
+    fn migration_moves_host_environments_to_named_environments() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        let tx = conn.transaction().unwrap();
+        for (index, migration) in MIGRATIONS[..ENVIRONMENTS_MIGRATION].iter().enumerate() {
+            tx.execute_batch(migration).unwrap();
+            if index == SKILLS_MIGRATION {
+                skills::move_preset_files(&tx).unwrap();
+            }
+            if index == VOLUMES_HOST_MIGRATION {
+                volumes::scope_volumes_to_hosts(&tx).unwrap();
+            }
+        }
+        tx.pragma_update(None, "user_version", ENVIRONMENTS_MIGRATION as i64)
+            .unwrap();
+        tx.execute_batch(
+            "INSERT INTO peers (id, role, label, pubkey, added_at) VALUES
+                 (1, 'host', 'box', zeroblob(32), 0),
+                 (2, 'host', 'plain', randomblob(32), 0);
+             INSERT INTO hosts (peer, environment) VALUES
+                 (1, '{\"base_image\":\"images:debian/13\",\"setup_script\":\"apt-get update\",\"variables\":{\"HTTP_PROXY\":\"http://proxy:3128\"},\"ca_certificates\":[\"-----BEGIN CERTIFICATE-----\\nAA\\n-----END CERTIFICATE-----\\n\"],\"docker\":{\"registry_mirrors\":[\"https://mirror.example\"]}}'),
+                 (2, '{\"docker\":{\"registry_mirrors\":[\"https://mirror2.example\"]}}');
+             INSERT INTO workspaces (id, name, host, created_at) VALUES
+                 (1, 'acme', 1, 1),
+                 (2, 'beta', 2, 2);",
+        )
+        .unwrap();
+        tx.commit().unwrap();
+
+        let store = Store::setup(conn).unwrap();
+        let envs = store.environments().unwrap();
+        assert_eq!(envs.len(), 1);
+        assert_eq!(envs[0].name, "box");
+        assert_eq!(
+            envs[0].environment.base_image.as_deref(),
+            Some("images:debian/13")
+        );
+        assert_eq!(
+            envs[0].environment.setup_script.as_deref(),
+            Some("apt-get update")
+        );
+        assert_eq!(
+            envs[0].environment.variables["HTTP_PROXY"],
+            "http://proxy:3128"
+        );
+
+        let box_host = store.host(1).unwrap().unwrap();
+        assert_eq!(box_host.environment.ca_certificates.len(), 1);
+        assert_eq!(
+            box_host.environment.docker.registry_mirrors,
+            ["https://mirror.example"]
+        );
+        let plain_host = store.host(2).unwrap().unwrap();
+        assert_eq!(
+            plain_host.environment.docker.registry_mirrors,
+            ["https://mirror2.example"]
+        );
+        assert_eq!(
+            store
+                .workspace_by_name("acme")
+                .unwrap()
+                .unwrap()
+                .environment_name
+                .as_deref(),
+            Some("box")
+        );
+        assert_eq!(
+            store
+                .workspace_by_name("beta")
+                .unwrap()
+                .unwrap()
+                .environment_name,
+            None
+        );
     }
 
     #[test]

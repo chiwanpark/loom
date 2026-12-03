@@ -6,17 +6,15 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::{ActiveTheme, Disableable, IconName, Sizable, h_flex, v_flex};
 use loom_client::oracle_proto::{
-    DockerSettings, Environment, Host, HostCheckStatus, HostLimits, Role, VolumeInput, VolumeKind,
-    valid_name,
+    DockerSettings, Host, HostCheckStatus, HostEnvironment, HostLimits, Role, VolumeInput,
+    VolumeKind, valid_name,
 };
 use loom_view_model::codespaces::{format_memory, parse_memory};
 use loom_view_model::settings::{
     age, check_problems, limit_duration_field, limits_line, parse_limit_count,
-    parse_limit_duration, parse_variables, split_certificates, usage_label, variables_text,
-    volume_label, volumes_on_host,
+    parse_limit_duration, split_certificates, usage_label, volume_label, volumes_on_host,
 };
 
-use super::editor::TextFile;
 use super::form::{self, Field};
 use super::{SettingsView, card, danger, detail, empty, header, now_unix, small_button, warning};
 use crate::ui::component_update;
@@ -60,11 +58,8 @@ fn report_details(host: &Host) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
-fn environment_line(environment: &Environment) -> String {
-    let mut parts = vec![match &environment.base_image {
-        Some(image) => format!("base image {image}"),
-        None => "the default base image".to_owned(),
-    }];
+fn host_environment_line(environment: &HostEnvironment) -> String {
+    let mut parts = Vec::new();
     let count = |n: usize, one: &str, many: &str| {
         if n == 1 {
             format!("1 {one}")
@@ -72,9 +67,6 @@ fn environment_line(environment: &Environment) -> String {
             format!("{n} {many}")
         }
     };
-    if !environment.variables.is_empty() {
-        parts.push(count(environment.variables.len(), "variable", "variables"));
-    }
     if !environment.ca_certificates.is_empty() {
         parts.push(count(
             environment.ca_certificates.len(),
@@ -89,14 +81,9 @@ fn environment_line(environment: &Environment) -> String {
             "registry mirrors",
         ));
     }
-    parts.push(match &environment.setup_script {
-        Some(script) => count(
-            script.lines().count(),
-            "line of setup script",
-            "lines of setup script",
-        ),
-        None => "no setup script".to_owned(),
-    });
+    if parts.is_empty() {
+        return "none".to_owned();
+    }
     parts.join(" · ")
 }
 
@@ -250,16 +237,8 @@ impl SettingsView {
         let current = host.environment.clone();
         form::open(
             format!("Environment of {name}"),
-            Some("The host builds a new codespace image after a change. The next codespace waits for the build.".to_owned()),
+            Some("CA certificates and Docker registry mirrors apply to every codespace image built on this host.".to_owned()),
             vec![
-                Field::text("Base image")
-                    .placeholder("images:debian/13")
-                    .value(current.base_image.clone().unwrap_or_default())
-                    .help("Empty for the default image of loom-host."),
-                Field::lines("Environment variables", 3)
-                    .placeholder("HTTP_PROXY=http://proxy.example.com:3128")
-                    .value(variables_text(&current))
-                    .help("One NAME=VALUE on each line, for example proxy settings."),
                 Field::lines("CA certificates", 3)
                     .placeholder("-----BEGIN CERTIFICATE-----")
                     .value(current.ca_certificates.join("\n")),
@@ -270,17 +249,10 @@ impl SettingsView {
             ],
             "Save",
             move |values, done, window, cx| {
-                let variables = match parse_variables(&values.lines(1)) {
-                    Ok(variables) => variables,
-                    Err(err) => return done.fail(err, window, cx),
-                };
-                let environment = Environment {
-                    base_image: values.optional(0),
-                    setup_script: current.setup_script.clone(),
-                    variables,
-                    ca_certificates: split_certificates(&values.raw(2)),
+                let environment = HostEnvironment {
+                    ca_certificates: split_certificates(&values.raw(0)),
                     docker: DockerSettings {
-                        registry_mirrors: values.lines(3),
+                        registry_mirrors: values.lines(1),
                     },
                 };
                 let host = name.clone();
@@ -383,69 +355,6 @@ impl SettingsView {
         );
     }
 
-    fn open_script(&mut self, host: &Host, window: &mut Window, cx: &mut Context<Self>) {
-        if self.scripts.contains_key(&host.name) {
-            return;
-        }
-        let script = host.environment.setup_script.clone().unwrap_or_default();
-        let file = TextFile::new("setup.sh", &script, window, cx);
-        self.scripts.insert(host.name.clone(), file);
-        cx.notify();
-    }
-
-    fn close_script(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let dirty = self.scripts.get(name).is_some_and(|f| f.is_dirty(cx));
-        if !dirty {
-            self.scripts.remove(name);
-            cx.notify();
-            return;
-        }
-        let name = name.to_owned();
-        self.confirm_then(
-            "Discard your changes?".to_owned(),
-            "The changes to the setup script are not saved.".to_owned(),
-            "Discard",
-            move |this, _, cx| {
-                this.scripts.remove(&name);
-                cx.notify();
-            },
-            window,
-            cx,
-        );
-    }
-
-    fn save_script(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(file) = self.scripts.get(&name) else {
-            return;
-        };
-        let text = file.text(cx);
-        let Some(host) = self.link.read(cx).hosts.iter().find(|h| h.name == name) else {
-            return;
-        };
-        let mut environment = host.environment.clone();
-        environment.setup_script = Some(text.clone()).filter(|t| !t.trim().is_empty());
-        let host = name.clone();
-        let task = self.call(cx, move |client| async move {
-            client.set_host_environment(&host, environment).await
-        });
-        self.act(
-            Some(format!("script:{name}")),
-            task,
-            move |this, _, window, cx| {
-                if let Some(file) = this.scripts.get_mut(&name) {
-                    file.saved = text;
-                }
-                notify::success(
-                    window,
-                    cx,
-                    "Saved the setup script. The next codespace builds a new image.",
-                );
-            },
-            window,
-            cx,
-        );
-    }
-
     fn toggle_host(&mut self, name: &str, cx: &mut Context<Self>) {
         if !self.expanded_hosts.remove(name) {
             self.expanded_hosts.insert(name.to_owned());
@@ -480,7 +389,6 @@ impl SettingsView {
                 )
                 .separator()
                 .item(PopupMenuItem::new("Environment…").on_click(action(Self::edit_environment)))
-                .item(PopupMenuItem::new("Setup script").on_click(action(Self::open_script)))
                 .item(PopupMenuItem::new("SSH destination…").on_click(action(Self::edit_ssh)))
                 .item(PopupMenuItem::new("Limits…").on_click(action(Self::edit_limits)))
                 .separator()
@@ -608,9 +516,6 @@ impl SettingsView {
                 ));
             }
         }
-        if let Some(script) = self.render_script(ix, &name, cx) {
-            el = el.child(script);
-        }
         el.into_any_element()
     }
 
@@ -631,8 +536,8 @@ impl SettingsView {
             None => "No SSH destination".to_owned(),
         });
         facts.push(format!(
-            "Environment: {}",
-            environment_line(&host.environment)
+            "Network and certificates: {}",
+            host_environment_line(&host.environment)
         ));
         let mut el = v_flex().gap_1().pt_1();
         for fact in facts {
@@ -753,49 +658,6 @@ impl SettingsView {
             );
         }
         el.into_any_element()
-    }
-
-    fn render_script(&self, ix: usize, name: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let file = self.scripts.get(name)?;
-        let dirty = file.is_dirty(cx);
-        let saving = self.is_busy(&format!("script:{name}"));
-        let (save, close) = (name.to_owned(), name.to_owned());
-        Some(
-            v_flex()
-                    .pt_2()
-                    .gap_1()
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .text_xs()
-                                    .child(if dirty { "setup.sh (changed)" } else { "setup.sh" }),
-                            )
-                            .child(
-                                small_button(SharedString::from(format!("save-script-{ix}")), "Save")
-                                    .primary()
-                                    .loading(saving)
-                                    .disabled(!dirty || saving)
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.save_script(save.clone(), window, cx)
-                                    })),
-                            )
-                            .child(
-                                small_button(SharedString::from(format!("close-script-{ix}")), "Close")
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.close_script(&close, window, cx)
-                                    })),
-                            ),
-                    )
-                    .child(file.render(320.))
-                    .child(detail(
-                        "The host runs this script as root in a new instance when it builds the codespace image.",
-                        cx,
-                    ))
-                .into_any_element(),
-        )
     }
 
     pub(super) fn render_hosts(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {

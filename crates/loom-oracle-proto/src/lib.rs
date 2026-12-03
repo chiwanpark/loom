@@ -84,12 +84,27 @@ pub enum Command {
     },
     SetHostEnvironment {
         name: String,
+        environment: HostEnvironment,
+    },
+    ListEnvironments,
+    SetEnvironment {
+        name: String,
         environment: Environment,
+    },
+    DeleteEnvironment {
+        name: String,
+    },
+    PrebuildEnvironment {
+        host: String,
+        #[serde(default)]
+        environment: Option<String>,
     },
     ListWorkspaces,
     CreateWorkspace {
         name: String,
         host: String,
+        #[serde(default)]
+        environment: Option<String>,
         repositories: Vec<Repository>,
         #[serde(default)]
         volumes: Vec<WorkspaceVolume>,
@@ -103,6 +118,8 @@ pub enum Command {
         name: String,
         #[serde(default)]
         host: Option<String>,
+        #[serde(default)]
+        environment: Option<String>,
         #[serde(default)]
         repositories: Option<Vec<Repository>>,
         #[serde(default)]
@@ -535,6 +552,12 @@ pub enum Event {
         host: Host,
     },
     HostRemoved {
+        name: String,
+    },
+    EnvironmentChanged {
+        environment: NamedEnvironment,
+    },
+    EnvironmentRemoved {
         name: String,
     },
     WorkspaceChanged {

@@ -400,6 +400,18 @@ impl Host {
                 tracing::info!(%volume, "deleted a volume");
                 Ok(Value::Object(Default::default()))
             }
+            HostCall::PrebuildImage(request) => {
+                let result = self
+                    .driver
+                    .prebuild_image(
+                        &self.oracle.host_id,
+                        &request.environment,
+                        &request.keep_environments,
+                    )
+                    .await
+                    .map_err(internal)?;
+                to_value(result)
+            }
             HostCall::Check { docker } => {
                 tracing::info!(docker, "checking the host for the oracle");
                 to_value(HostChecks {

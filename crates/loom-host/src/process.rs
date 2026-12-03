@@ -294,7 +294,7 @@ impl Driver for ProcessDriver {
                 .map(|mount| mount.name)
                 .collect(),
             agent: Some(agent.path.clone()),
-            environment: request.environment.variables.clone(),
+            environment: request.environment.environment.variables.clone(),
         };
         progress.step("start");
         self.spawn(&mut file, &agent.path)
@@ -533,7 +533,7 @@ impl Driver for ProcessDriver {
 
 #[cfg(test)]
 mod tests {
-    use loom_client::oracle_proto::Environment;
+    use loom_client::oracle_proto::InstanceEnvironment;
     use loom_config::HostUser;
 
     use super::*;
@@ -544,7 +544,7 @@ mod tests {
             instance: format!("loom-{id}"),
             cpus: 1,
             memory_mib: 512,
-            environment: Environment::default(),
+            environment: InstanceEnvironment::default(),
             bootstrap: Bootstrap {
                 link: "loom+ws://127.0.0.1:1/x".into(),
                 codespace: id.into(),
@@ -552,6 +552,7 @@ mod tests {
             },
             agent_version: None,
             volumes: Vec::new(),
+            keep_environments: Vec::new(),
         }
     }
 

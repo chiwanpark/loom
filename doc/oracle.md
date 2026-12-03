@@ -362,6 +362,10 @@ Commands of devices:
 | `list_hosts` | | `hosts` |
 | `remove_host` | `name` | |
 | `set_host_environment` | `name`, `environment` | `host` |
+| `list_environments` | | `environments` |
+| `set_environment` | `name`, `environment` | `environment` |
+| `delete_environment` | `name` | |
+| `prebuild_environment` | `host`, optional `environment` | `hash`, `built` |
 | `set_host_ssh` | `name`, optional `destination` | `host` |
 | `check_host` | `name`, optional `docker` | `host` with `checks` and `checked_at` |
 | `update_oracle` | `version` | `version`. The oracle installs the release of `version` and restarts. See [Oracle, hosts, and agents](install.md#oracle-hosts-and-agents). |
@@ -394,8 +398,8 @@ Commands of devices:
 | `search_repositories` | `provider`, `query` | `repositories`, `more`, `errors` |
 | `list_branches` | `provider`, `owner`, `repository` | `branches`, `default_branch`, `more` |
 | `list_workspaces` | | `workspaces` |
-| `create_workspace` | `name`, `host`, `repositories` (each with `url`, optional `provider`, `directory`, and `base_branch`), optional `volumes` and `defaults` | `workspace` |
-| `update_workspace` | `name`, optional `host`, `repositories`, `volumes`, and `defaults` | `workspace` |
+| `create_workspace` | `name`, `host`, optional `environment`, `repositories` (each with `url`, optional `provider`, `directory`, and `base_branch`), optional `volumes` and `defaults` | `workspace` |
+| `update_workspace` | `name`, optional `host`, `environment`, `repositories`, `volumes`, and `defaults` | `workspace` |
 | `delete_workspace` | `name` | |
 | `list_volumes` | | `volumes` |
 | `create_volume` | `host`, `name`, `kind` (`incus` or `directory`), optional `size_mib` or `path` | `volume` |
@@ -405,7 +409,7 @@ Commands of devices:
 | `codespace_warnings` | `workspace`, optional `preset` | `warnings`: the warnings that `create_codespace` gives for this workspace and preset |
 | `close_codespace` | `id` | `codespace` |
 
-The environment of a host has `base_image`, `setup_script`, `variables`, `ca_certificates`, and `docker.registry_mirrors`. All are optional.
+A named environment has `base_image`, `setup_script`, and `variables`. The environment of a host has `ca_certificates` and `docker.registry_mirrors`. All are optional.
 
 The `defaults` of a workspace have optional `preset`, `cpus`, and `memory_mib`. In `update_workspace`, `defaults` replaces all three values. Without `defaults`, the workspace keeps its defaults.
 
@@ -426,6 +430,7 @@ Calls to hosts:
 - `check_workspace` sends `providers` and `directories`. The reply has a result for each item and `volumes: true` if the host supports volume calls.
 - `provider_request` sends one API call to a provider.
 - `delete_volume` sends `volume`, the name of the custom volume to remove.
+- `prebuild_image` sends `environment` and `keep_environments`. The host builds the image if missing and replies with `hash` and `built`.
 - `check` sends `docker`. The reply has `checks`, each with `name`, `status` (`ok`, `warning`, or `failed`), and `detail`.
 - `volume_usage` sends `volumes`, the names of custom volumes. The reply has the used space of each volume.
 - `update` sends `version`. The host installs `loom-host` of this release, and also `loom-agent` if `agent.path` is in the directory of `loom-host`. It replies with `version` and then restarts.

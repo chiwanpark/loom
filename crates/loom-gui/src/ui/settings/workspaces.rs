@@ -27,6 +27,7 @@ pub struct WorkspaceDraft {
     pub name: String,
     pub name_input: Option<Entity<InputState>>,
     pub host: String,
+    pub environment: Option<String>,
     pub repositories: Vec<Repository>,
     pub volumes: Vec<WorkspaceVolume>,
     pub preset: Option<String>,
@@ -90,6 +91,7 @@ impl WorkspaceDraft {
         match &self.original {
             Some(w) => {
                 w.host != self.host
+                    || w.environment != self.environment
                     || w.repositories != self.repositories
                     || w.volumes != self.volumes
                     || self.defaults_changed(cx)
@@ -98,6 +100,7 @@ impl WorkspaceDraft {
                 !self.repositories.is_empty()
                     || !self.volumes.is_empty()
                     || !self.typed_name(cx).is_empty()
+                    || self.environment.is_some()
                     || self.defaults_changed(cx)
             }
         }
@@ -391,6 +394,7 @@ impl SettingsView {
                 .unwrap_or_default(),
             name_input,
             host,
+            environment: original.as_ref().and_then(|w| w.environment.clone()),
             repositories: original
                 .as_ref()
                 .map(|w| w.repositories.clone())
@@ -497,18 +501,27 @@ impl SettingsView {
             Err(error) => return notify::error(window, cx, error),
         };
         let host = draft.host.clone();
+        let environment = draft.environment.clone();
         let (repositories, volumes) = (draft.repositories.clone(), draft.volumes.clone());
         let workspace = name.clone();
         let task = self.call(cx, move |client| async move {
             if new {
                 client
-                    .create_workspace_with(&workspace, &host, repositories, volumes, defaults)
+                    .create_workspace_in(
+                        &workspace,
+                        &host,
+                        environment.as_deref(),
+                        repositories,
+                        volumes,
+                        defaults,
+                    )
                     .await
             } else {
                 client
-                    .update_workspace_with(
+                    .update_workspace_in(
                         &workspace,
                         Some(&host),
+                        Some(environment.as_deref()),
                         Some(repositories),
                         Some(volumes),
                         Some(defaults),
@@ -679,10 +692,20 @@ impl SettingsView {
             .iter()
             .map(|h| (h.name.clone(), h.connected))
             .collect();
+        let environments: Vec<String> = self
+            .link
+            .read(cx)
+            .config
+            .environments
+            .iter()
+            .map(|e| e.name.clone())
+            .collect();
         let saving = self.is_busy("save-workspace");
         let new = draft.is_new();
         let current = draft.host.clone();
+        let current_env = draft.environment.clone();
         let this = cx.entity().downgrade();
+        let env_this = this.clone();
         let mut el = card(cx)
             .debug_selector(|| "settings-workspace-editor".into())
             .child(
@@ -745,6 +768,52 @@ impl SettingsView {
                                                 draft_update(&this, cx, |draft| draft.host = picked)
                                             },
                                         ),
+                                    );
+                                }
+                                menu
+                            }),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().w_24().text_sm().child("Environment"))
+                    .child(
+                        Button::new("workspace-environment")
+                            .outline()
+                            .xsmall()
+                            .label(
+                                current_env
+                                    .clone()
+                                    .unwrap_or_else(|| "Default image".to_owned()),
+                            )
+                            .dropdown_menu(move |mut menu, _, _| {
+                                let this_none = env_this.clone();
+                                menu = menu.item(
+                                    PopupMenuItem::new("Default image")
+                                        .checked(current_env.is_none())
+                                        .on_click(
+                                            move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                                                draft_update(&this_none, cx, |draft| {
+                                                    draft.environment = None
+                                                })
+                                            },
+                                        ),
+                                );
+                                for env in &environments {
+                                    let this = env_this.clone();
+                                    let picked = env.clone();
+                                    menu = menu.item(
+                                        PopupMenuItem::new(env.clone())
+                                            .checked(current_env.as_deref() == Some(env.as_str()))
+                                            .on_click(
+                                                move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                                                    let picked = picked.clone();
+                                                    draft_update(&this, cx, |draft| {
+                                                        draft.environment = Some(picked)
+                                                    })
+                                                },
+                                            ),
                                     );
                                 }
                                 menu
@@ -992,11 +1061,15 @@ impl SettingsView {
                         ),
                 )
                 .child(detail(
-                    format!(
-                        "host {} · {open} open codespaces · made {}",
-                        workspace.host,
-                        age(now, workspace.created_at)
-                    ),
+                    {
+                        let mut parts = vec![format!("host {}", workspace.host)];
+                        if let Some(env) = &workspace.environment {
+                            parts.push(format!("environment {env}"));
+                        }
+                        parts.push(format!("{open} open codespaces"));
+                        parts.push(format!("made {}", age(now, workspace.created_at)));
+                        parts.join(" · ")
+                    },
                     cx,
                 ));
             if !online {

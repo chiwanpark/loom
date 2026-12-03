@@ -5,8 +5,8 @@ use gpui::{AsyncApp, Context, EventEmitter, Task};
 use loom_client::OracleClient;
 use loom_client::oracle_proto::{
     Codespace, CodespaceSession, CodespaceState, Device, ErrorCode, Event, GitCredential,
-    GitProvider, Host, ModelAccount, Pairing, Preset, SecretInfo, SessionSummary, Skill, Volume,
-    Workspace,
+    GitProvider, Host, ModelAccount, NamedEnvironment, Pairing, Preset, SecretInfo, SessionSummary,
+    Skill, Volume, Workspace,
 };
 use loom_config::HostEntry;
 use loom_view_model::codespaces::is_listed;
@@ -54,6 +54,7 @@ pub struct ConfigLists {
     pub secrets: Vec<SecretInfo>,
     pub volumes: Vec<Volume>,
     pub skills: Vec<Skill>,
+    pub environments: Vec<NamedEnvironment>,
     pub skills_supported: bool,
     pub me: Option<u64>,
 }
@@ -295,6 +296,7 @@ impl OracleLink {
         config.secrets.sort_by(|a, b| a.name.cmp(&b.name));
         config.volumes.sort_by(|a, b| a.name.cmp(&b.name));
         config.skills.sort_by(|a, b| a.name.cmp(&b.name));
+        config.environments.sort_by(|a, b| a.name.cmp(&b.name));
     }
 
     pub fn upsert_codespace(&mut self, codespace: Codespace, cx: &mut Context<Self>) {
@@ -343,6 +345,14 @@ impl OracleLink {
             Event::PresetRemoved { name } => self.presets.retain(|p| p.name != name),
             Event::HostChanged { host } => upsert(&mut self.hosts, host, |a, b| a.name == b.name),
             Event::HostRemoved { name } => self.hosts.retain(|h| h.name != name),
+            Event::EnvironmentChanged { environment } => {
+                upsert(&mut self.config.environments, environment, |a, b| {
+                    a.name == b.name
+                })
+            }
+            Event::EnvironmentRemoved { name } => {
+                self.config.environments.retain(|e| e.name != name)
+            }
             Event::DeviceChanged { device } => {
                 upsert(&mut self.config.devices, device, |a, b| a.id == b.id)
             }
@@ -443,6 +453,7 @@ async fn load(client: &OracleClient) -> Result<Lists, String> {
             secrets: client.secrets().await.map_err(text)?,
             volumes: client.volumes().await.map_err(text)?,
             skills,
+            environments: client.environments().await.map_err(text)?,
             skills_supported,
             me: Some(client.hello().peer.id),
         },

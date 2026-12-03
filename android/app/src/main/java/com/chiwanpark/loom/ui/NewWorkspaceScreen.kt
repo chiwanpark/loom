@@ -88,6 +88,8 @@ fun NewWorkspaceScreen(app: LoomApplication, oracle: OracleLink) {
     var editing by remember { mutableStateOf<Int?>(null) }
     var addingVolume by remember { mutableStateOf(false) }
     var hostMenu by remember { mutableStateOf(false) }
+    var environment by remember { mutableStateOf<String?>(null) }
+    var environmentMenu by remember { mutableStateOf(false) }
     var preset by remember { mutableStateOf<String?>(null) }
     var presetMenu by remember { mutableStateOf(false) }
     var cpus by remember { mutableStateOf("") }
@@ -132,6 +134,7 @@ fun NewWorkspaceScreen(app: LoomApplication, oracle: OracleLink) {
                     NewWorkspaceRequest(
                         name = name,
                         host = chosen,
+                        environment = environment,
                         repositories = repositories.toList(),
                         volumes = volumes.toList(),
                         preset = preset,
@@ -233,6 +236,28 @@ fun NewWorkspaceScreen(app: LoomApplication, oracle: OracleLink) {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            if (loaded.environments.isNotEmpty()) {
+                Text("Environment", style = MaterialTheme.typography.titleSmall)
+                Box {
+                    OutlinedButton(onClick = { environmentMenu = true }) {
+                        Text(environment ?: "Default image")
+                    }
+                    DropdownMenu(expanded = environmentMenu, onDismissRequest = { environmentMenu = false }) {
+                        MenuEntry(
+                            "Default image",
+                            if (environment == null) LoomIcons.Check else LoomIcons.Circle,
+                            { environmentMenu = false },
+                        ) { environment = null }
+                        for (choice in loaded.environments) {
+                            MenuEntry(
+                                choice,
+                                if (choice == environment) LoomIcons.Check else LoomIcons.Circle,
+                                { environmentMenu = false },
+                            ) { environment = choice }
+                        }
+                    }
+                }
+            }
             HorizontalDivider()
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Volumes (optional)", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))

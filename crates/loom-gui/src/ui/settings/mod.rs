@@ -2,6 +2,7 @@ mod agent_form;
 mod audit;
 mod devices;
 mod editor;
+mod environments;
 mod form;
 mod git;
 mod hosts;
@@ -35,6 +36,7 @@ pub use form::{Done, Field, Values};
 pub enum Page {
     Devices,
     Hosts,
+    Environments,
     GitProviders,
     Models,
     Secrets,
@@ -45,9 +47,10 @@ pub enum Page {
 }
 
 impl Page {
-    pub const ALL: [Page; 9] = [
+    pub const ALL: [Page; 10] = [
         Page::Devices,
         Page::Hosts,
+        Page::Environments,
         Page::GitProviders,
         Page::Models,
         Page::Secrets,
@@ -61,6 +64,7 @@ impl Page {
         match self {
             Page::Devices => "Devices",
             Page::Hosts => "Hosts",
+            Page::Environments => "Environments",
             Page::GitProviders => "Git providers",
             Page::Models => "Models",
             Page::Secrets => "Secrets",
@@ -75,6 +79,7 @@ impl Page {
         match self {
             Page::Devices => IconName::MonitorSmartphone,
             Page::Hosts => IconName::Server,
+            Page::Environments => IconName::SlidersHorizontal,
             Page::GitProviders => IconName::GitFork,
             Page::Models => IconName::Bot,
             Page::Secrets => IconName::KeyRound,
@@ -89,6 +94,7 @@ impl Page {
         match self {
             Page::Devices => "settings-page-devices",
             Page::Hosts => "settings-page-hosts",
+            Page::Environments => "settings-page-environments",
             Page::GitProviders => "settings-page-git",
             Page::Models => "settings-page-models",
             Page::Secrets => "settings-page-secrets",
@@ -449,6 +455,7 @@ impl Render for SettingsView {
         let content = match self.page {
             Page::Devices => self.render_devices(window, cx),
             Page::Hosts => self.render_hosts(window, cx),
+            Page::Environments => self.render_environments(window, cx),
             Page::GitProviders => self.render_git(window, cx),
             Page::Models => self.render_models(window, cx),
             Page::Secrets => self.render_secrets(window, cx),

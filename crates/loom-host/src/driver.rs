@@ -1,7 +1,9 @@
 use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
-use loom_client::oracle_proto::{CreateInstance, InstanceReport, VolumeUsage};
+use loom_client::oracle_proto::{
+    CreateInstance, InstanceEnvironment, InstanceReport, PrebuildResult, VolumeUsage,
+};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
 
@@ -111,6 +113,16 @@ pub trait Driver: Send + Sync {
     async fn delete_volume(&self, oracle: &str, volume: &str) -> anyhow::Result<()>;
 
     async fn volume_usage(&self, oracle: &str, volumes: &[String]) -> Vec<VolumeUsage>;
+
+    async fn prebuild_image(
+        &self,
+        oracle: &str,
+        environment: &InstanceEnvironment,
+        keep_environments: &[InstanceEnvironment],
+    ) -> anyhow::Result<PrebuildResult> {
+        let _ = (oracle, environment, keep_environments);
+        Ok(PrebuildResult::default())
+    }
 
     async fn copy_sessions(
         &self,

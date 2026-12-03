@@ -109,15 +109,15 @@ For development builds, set `agent.path` to a local `loom-agent` binary.
 
 ## The codespace image
 
-The `incus` driver builds an image for the codespaces of the host. It builds a new image when the environment of the host changes, and deletes the old images of the oracle after the build.
+The `incus` driver builds an image for each combination of workspace environment and host network settings. It builds a new image when the environment or host settings change, and keeps images that workspaces on the host still use.
 
 1. It starts a container from the base image. The default is `images:debian/13`. The base image can be `images:<alias>`, `ubuntu:<alias>`, or the alias of a local image. It must be Debian or Ubuntu.
 2. It puts the environment variables into `/etc/loom/environment`, the CA certificates into `/usr/local/share/ca-certificates/`, and the registry mirrors into `/etc/docker/daemon.json`.
 3. It runs the base script as root. The script installs Git, the GitHub CLI, curl, sudo, and Docker CE. It makes the user `dev` (UID 1000) with sudo and the `docker` group, and the directory `/workspaces`.
-4. It runs the setup script of the host as root, if there is one.
+4. It runs the setup script of the environment as root, if there is one.
 5. It stops the container and publishes it as `loom-image-<hash>`, with zstd compression if Incus can use it.
 
-Set the environment on the **Hosts** page of the oracle settings in the desktop client. The first codespace after a change waits for the build. On a test host with the `dir` pool, the first codespace took 50 seconds with the build. On the test hosts, a codespace from an existing image took 4 to 6 seconds.
+Define environments on the **Environments** page of the oracle settings in the desktop client, and select one in each workspace. You can prebuild an image on a host with **Prebuild…** before launching a codespace. Otherwise, the first codespace after a change waits for the build. On a test host with the `dir` pool, the first codespace took 50 seconds with the build. On the test hosts, a codespace from an existing image took 4 to 6 seconds.
 
 `loom-host check --docker` starts a test container from the newest image, and runs `docker run hello-world` in it.
 
@@ -290,7 +290,7 @@ The script gets the environment of the agent and the secrets of the preset. It c
 
 If the script fails, the codespace does not fail, so that you can examine the problem in it. The progress of the codespace shows the failure. The output of the script of each repository is in `~/.local/share/loom/setup/<directory>.log` in the codespace.
 
-Loom does not read `devcontainer.json`. The base image and the setup script of the host set the environment.
+Loom does not read `devcontainer.json`. The base image and the setup script of the environment set the environment.
 
 ## Git in a codespace
 

@@ -289,6 +289,7 @@ async fn the_app_makes_a_workspace() {
     let request = |name: &str, path: &str| NewWorkspaceRequest {
         name: name.into(),
         host: "box".into(),
+        environment: None,
         repositories: vec![WorkspaceRepository {
             url: "https://git.acme.test/acme/web.git".into(),
             provider: Some("acme".into()),

@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -6,8 +7,9 @@ use base64::engine::general_purpose::STANDARD;
 use bytes::Bytes;
 use loom_client::oracle_proto::{
     AgentAddress, ArchiveFile, Codespace, CodespaceConnection, CodespaceMetrics, CodespaceState,
-    ErrorCode, Event, HostCall, HostLimits, HostReport, InstanceReport, OracleError, Repository,
-    Role, SavedNotes, SessionSummary, SharedNotes, WorkspaceDefaults, ssh_command,
+    Environment, ErrorCode, Event, HostCall, HostEnvironment, HostLimits, HostReport,
+    InstanceReport, OracleError, Repository, Role, SavedNotes, SessionSummary, SharedNotes,
+    WorkspaceDefaults, ssh_command,
 };
 use loom_client::{
     ClientError, ClientIdentity, NewCodespace, OracleCalls, OracleClient, OracleEndpoint,
@@ -1912,5 +1914,94 @@ async fn codespaces_save_their_notes_before_they_stop_or_close() {
     .await;
     wait_codespace(&laptop, &created.id, |c| c.state == CodespaceState::Closed).await;
     assert!(agent.bundle().await.is_err());
+    oracle.shutdown.cancel();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn workspaces_combine_named_environments_and_host_settings_and_prebuild() {
+    let oracle = start_oracle().await;
+    let (laptop, mut events) = oracle.device("laptop").await;
+    let link = laptop.create_host_pairing(None).await.unwrap();
+    let host_key = ClientIdentity::generate().unwrap();
+    let endpoint = pair_oracle(&link.link, &host_key, "box", None)
+        .await
+        .unwrap();
+    let (host, _host_events, mut calls) =
+        OracleClient::connect_with_calls(&endpoint, &host_key, "test-host")
+            .await
+            .unwrap();
+    host.host_report(HostReport::default()).await.unwrap();
+    laptop.subscribe().await.unwrap();
+
+    let mut host_env = HostEnvironment::default();
+    host_env
+        .docker
+        .registry_mirrors
+        .push("https://mirror.example".into());
+    laptop
+        .set_host_environment("box", host_env.clone())
+        .await
+        .unwrap();
+
+    let rust = Environment {
+        base_image: Some("images:debian/13".into()),
+        setup_script: Some("apt-get update".into()),
+        variables: BTreeMap::from([("RUSTUP_HOME".into(), "/usr/local/rustup".into())]),
+    };
+    let saved = laptop.set_environment("rust", rust.clone()).await.unwrap();
+    assert_eq!(saved.environment, rust);
+    assert_eq!(laptop.environments().await.unwrap().len(), 1);
+
+    let repository = Repository {
+        url: "https://github.com/acme/server.git".into(),
+        provider: None,
+        directory: None,
+        base_branch: None,
+    };
+    let ws = laptop
+        .create_workspace_in(
+            "acme",
+            "box",
+            Some("rust"),
+            vec![repository],
+            Vec::new(),
+            WorkspaceDefaults::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ws.environment.as_deref(), Some("rust"));
+
+    assert_eq!(
+        code(laptop.delete_environment("rust").await.unwrap_err()),
+        ErrorCode::Conflict
+    );
+
+    let prebuild = tokio::spawn({
+        let laptop = laptop.clone();
+        async move { laptop.prebuild_environment("box", Some("rust")).await }
+    });
+    let (call_id, call) = next_call(&mut calls).await;
+    let HostCall::PrebuildImage(req) = call else {
+        panic!("expected prebuild call, got {call:?}");
+    };
+    assert_eq!(req.environment.environment, rust);
+    assert_eq!(req.environment.docker, host_env.docker);
+    assert_eq!(req.keep_environments.len(), 1);
+    host.reply(
+        call_id,
+        Ok(serde_json::json!({"hash": "abcd1234", "built": true})),
+    )
+    .await
+    .unwrap();
+    let result = prebuild.await.unwrap().unwrap();
+    assert_eq!(result.hash, "abcd1234");
+    assert!(result.built);
+
+    laptop
+        .update_workspace_in("acme", None, Some(None), None, None, None)
+        .await
+        .unwrap();
+    laptop.delete_environment("rust").await.unwrap();
+    let _ = events.try_recv();
     oracle.shutdown.cancel();
 }

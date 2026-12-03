@@ -5,8 +5,8 @@ use std::time::Duration;
 use anyhow::{Context, bail};
 use async_trait::async_trait;
 use loom_client::oracle_proto::{
-    Bootstrap, CreateInstance, Environment, InstanceReport, InstanceVolume, VolumeKind,
-    VolumeUsage, valid_archive_file,
+    Bootstrap, CreateInstance, InstanceEnvironment, InstanceReport, InstanceVolume, PrebuildResult,
+    VolumeKind, VolumeUsage, valid_archive_file,
 };
 use loom_config::HostRules;
 use loom_incus::{Exec, FileOwner, Incus, IncusError, Instance, Project, StateAction, StoragePool};
@@ -166,7 +166,7 @@ pub fn image_source(base: &str) -> anyhow::Result<Value> {
     }
 }
 
-pub fn environment_hash(environment: &Environment) -> String {
+pub fn environment_hash(environment: &InstanceEnvironment) -> String {
     let input = json!({
         "format": 2,
         "base_script": BASE_SCRIPT,
@@ -176,8 +176,9 @@ pub fn environment_hash(environment: &Environment) -> String {
     digest.iter().take(8).map(|b| format!("{b:02x}")).collect()
 }
 
-pub fn environment_file(environment: &Environment) -> String {
+pub fn environment_file(environment: &InstanceEnvironment) -> String {
     environment
+        .environment
         .variables
         .iter()
         .map(|(name, value)| {
@@ -187,7 +188,7 @@ pub fn environment_file(environment: &Environment) -> String {
         .collect()
 }
 
-fn script_env(environment: &Environment) -> BTreeMap<String, String> {
+fn script_env(environment: &InstanceEnvironment) -> BTreeMap<String, String> {
     let mut env = BTreeMap::from([
         ("PATH".to_owned(), PATH.to_owned()),
         ("HOME".to_owned(), "/root".to_owned()),
@@ -195,7 +196,7 @@ fn script_env(environment: &Environment) -> BTreeMap<String, String> {
         ("LANG".to_owned(), "C.UTF-8".to_owned()),
         ("DEBIAN_FRONTEND".to_owned(), "noninteractive".to_owned()),
     ]);
-    env.extend(environment.variables.clone());
+    env.extend(environment.environment.variables.clone());
     env
 }
 
@@ -395,7 +396,7 @@ impl IncusDriver {
         name: &str,
         path: &str,
         script: &str,
-        environment: &Environment,
+        environment: &InstanceEnvironment,
     ) -> anyhow::Result<()> {
         self.incus
             .push_file(
@@ -430,7 +431,7 @@ impl IncusDriver {
     async fn prepare_build(
         &self,
         name: &str,
-        environment: &Environment,
+        environment: &InstanceEnvironment,
         progress: &Progress,
     ) -> anyhow::Result<()> {
         let incus = &self.incus;
@@ -477,7 +478,7 @@ impl IncusDriver {
         progress.step("image: base script");
         self.run_script(name, "/root/loom-base.sh", BASE_SCRIPT, environment)
             .await?;
-        if let Some(script) = &environment.setup_script {
+        if let Some(script) = &environment.environment.setup_script {
             progress.step("image: setup script");
             self.run_script(name, "/root/loom-setup.sh", script, environment)
                 .await?;
@@ -520,10 +521,23 @@ impl IncusDriver {
 
     pub async fn ensure_image(
         &self,
-        environment: &Environment,
+        environment: &InstanceEnvironment,
+        keep_environments: &[InstanceEnvironment],
         oracle: &str,
         progress: &Progress,
     ) -> anyhow::Result<String> {
+        self.ensure_image_status(environment, keep_environments, oracle, progress)
+            .await
+            .map(|(alias, _)| alias)
+    }
+
+    async fn ensure_image_status(
+        &self,
+        environment: &InstanceEnvironment,
+        keep_environments: &[InstanceEnvironment],
+        oracle: &str,
+        progress: &Progress,
+    ) -> anyhow::Result<(String, bool)> {
         let hash = environment_hash(environment);
         let alias = format!("{IMAGE_PREFIX}{hash}");
         let _build = self.build.lock().await;
@@ -534,10 +548,11 @@ impl IncusDriver {
             .map_err(incus_error)?
             .is_some()
         {
-            return Ok(alias);
+            return Ok((alias, false));
         }
         progress.step("image");
         let base = environment
+            .environment
             .base_image
             .as_deref()
             .unwrap_or(DEFAULT_BASE_IMAGE);
@@ -588,16 +603,20 @@ impl IncusDriver {
         }
         let fingerprint = built.context("cannot build the codespace image")?;
         tracing::info!(%alias, %fingerprint, "built the codespace image");
+        let keep_aliases: std::collections::BTreeSet<String> = keep_environments
+            .iter()
+            .map(|env| format!("{IMAGE_PREFIX}{}", environment_hash(env)))
+            .chain(std::iter::once(alias.clone()))
+            .collect();
         match self.incus.images().await {
             Ok(images) => {
                 for image in images {
                     let old = image.properties.get(PROPERTY_ORACLE).map(String::as_str)
                         == Some(oracle)
                         && image.fingerprint != fingerprint
-                        && image
-                            .aliases
-                            .iter()
-                            .all(|a| a.name.starts_with(IMAGE_PREFIX));
+                        && image.aliases.iter().all(|a| {
+                            a.name.starts_with(IMAGE_PREFIX) && !keep_aliases.contains(&a.name)
+                        });
                     if old && let Err(err) = self.incus.delete_image(&image.fingerprint).await {
                         tracing::warn!(error = %err, "cannot delete an old codespace image");
                     }
@@ -605,7 +624,7 @@ impl IncusDriver {
             }
             Err(err) => tracing::warn!(error = %err, "cannot list the images"),
         }
-        Ok(alias)
+        Ok((alias, true))
     }
 
     fn volume_keys(&self) -> BTreeMap<String, String> {
@@ -859,7 +878,7 @@ impl IncusDriver {
                 docker info --format '{{.ServerVersion}} {{.Driver}}' && docker run --rm hello-world >/dev/null && echo hello-world";
             let exec = Exec {
                 command: vec!["/bin/sh".into(), "-c".into(), script.into()],
-                environment: script_env(&Environment::default()),
+                environment: script_env(&InstanceEnvironment::default()),
                 ..Exec::default()
             };
             let output = self
@@ -934,7 +953,12 @@ impl Driver for IncusDriver {
         }
         let volumes = prepare_mounts(&self.rules, self.local(), &request.volumes)?;
         let alias = self
-            .ensure_image(&request.environment, oracle, progress)
+            .ensure_image(
+                &request.environment,
+                &request.keep_environments,
+                oracle,
+                progress,
+            )
             .await?;
         let devices = self.devices(&volumes)?;
         let volume_guard = self.volumes.lock().await;
@@ -1201,6 +1225,21 @@ impl Driver for IncusDriver {
             .with_context(|| format!("cannot delete the storage volume {name}"))
     }
 
+    async fn prebuild_image(
+        &self,
+        oracle: &str,
+        environment: &InstanceEnvironment,
+        keep_environments: &[InstanceEnvironment],
+    ) -> anyhow::Result<PrebuildResult> {
+        let (_, built) = self
+            .ensure_image_status(environment, keep_environments, oracle, &Progress::none())
+            .await?;
+        Ok(PrebuildResult {
+            hash: environment_hash(environment),
+            built,
+        })
+    }
+
     async fn copy_sessions(
         &self,
         oracle: &str,
@@ -1409,11 +1448,12 @@ mod tests {
 
     #[test]
     fn the_image_changes_with_the_environment() {
-        let mut environment = Environment::default();
+        let mut environment = InstanceEnvironment::default();
         let first = environment_hash(&environment);
         assert_eq!(first.len(), 16);
         assert_eq!(environment_hash(&environment), first);
         environment
+            .environment
             .variables
             .insert("HTTP_PROXY".into(), "http://proxy:3128".into());
         assert_ne!(environment_hash(&environment), first);
@@ -1422,6 +1462,7 @@ mod tests {
             "HTTP_PROXY=\"http://proxy:3128\"\n"
         );
         environment
+            .environment
             .variables
             .insert("Q".into(), "a \"b\" \\c".into());
         assert!(environment_file(&environment).contains("Q=\"a \\\"b\\\" \\\\c\"\n"));

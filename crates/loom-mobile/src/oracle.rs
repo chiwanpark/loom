@@ -260,6 +260,7 @@ pub struct HostVolume {
 pub struct NewWorkspaceForm {
     pub hosts: Vec<OracleHost>,
     pub host: Option<String>,
+    pub environments: Vec<String>,
     pub providers: Vec<String>,
     pub volumes: Vec<HostVolume>,
     pub presets: Vec<String>,
@@ -300,6 +301,7 @@ pub struct WorkspaceMount {
 pub struct NewWorkspaceRequest {
     pub name: String,
     pub host: String,
+    pub environment: Option<String>,
     pub repositories: Vec<WorkspaceRepository>,
     pub volumes: Vec<WorkspaceMount>,
     pub preset: Option<String>,
@@ -1024,9 +1026,11 @@ impl OracleConnection {
         run(async move {
             let providers = client.git_providers().await.map_err(oracle_error)?;
             let volumes = client.volumes().await.map_err(oracle_error)?;
+            let environments = client.environments().await.map_err(oracle_error)?;
             Ok(NewWorkspaceForm {
                 hosts,
                 host,
+                environments: environments.into_iter().map(|e| e.name).collect(),
                 providers: providers.into_iter().map(|p| p.name).collect(),
                 volumes: volumes
                     .into_iter()
@@ -1145,9 +1149,17 @@ impl OracleConnection {
         };
         let client = self.shared.client()?;
         let shared = self.shared.clone();
+        let environment = trimmed(request.environment);
         run(async move {
             let workspace = client
-                .create_workspace_with(&name, &request.host, repositories, volumes, defaults)
+                .create_workspace_in(
+                    &name,
+                    &request.host,
+                    environment.as_deref(),
+                    repositories,
+                    volumes,
+                    defaults,
+                )
                 .await
                 .map_err(oracle_error)?;
             let mut state = shared.lock();
