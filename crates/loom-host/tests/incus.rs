@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use loom_client::oracle_proto::{
-    Bootstrap, CreateInstance, Environment, InstanceVolume, VolumeKind,
+    Bootstrap, CreateInstance, Environment, InstanceEnvironment, InstanceVolume, VolumeKind,
 };
 use loom_config::{AclAction, HostRules, HostUser, NetworkRules};
 use loom_host::{
@@ -13,7 +13,7 @@ use tokio::sync::mpsc;
 
 const ORACLE: &str = "oracle-1";
 
-fn request(id: &str, environment: Environment) -> CreateInstance {
+fn request(id: &str, environment: InstanceEnvironment) -> CreateInstance {
     CreateInstance {
         codespace: id.into(),
         instance: format!("loom-{id}"),
@@ -27,6 +27,7 @@ fn request(id: &str, environment: Environment) -> CreateInstance {
         },
         agent_version: None,
         volumes: Vec::new(),
+        keep_environments: Vec::new(),
     }
 }
 
@@ -66,11 +67,12 @@ async fn codespaces_are_instances_of_a_built_image() {
     assert_eq!((report.cpus, report.memory_mib), (8, 16 * 1024));
     assert_eq!(report.storage_driver.as_deref(), Some("dir"));
 
-    let mut environment = Environment::default();
+    let mut environment = InstanceEnvironment::default();
     environment
+        .environment
         .variables
         .insert("HTTP_PROXY".into(), "http://proxy:3128".into());
-    environment.setup_script = Some("echo setup".into());
+    environment.environment.setup_script = Some("echo setup".into());
     environment.docker.registry_mirrors = vec!["https://mirror.example.com".into()];
     let (progress, mut rx) = steps();
     driver
@@ -247,14 +249,24 @@ async fn codespaces_are_instances_of_a_built_image() {
             .is_err()
     );
 
-    environment.setup_script = None;
+    let first_environment = environment.clone();
+    environment.environment.setup_script = None;
+    let mut keep_req = request("c3", environment.clone());
+    keep_req.keep_environments = vec![first_environment.clone()];
     driver
-        .create(
-            &request("c3", environment.clone()),
-            ORACLE,
-            &agent,
-            &Progress::none(),
-        )
+        .create(&keep_req, ORACLE, &agent, &Progress::none())
+        .await
+        .unwrap();
+    {
+        let state = fake.state();
+        assert_eq!(state.images.len(), 2);
+    }
+
+    let mut drop_req = request("c4", environment.clone());
+    drop_req.environment.environment.base_image = None;
+    drop_req.environment.environment.variables.clear();
+    driver
+        .create(&drop_req, ORACLE, &agent, &Progress::none())
         .await
         .unwrap();
     {
@@ -262,7 +274,7 @@ async fn codespaces_are_instances_of_a_built_image() {
         assert_eq!(state.images.len(), 1);
         assert_eq!(
             state.images[0].aliases[0].name,
-            format!("{IMAGE_PREFIX}{}", environment_hash(&environment))
+            format!("{IMAGE_PREFIX}{}", environment_hash(&drop_req.environment))
         );
     }
 
@@ -270,7 +282,7 @@ async fn codespaces_are_instances_of_a_built_image() {
     driver.delete(ORACLE, "loom-c1").await.unwrap();
     driver.delete(ORACLE, "loom-c1").await.unwrap();
     assert!(driver.delete(ORACLE, "c1").await.is_err());
-    assert_eq!(driver.list(ORACLE).await.unwrap().len(), 2);
+    assert_eq!(driver.list(ORACLE).await.unwrap().len(), 3);
 
     let items = driver.check(false).await;
     let failed: Vec<_> = items
@@ -329,7 +341,7 @@ async fn network_rules_go_to_the_network_interface() {
     };
     driver
         .create(
-            &request("n1", Environment::default()),
+            &request("n1", InstanceEnvironment::default()),
             ORACLE,
             &agent,
             &Progress::none(),
@@ -386,9 +398,12 @@ async fn a_failed_setup_script_leaves_no_instance() {
         path: binary,
         version: None,
     };
-    let environment = Environment {
-        setup_script: Some("apt-get install -y missing".into()),
-        ..Environment::default()
+    let environment = InstanceEnvironment {
+        environment: Environment {
+            setup_script: Some("apt-get install -y missing".into()),
+            ..Environment::default()
+        },
+        ..InstanceEnvironment::default()
     };
     let err = driver
         .create(
@@ -458,7 +473,7 @@ async fn custom_volumes_are_created_once_and_survive_instance_deletion() {
         version: None,
     };
     let progress = Progress::none();
-    let mut first = request("c1", Environment::default());
+    let mut first = request("c1", InstanceEnvironment::default());
     first.volumes = vec![
         InstanceVolume {
             name: "cache".into(),
@@ -477,7 +492,7 @@ async fn custom_volumes_are_created_once_and_survive_instance_deletion() {
             read_only: true,
         },
     ];
-    let mut second = request("c2", Environment::default());
+    let mut second = request("c2", InstanceEnvironment::default());
     second.volumes = first.volumes.clone();
     second.volumes[0].read_only = true;
     let (a, b) = tokio::join!(
@@ -543,7 +558,7 @@ async fn custom_volumes_are_created_once_and_survive_instance_deletion() {
             .error
             .is_some()
     );
-    let mut wrong_owner = request("c3", Environment::default());
+    let mut wrong_owner = request("c3", InstanceEnvironment::default());
     wrong_owner.volumes = vec![first.volumes[0].clone()];
     assert!(
         format!(

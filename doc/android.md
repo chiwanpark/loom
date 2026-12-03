@@ -96,9 +96,10 @@ A progress screen shows the steps of the start. When the codespace is ready, pre
 3. Optional: add more repositories with **Add repository**. Tap a repository to set its directory in `/workspaces` and its base branch. Press **×** to remove a repository.
 4. Make sure that the name is correct. The app suggests a name from the first repository. A name has lowercase letters, digits, and dashes, and starts with a letter.
 5. Select the host. The codespaces of the workspace run on this host.
-6. Optional: press **Add volume** to mount a volume of the selected host at an absolute path in the codespace.
-7. Optional: under **Defaults**, select a preset and type the CPUs and the memory, for example `4 GiB`. A new codespace of the workspace starts with these values.
-8. Press **Create**.
+6. Optional: if the oracle has environments, select one.
+7. Optional: press **Add volume** to mount a volume of the selected host at an absolute path in the codespace.
+8. Optional: under **Defaults**, select a preset and type the CPUs and the memory, for example `4 GiB`. A new codespace of the workspace starts with these values.
+9. Press **Create**.
 
 The app then opens the **New codespace** screen for the new workspace.
 

@@ -11,16 +11,17 @@ use loom_oracle_proto::{
     AgentAddress, ArchivePage, ArchivedSession, ArchivedSessionPart, ArchivedSessions, AuditLog,
     Branches, Bundle, ClientHello, ClientMessage, Codespace, CodespaceConnection,
     CodespaceConnections, CodespaceMetrics, CodespaceResult, CodespaceSession, Codespaces, Command,
-    Device, DeviceResult, Devices, Empty, Environment, Event, FirstMessage, FirstMessageResult,
-    GitCredential, GitCredentialInput, GitCredentialResult, GitCredentials, GitProvider,
-    GitProviderInput, GitProviderResult, GitProviders, GitTokenResult, Host, HostCall, HostLimits,
-    HostReport, HostResult, Hosts, InstanceReport, ModelAccount, ModelAccountResult, ModelAccounts,
-    ModelCredentials, ModelLogin, ModelLoginInput, ModelLoginMethod, Models, ORACLE_INSTANCE,
-    OracleError, OracleInfo, PROTOCOL_VERSION, Pairing, PairingLink, Pairings, Preset,
-    PresetDetail, PresetResult, Presets, Reply, Repository, RepositorySearch, Request, SavedNotes,
-    Secret, SecretInfo, SecretResult, Secrets, ServerHello, ServerMessage, SessionSummary,
-    Sessions, SharedNotes, Skill, SkillDetail, SkillFile, SkillResult, Skills, UpdateResult,
-    Volume, VolumeInput, VolumeResult, VolumeUsage, VolumeUsages, Volumes, Warnings, Workspace,
+    Device, DeviceResult, Devices, Empty, Environment, EnvironmentResult, Environments, Event,
+    FirstMessage, FirstMessageResult, GitCredential, GitCredentialInput, GitCredentialResult,
+    GitCredentials, GitProvider, GitProviderInput, GitProviderResult, GitProviders, GitTokenResult,
+    Host, HostCall, HostEnvironment, HostLimits, HostReport, HostResult, Hosts, InstanceReport,
+    ModelAccount, ModelAccountResult, ModelAccounts, ModelCredentials, ModelLogin, ModelLoginInput,
+    ModelLoginMethod, Models, NamedEnvironment, ORACLE_INSTANCE, OracleError, OracleInfo,
+    PROTOCOL_VERSION, Pairing, PairingLink, Pairings, PrebuildResult, Preset, PresetDetail,
+    PresetResult, Presets, Reply, Repository, RepositorySearch, Request, SavedNotes, Secret,
+    SecretInfo, SecretResult, Secrets, ServerHello, ServerMessage, SessionSummary, Sessions,
+    SharedNotes, Skill, SkillDetail, SkillFile, SkillResult, Skills, UpdateResult, Volume,
+    VolumeInput, VolumeResult, VolumeUsage, VolumeUsages, Volumes, Warnings, Workspace,
     WorkspaceDefaults, WorkspaceNotes, WorkspaceResult, WorkspaceVolume, Workspaces, encode,
     parse_server_message,
 };
@@ -456,12 +457,52 @@ impl OracleClient {
         done(self.call(Command::RemoveHost { name }).await)
     }
 
-    pub async fn set_host_environment(&self, name: &str, environment: Environment) -> Result<Host> {
+    pub async fn set_host_environment(
+        &self,
+        name: &str,
+        environment: HostEnvironment,
+    ) -> Result<Host> {
         let name = name.to_owned();
         Ok(self
             .call::<HostResult>(Command::SetHostEnvironment { name, environment })
             .await?
             .host)
+    }
+
+    pub async fn environments(&self) -> Result<Vec<NamedEnvironment>> {
+        Ok(self
+            .call::<Environments>(Command::ListEnvironments)
+            .await?
+            .environments)
+    }
+
+    pub async fn set_environment(
+        &self,
+        name: &str,
+        environment: Environment,
+    ) -> Result<NamedEnvironment> {
+        let name = name.to_owned();
+        Ok(self
+            .call::<EnvironmentResult>(Command::SetEnvironment { name, environment })
+            .await?
+            .environment)
+    }
+
+    pub async fn delete_environment(&self, name: &str) -> Result<()> {
+        let name = name.to_owned();
+        done(self.call(Command::DeleteEnvironment { name }).await)
+    }
+
+    pub async fn prebuild_environment(
+        &self,
+        host: &str,
+        environment: Option<&str>,
+    ) -> Result<PrebuildResult> {
+        self.call(Command::PrebuildEnvironment {
+            host: host.to_owned(),
+            environment: environment.map(str::to_owned),
+        })
+        .await
     }
 
     pub async fn set_host_ssh(&self, name: &str, destination: Option<&str>) -> Result<Host> {
@@ -569,11 +610,25 @@ impl OracleClient {
         volumes: Vec<WorkspaceVolume>,
         defaults: WorkspaceDefaults,
     ) -> Result<Workspace> {
+        self.create_workspace_in(name, host, None, repositories, volumes, defaults)
+            .await
+    }
+
+    pub async fn create_workspace_in(
+        &self,
+        name: &str,
+        host: &str,
+        environment: Option<&str>,
+        repositories: Vec<Repository>,
+        volumes: Vec<WorkspaceVolume>,
+        defaults: WorkspaceDefaults,
+    ) -> Result<Workspace> {
         let (name, host) = (name.to_owned(), host.to_owned());
         Ok(self
             .call::<WorkspaceResult>(Command::CreateWorkspace {
                 name,
                 host,
+                environment: environment.map(str::to_owned),
                 repositories,
                 volumes,
                 defaults,
@@ -601,10 +656,24 @@ impl OracleClient {
         volumes: Option<Vec<WorkspaceVolume>>,
         defaults: Option<WorkspaceDefaults>,
     ) -> Result<Workspace> {
+        self.update_workspace_in(name, host, None, repositories, volumes, defaults)
+            .await
+    }
+
+    pub async fn update_workspace_in(
+        &self,
+        name: &str,
+        host: Option<&str>,
+        environment: Option<Option<&str>>,
+        repositories: Option<Vec<Repository>>,
+        volumes: Option<Vec<WorkspaceVolume>>,
+        defaults: Option<WorkspaceDefaults>,
+    ) -> Result<Workspace> {
         Ok(self
             .call::<WorkspaceResult>(Command::UpdateWorkspace {
                 name: name.to_owned(),
                 host: host.map(str::to_owned),
+                environment: environment.map(|e| e.unwrap_or_default().to_owned()),
                 repositories,
                 volumes,
                 defaults,

@@ -231,6 +231,7 @@ mod tests {
         let workspace = |name: &str| Workspace {
             name: name.into(),
             host: "box".into(),
+            environment: None,
             repositories: Vec::new(),
             volumes: Vec::new(),
             defaults: Default::default(),

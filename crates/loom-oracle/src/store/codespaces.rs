@@ -1,6 +1,6 @@
 use loom_oracle_proto::{
-    AgentAddress, CodespaceMetrics, CodespaceState, Environment, HostCheck, HostLimits, HostReport,
-    InstanceVolume, Repository, Role, WorkspaceDefaults, WorkspaceVolume,
+    AgentAddress, CodespaceMetrics, CodespaceState, HostCheck, HostEnvironment, HostLimits,
+    HostReport, InstanceVolume, Repository, Role, WorkspaceDefaults, WorkspaceVolume,
 };
 use rusqlite::{OptionalExtension, Row, Transaction, params};
 use serde::Serialize;
@@ -16,7 +16,7 @@ pub struct HostRow {
     pub peer: PeerRow,
     pub report: Option<HostReport>,
     pub reported_at: Option<u64>,
-    pub environment: Environment,
+    pub environment: HostEnvironment,
     pub ssh: Option<String>,
     pub checks: Vec<HostCheck>,
     pub checked_at: Option<u64>,
@@ -29,6 +29,8 @@ pub struct WorkspaceRow {
     pub name: String,
     pub host: u64,
     pub host_name: String,
+    pub environment: Option<u64>,
+    pub environment_name: Option<String>,
     pub repositories: Vec<Repository>,
     pub volumes: Vec<WorkspaceVolume>,
     pub defaults: WorkspaceDefaults,
@@ -344,6 +346,28 @@ fn put_workspace_defaults(
     Ok(())
 }
 
+fn put_workspace_environment(
+    tx: &Transaction<'_>,
+    workspace: i64,
+    environment: Option<&str>,
+) -> StoreResult<()> {
+    let id = match environment {
+        Some(name) => Some(
+            tx.query_row("SELECT id FROM environments WHERE name = ?1", [name], |r| {
+                r.get::<_, i64>(0)
+            })
+            .optional()?
+            .ok_or_else(|| StoreError::Conflict(format!("there is no environment {name}")))?,
+        ),
+        None => None,
+    };
+    tx.execute(
+        "UPDATE workspaces SET environment = ?1 WHERE id = ?2",
+        params![id, workspace],
+    )?;
+    Ok(())
+}
+
 fn open_codespaces(conn: &rusqlite::Connection, column: &str, id: u64) -> StoreResult<Vec<String>> {
     let ids = conn
         .prepare(&format!(
@@ -428,7 +452,11 @@ impl Store {
         )? > 0)
     }
 
-    pub fn set_host_environment(&self, peer: u64, environment: &Environment) -> StoreResult<bool> {
+    pub fn set_host_environment(
+        &self,
+        peer: u64,
+        environment: &HostEnvironment,
+    ) -> StoreResult<bool> {
         Ok(self.conn().execute(
             "UPDATE hosts SET environment = ?1 WHERE peer = ?2",
             params![to_json(environment), to_i64(peer)],
@@ -485,9 +513,11 @@ impl Store {
         let conn = self.conn();
         let rows = conn
             .prepare(&format!(
-                "SELECT w.id, w.name, w.host, p.label, w.created_at, s.name, w.cpus, w.memory_mib
+                "SELECT w.id, w.name, w.host, p.label, w.created_at, s.name, w.cpus, w.memory_mib,
+                        w.environment, e.name
                  FROM workspaces w JOIN peers p ON p.id = w.host
-                 LEFT JOIN presets s ON s.id = w.preset {filter} ORDER BY w.name"
+                 LEFT JOIN presets s ON s.id = w.preset
+                 LEFT JOIN environments e ON e.id = w.environment {filter} ORDER BY w.name"
             ))?
             .query_map(args, |row| {
                 Ok(WorkspaceRow {
@@ -495,6 +525,8 @@ impl Store {
                     name: row.get(1)?,
                     host: to_u64(row.get(2)?),
                     host_name: row.get(3)?,
+                    environment: row.get::<_, Option<i64>>(8)?.map(to_u64),
+                    environment_name: row.get(9)?,
                     repositories: Vec::new(),
                     volumes: Vec::new(),
                     defaults: WorkspaceDefaults {
@@ -536,6 +568,18 @@ impl Store {
         volumes: &[WorkspaceVolume],
         defaults: &WorkspaceDefaults,
     ) -> StoreResult<WorkspaceRow> {
+        self.create_workspace_in(name, host, None, repositories, volumes, defaults)
+    }
+
+    pub fn create_workspace_in(
+        &self,
+        name: &str,
+        host: u64,
+        environment: Option<&str>,
+        repositories: &[Repository],
+        volumes: &[WorkspaceVolume],
+        defaults: &WorkspaceDefaults,
+    ) -> StoreResult<WorkspaceRow> {
         {
             let mut conn = self.conn();
             let tx = conn.transaction()?;
@@ -557,6 +601,7 @@ impl Store {
             put_repositories(&tx, id, repositories)?;
             put_workspace_volumes(&tx, id, host, volumes)?;
             put_workspace_defaults(&tx, id, defaults)?;
+            put_workspace_environment(&tx, id, environment)?;
             tx.commit()?;
         }
         self.workspace_by_name(name)?
@@ -567,6 +612,18 @@ impl Store {
         &self,
         name: &str,
         host: Option<u64>,
+        repositories: Option<&[Repository]>,
+        volumes: Option<&[WorkspaceVolume]>,
+        defaults: Option<&WorkspaceDefaults>,
+    ) -> StoreResult<Option<WorkspaceRow>> {
+        self.update_workspace_in(name, host, None, repositories, volumes, defaults)
+    }
+
+    pub fn update_workspace_in(
+        &self,
+        name: &str,
+        host: Option<u64>,
+        environment: Option<Option<&str>>,
         repositories: Option<&[Repository]>,
         volumes: Option<&[WorkspaceVolume]>,
         defaults: Option<&WorkspaceDefaults>,
@@ -599,6 +656,9 @@ impl Store {
             }
             if let Some(defaults) = defaults {
                 put_workspace_defaults(&tx, id, defaults)?;
+            }
+            if let Some(environment) = environment {
+                put_workspace_environment(&tx, id, environment)?;
             }
             tx.commit()?;
         }
@@ -869,7 +929,7 @@ mod tests {
         assert!(replaced.is_empty());
         let row = store.host(host.id).unwrap().unwrap();
         assert_eq!(row.peer, host);
-        assert_eq!(row.environment, Environment::default());
+        assert_eq!(row.environment, HostEnvironment::default());
         assert_eq!(store.host_by_name("box").unwrap().unwrap().peer.id, host.id);
 
         let (again, replaced) = store
@@ -889,10 +949,11 @@ mod tests {
             ..Default::default()
         };
         store.set_host_report(host.id, &report).unwrap();
-        let mut environment = Environment::default();
+        let mut environment = HostEnvironment::default();
         environment
-            .variables
-            .insert("HTTP_PROXY".into(), "http://proxy:3128".into());
+            .docker
+            .registry_mirrors
+            .push("https://mirror.example.com".into());
         assert!(store.set_host_environment(host.id, &environment).unwrap());
         let row = store.host(host.id).unwrap().unwrap();
         assert_eq!(row.report, Some(report));

@@ -6,12 +6,12 @@ use std::time::Duration;
 use bytes::Bytes;
 use loom_oracle_proto::{
     ArchivedSessions, ClientMessage, CodespaceConnections, CodespaceResult, Codespaces, Command,
-    DeviceResult, Devices, Empty, ErrorCode, Event, FirstMessageResult, GitCredentialResult,
-    GitCredentials, GitProviderResult, GitProviders, HostResult, Hosts, InvalidMessage,
-    ModelAccountResult, ModelAccounts, OracleError, PROTOCOL_VERSION, Pairings, PeerInfo,
-    PresetResult, Presets, Request, Response, Role, SecretResult, Secrets, ServerHello,
-    ServerMessage, Sessions, SkillResult, Skills, VolumeResult, Volumes, Warnings, WorkspaceResult,
-    Workspaces, encode, parse_client_message,
+    DeviceResult, Devices, Empty, EnvironmentResult, Environments, ErrorCode, Event,
+    FirstMessageResult, GitCredentialResult, GitCredentials, GitProviderResult, GitProviders,
+    HostResult, Hosts, InvalidMessage, ModelAccountResult, ModelAccounts, OracleError,
+    PROTOCOL_VERSION, Pairings, PeerInfo, PresetResult, Presets, Request, Response, Role,
+    SecretResult, Secrets, ServerHello, ServerMessage, Sessions, SkillResult, Skills, VolumeResult,
+    Volumes, Warnings, WorkspaceResult, Workspaces, encode, parse_client_message,
 };
 use loom_transport::{FrameReceiver, FrameStream};
 use serde::Serialize;
@@ -288,28 +288,43 @@ impl Session {
             Command::CreateWorkspace {
                 name,
                 host,
+                environment,
                 repositories,
                 volumes,
                 defaults,
             } => Box::pin(async move {
                 ok(WorkspaceResult {
                     workspace: oracle
-                        .create_workspace(&name, &host, &repositories, &volumes, &defaults, me)
+                        .create_workspace(
+                            &name,
+                            &host,
+                            environment.as_deref(),
+                            &repositories,
+                            &volumes,
+                            &defaults,
+                            me,
+                        )
                         .await?,
                 })
             }),
             Command::UpdateWorkspace {
                 name,
                 host,
+                environment,
                 repositories,
                 volumes,
                 defaults,
             } => Box::pin(async move {
+                let environment = environment.map(|e| {
+                    let trimmed = e.trim();
+                    (!trimmed.is_empty()).then_some(trimmed.to_owned())
+                });
                 ok(WorkspaceResult {
                     workspace: oracle
                         .update_workspace(
                             &name,
                             host.as_deref(),
+                            environment.as_ref().map(|e| e.as_deref()),
                             repositories.as_deref(),
                             volumes.as_deref(),
                             defaults.as_ref(),
@@ -385,6 +400,11 @@ impl Session {
                 ok(HostResult {
                     host: oracle.run_host_check(&name, docker, me).await?,
                 })
+            }),
+            Command::PrebuildEnvironment { host, environment } => Box::pin(async move {
+                ok(oracle
+                    .prebuild_environment(&host, environment.as_deref(), me)
+                    .await?)
             }),
             Command::HostVolumes { name } => {
                 Box::pin(async move { ok(oracle.host_volumes(&name).await?) })
@@ -575,6 +595,16 @@ impl Session {
             Command::SetHostEnvironment { name, environment } => ok(HostResult {
                 host: oracle.set_host_environment(&name, &environment, me)?,
             }),
+            Command::ListEnvironments => ok(Environments {
+                environments: oracle.environments()?,
+            }),
+            Command::SetEnvironment { name, environment } => ok(EnvironmentResult {
+                environment: oracle.set_environment(&name, &environment, me)?,
+            }),
+            Command::DeleteEnvironment { name } => {
+                oracle.delete_environment(&name, me)?;
+                ok(Empty {})
+            }
             Command::SetHostSsh { name, destination } => ok(HostResult {
                 host: oracle.set_host_ssh(&name, destination.as_deref(), me)?,
             }),

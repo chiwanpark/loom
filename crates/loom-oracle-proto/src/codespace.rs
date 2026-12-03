@@ -24,6 +24,14 @@ pub struct DockerSettings {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostEnvironment {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ca_certificates: Vec<String>,
+    #[serde(default)]
+    pub docker: DockerSettings,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Environment {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_image: Option<String>,
@@ -31,6 +39,21 @@ pub struct Environment {
     pub setup_script: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub variables: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NamedEnvironment {
+    pub name: String,
+    #[serde(default)]
+    pub environment: Environment,
+    pub created_at: u64,
+    pub updated_at: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstanceEnvironment {
+    #[serde(default)]
+    pub environment: Environment,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ca_certificates: Vec<String>,
     #[serde(default)]
@@ -150,7 +173,7 @@ pub struct Host {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reported_at: Option<u64>,
     #[serde(default)]
-    pub environment: Environment,
+    pub environment: HostEnvironment,
     #[serde(default)]
     pub codespaces: u32,
     #[serde(default)]
@@ -198,6 +221,8 @@ impl WorkspaceDefaults {
 pub struct Workspace {
     pub name: String,
     pub host: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<String>,
     pub repositories: Vec<Repository>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub volumes: Vec<WorkspaceVolume>,
@@ -428,12 +453,29 @@ pub struct CreateInstance {
     pub cpus: u32,
     pub memory_mib: u64,
     #[serde(default)]
-    pub environment: Environment,
+    pub environment: InstanceEnvironment,
     pub bootstrap: Bootstrap,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_version: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub volumes: Vec<InstanceVolume>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keep_environments: Vec<InstanceEnvironment>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrebuildImage {
+    #[serde(default)]
+    pub environment: InstanceEnvironment,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keep_environments: Vec<InstanceEnvironment>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrebuildResult {
+    pub hash: String,
+    #[serde(default)]
+    pub built: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -467,6 +509,7 @@ pub enum HostCall {
     DeleteVolume {
         volume: String,
     },
+    PrebuildImage(Box<PrebuildImage>),
     Check {
         #[serde(default)]
         docker: bool,
@@ -587,6 +630,16 @@ pub struct Hosts {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostResult {
     pub host: Host,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Environments {
+    pub environments: Vec<NamedEnvironment>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnvironmentResult {
+    pub environment: NamedEnvironment,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

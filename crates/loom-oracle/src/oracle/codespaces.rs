@@ -6,7 +6,8 @@ use loom_crypto::decode_key;
 use loom_oracle_proto::{
     AgentAddress, Bootstrap, Bundle, CONNECTION_RELAY, CONNECTION_SSH, Codespace, CodespaceState,
     CreateInstance, DEFAULT_CPUS, DEFAULT_MEMORY_MIB, DeviceKey, Environment, ErrorCode, Event,
-    FirstMessage, Host, HostCall, HostChecks, HostReport, InstanceReport, OracleError, Reply,
+    FirstMessage, Host, HostCall, HostChecks, HostEnvironment, HostReport, InstanceEnvironment,
+    InstanceReport, NamedEnvironment, OracleError, PrebuildImage, PrebuildResult, Reply,
     Repository, Role, ServerMessage, VolumeKind, VolumeUsage, VolumeUsages, Workspace,
     WorkspaceDefaults, WorkspaceVolume, valid_name, valid_ssh_destination,
 };
@@ -136,6 +137,10 @@ pub fn validate_environment(environment: &Environment) -> Result<(), OracleError
             )));
         }
     }
+    Ok(())
+}
+
+pub fn validate_host_environment(environment: &HostEnvironment) -> Result<(), OracleError> {
     let certificates: usize = environment.ca_certificates.iter().map(String::len).sum();
     if certificates > MAX_SCRIPT
         || environment
@@ -196,6 +201,7 @@ fn workspace(row: &WorkspaceRow) -> Workspace {
     Workspace {
         name: row.name.clone(),
         host: row.host_name.clone(),
+        environment: row.environment_name.clone(),
         repositories: row.repositories.clone(),
         volumes: row.volumes.clone(),
         defaults: row.defaults.clone(),
@@ -397,10 +403,10 @@ impl Oracle {
     pub fn set_host_environment(
         &self,
         name: &str,
-        environment: &Environment,
+        environment: &HostEnvironment,
         by: Option<u64>,
     ) -> Result<Host, OracleError> {
-        validate_environment(environment)?;
+        validate_host_environment(environment)?;
         let row = self.host_by_name(name)?;
         self.store.set_host_environment(row.peer.id, environment)?;
         self.audit(by, "host_environment_set", &format!("host {name}"));
@@ -408,6 +414,137 @@ impl Oracle {
         let host = self.host(&row);
         self.emit(Event::HostChanged { host: host.clone() });
         Ok(host)
+    }
+
+    pub fn environments(&self) -> Result<Vec<NamedEnvironment>, OracleError> {
+        Ok(self
+            .store
+            .environments()?
+            .iter()
+            .map(NamedEnvironment::from)
+            .collect())
+    }
+
+    pub fn set_environment(
+        &self,
+        name: &str,
+        environment: &Environment,
+        by: Option<u64>,
+    ) -> Result<NamedEnvironment, OracleError> {
+        if !valid_name(name) {
+            return Err(bad_request(format!(
+                "{name:?} is not an environment name: use 1 to 40 lowercase letters, digits, and '-', and start with a letter"
+            )));
+        }
+        validate_environment(environment)?;
+        let row = self.store.set_environment(name, environment)?;
+        self.audit(by, "environment_set", &format!("environment {name}"));
+        let env = NamedEnvironment::from(&row);
+        self.emit(Event::EnvironmentChanged {
+            environment: env.clone(),
+        });
+        Ok(env)
+    }
+
+    pub fn delete_environment(&self, name: &str, by: Option<u64>) -> Result<(), OracleError> {
+        if !self.store.delete_environment(name)? {
+            return Err(not_found(format!("no environment has the name {name}")));
+        }
+        self.audit(by, "environment_deleted", &format!("environment {name}"));
+        self.emit(Event::EnvironmentRemoved {
+            name: name.to_owned(),
+        });
+        Ok(())
+    }
+
+    fn instance_environment(
+        &self,
+        host: &HostRow,
+        name: Option<&str>,
+    ) -> Result<InstanceEnvironment, OracleError> {
+        let environment = match name {
+            Some(name) => {
+                self.store
+                    .environment_by_name(name)?
+                    .ok_or_else(|| not_found(format!("no environment has the name {name}")))?
+                    .environment
+            }
+            None => Environment::default(),
+        };
+        Ok(InstanceEnvironment {
+            environment,
+            ca_certificates: host.environment.ca_certificates.clone(),
+            docker: host.environment.docker.clone(),
+        })
+    }
+
+    fn keep_environments(&self, host: &HostRow) -> Result<Vec<InstanceEnvironment>, OracleError> {
+        let envs = self.store.environments()?;
+        let mut keep = Vec::new();
+        let mut names = std::collections::BTreeSet::new();
+        let mut has_default = false;
+        for ws in self.store.workspaces()? {
+            if ws.host != host.peer.id {
+                continue;
+            }
+            match ws.environment_name {
+                Some(name) => {
+                    names.insert(name);
+                }
+                None => has_default = true,
+            }
+        }
+        if has_default {
+            keep.push(InstanceEnvironment {
+                environment: Environment::default(),
+                ca_certificates: host.environment.ca_certificates.clone(),
+                docker: host.environment.docker.clone(),
+            });
+        }
+        for row in envs {
+            if names.contains(&row.name) {
+                keep.push(InstanceEnvironment {
+                    environment: row.environment,
+                    ca_certificates: host.environment.ca_certificates.clone(),
+                    docker: host.environment.docker.clone(),
+                });
+            }
+        }
+        Ok(keep)
+    }
+
+    pub async fn prebuild_environment(
+        &self,
+        host_name: &str,
+        environment_name: Option<&str>,
+        by: Option<u64>,
+    ) -> Result<PrebuildResult, OracleError> {
+        let host = self.host_by_name(host_name)?;
+        let environment = self.instance_environment(&host, environment_name)?;
+        let keep_environments = self.keep_environments(&host)?;
+        let value = self
+            .call_host(
+                host.peer.id,
+                HostCall::PrebuildImage(Box::new(PrebuildImage {
+                    environment,
+                    keep_environments,
+                })),
+                CREATE_TIMEOUT,
+            )
+            .await?;
+        let result: PrebuildResult = serde_json::from_value(value).map_err(|err| {
+            OracleError::new(
+                ErrorCode::Internal,
+                format!("the host sent a malformed prebuild result: {err}"),
+            )
+        })?;
+        let what = environment_name.unwrap_or("default");
+        self.audit(
+            by,
+            "environment_prebuilt",
+            &format!("environment {what} on {host_name}"),
+        );
+        Ok(result)
     }
 
     pub fn set_host_ssh(
@@ -538,10 +675,12 @@ impl Oracle {
             .map_err(|err| bad_request(format!("the default of the workspace: {}", err.message)))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn create_workspace(
         &self,
         name: &str,
         host: &str,
+        environment: Option<&str>,
         repositories: &[Repository],
         volumes: &[WorkspaceVolume],
         defaults: &WorkspaceDefaults,
@@ -557,15 +696,25 @@ impl Oracle {
             return Err(conflict(format!("a workspace has the name {name} already")));
         }
         let host = self.host_by_name(host)?;
+        if let Some(env) = environment
+            && self.store.environment_by_name(env)?.is_none()
+        {
+            return Err(not_found(format!("no environment has the name {env}")));
+        }
         let repositories = self.resolve_repositories(repositories)?;
         let volumes =
             self.resolve_volumes(host.peer.id, &host.peer.label, &repositories, volumes)?;
         self.check_defaults(&host, defaults)?;
         self.check_host(&host, &repositories, &volumes, false)
             .await?;
-        let row =
-            self.store
-                .create_workspace(name, host.peer.id, &repositories, &volumes, defaults)?;
+        let row = self.store.create_workspace_in(
+            name,
+            host.peer.id,
+            environment,
+            &repositories,
+            &volumes,
+            defaults,
+        )?;
         self.audit(by, "workspace_created", &format!("workspace {name}"));
         let workspace = workspace(&row);
         self.emit(Event::WorkspaceChanged {
@@ -574,10 +723,12 @@ impl Oracle {
         Ok(workspace)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn update_workspace(
         &self,
         name: &str,
         host: Option<&str>,
+        environment: Option<Option<&str>>,
         repositories: Option<&[Repository]>,
         volumes: Option<&[WorkspaceVolume]>,
         defaults: Option<&WorkspaceDefaults>,
@@ -600,6 +751,11 @@ impl Oracle {
                 .host(current.host)?
                 .ok_or_else(|| not_found("the host of the workspace is gone"))?,
         };
+        if let Some(Some(env)) = environment
+            && self.store.environment_by_name(env)?.is_none()
+        {
+            return Err(not_found(format!("no environment has the name {env}")));
+        }
         let mounts = volumes.unwrap_or(&current.volumes);
         let mounts = self.resolve_volumes(host.peer.id, &host.peer.label, checked, mounts)?;
         if defaults.is_some() || host.peer.id != current.host {
@@ -608,9 +764,10 @@ impl Oracle {
         self.check_host(&host, checked, &mounts, false).await?;
         let row = self
             .store
-            .update_workspace(
+            .update_workspace_in(
                 name,
                 Some(host.peer.id),
+                environment,
                 repositories.as_deref(),
                 volumes.is_some().then_some(mounts.as_slice()),
                 defaults,
@@ -843,12 +1000,15 @@ impl Oracle {
             codespace: created.clone(),
         });
         self.host_changed(host.peer.id);
+        let environment =
+            self.instance_environment(&host, workspace.environment_name.as_deref())?;
+        let keep_environments = self.keep_environments(&host)?;
         let call = CreateInstance {
             codespace: id,
             instance: row.instance.clone(),
             cpus,
             memory_mib,
-            environment: host.environment.clone(),
+            environment,
             bootstrap: Bootstrap {
                 link,
                 codespace: row.id.clone(),
@@ -856,6 +1016,7 @@ impl Oracle {
             },
             agent_version: row.client_version.clone(),
             volumes,
+            keep_environments,
         };
         self.volume_hosts_changed(host.peer.id, name, &call.volumes);
         tokio::spawn(self.clone().provision(row, call));
@@ -1397,13 +1558,12 @@ mod tests {
         environment.variables.insert("1X".into(), "y".into());
         assert!(validate_environment(&environment).is_err());
         environment.variables.remove("1X");
-        environment.ca_certificates.push("not a certificate".into());
-        assert!(validate_environment(&environment).is_err());
-        environment.ca_certificates.clear();
-        environment
-            .docker
-            .registry_mirrors
-            .push("mirror.local".into());
-        assert!(validate_environment(&environment).is_err());
+        let mut host_env = HostEnvironment::default();
+        assert!(validate_host_environment(&host_env).is_ok());
+        host_env.ca_certificates.push("not a certificate".into());
+        assert!(validate_host_environment(&host_env).is_err());
+        host_env.ca_certificates.clear();
+        host_env.docker.registry_mirrors.push("mirror.local".into());
+        assert!(validate_host_environment(&host_env).is_err());
     }
 }
