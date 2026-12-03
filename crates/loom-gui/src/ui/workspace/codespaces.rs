@@ -1472,7 +1472,7 @@ fn push_then_close(
         .detach();
 }
 
-fn close_now(link: Entity<OracleLink>, id: String, window: &mut Window, cx: &mut App) {
+pub(super) fn close_now(link: Entity<OracleLink>, id: String, window: &mut Window, cx: &mut App) {
     let read = link.read(cx);
     let Some(client) = read.client() else {
         notify::error(window, cx, "The client is not connected to the oracle.");
