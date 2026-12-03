@@ -26,7 +26,6 @@ pub const SECRET_FILES_LIST: &str = "secret-files";
 const RECENT_FETCH: Duration = Duration::from_secs(10);
 const RETRY: Duration = Duration::from_secs(30);
 const NO_EXPIRY_WAIT: Duration = Duration::from_secs(3600);
-const NOTES_DELAY: Duration = Duration::from_secs(1);
 const ACTIVITY_CHECK: Duration = Duration::from_secs(10);
 const METRICS_REPORT: Duration = Duration::from_secs(5 * 60);
 
@@ -441,36 +440,6 @@ pub async fn report_sessions(agent: Agent, mut clients: watch::Receiver<OracleCl
                     tracing::warn!(error = %err, "cannot send a session summary to the oracle");
                 }
             }
-        }
-    }
-}
-
-pub async fn report_notes(
-    agent: Agent,
-    clients: watch::Receiver<OracleClient>,
-    mut sent: Option<String>,
-) {
-    let mut notices = agent.notices();
-    loop {
-        match notices.recv().await {
-            Ok(AgentNotice::NotesChanged { .. }) | Err(broadcast::error::RecvError::Lagged(_)) => {}
-            Ok(_) => continue,
-            Err(broadcast::error::RecvError::Closed) => return,
-        }
-        tokio::time::sleep(NOTES_DELAY).await;
-        while !notices.is_empty() {
-            if let Err(broadcast::error::TryRecvError::Closed) = notices.try_recv() {
-                return;
-            }
-        }
-        let text = agent.notes();
-        if sent.as_deref() == Some(text.as_str()) {
-            continue;
-        }
-        let client = clients.borrow().clone();
-        match client.codespace_notes(&text).await {
-            Ok(()) => sent = Some(text),
-            Err(err) => tracing::warn!(error = %err, "cannot send the notes to the oracle"),
         }
     }
 }

@@ -28,6 +28,7 @@ mod codespaces;
 mod git;
 mod lifecycle;
 mod models;
+mod notes;
 mod presets;
 mod skills;
 mod update;
@@ -177,6 +178,7 @@ pub struct Oracle {
     relay: Arc<Relay>,
     hosts: Arc<RelayHosts>,
     events: broadcast::Sender<Event>,
+    notes_done: broadcast::Sender<String>,
     sessions: Mutex<HashMap<u64, HashMap<u64, CancellationToken>>>,
     next_session: AtomicU64,
     grants: Mutex<HashMap<String, (Instant, PairingRow)>>,
@@ -235,6 +237,7 @@ impl Oracle {
             relay,
             hosts,
             events,
+            notes_done: broadcast::channel(EVENT_QUEUE).0,
             sessions: Mutex::new(HashMap::new()),
             next_session: AtomicU64::new(1),
             grants: Mutex::new(HashMap::new()),

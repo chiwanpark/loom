@@ -316,6 +316,7 @@ impl Oracle {
     }
 
     async fn finish_stop(self: Arc<Self>, row: CodespaceRow) {
+        self.collect_notes(&row).await;
         let call = HostCall::StopInstance {
             codespace: row.id.clone(),
             instance: row.instance.clone(),

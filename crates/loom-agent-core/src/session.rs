@@ -485,6 +485,10 @@ impl Session {
         self.core.updated_at.load(Ordering::Relaxed)
     }
 
+    pub(crate) fn model_ref(&self) -> Option<ModelRef> {
+        self.core.lock().model.clone()
+    }
+
     pub fn is_empty(&self) -> bool {
         let state = self.core.lock();
         state.history.is_empty() && state.pending.is_empty()

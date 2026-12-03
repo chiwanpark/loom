@@ -922,6 +922,7 @@ mod tests {
             host_key: "key".into(),
             instance: Some("i1".into()),
             version: Some("0.8.0".into()),
+            notes_sync: true,
         });
         row.step = Some("clone".into());
         row.updated_at = 5;

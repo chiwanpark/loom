@@ -1,0 +1,225 @@
+mod common;
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use common::{Harness, MODEL_REF, calls, run_turn, test_config, text};
+use loom_agent_core::{SharedNotes, SharedText, SyncOutcome};
+use loom_config::PolicyAction;
+use loom_llm::{CompletionRequest, InputContent, Message};
+use serde_json::json;
+
+#[derive(Default)]
+struct Shared {
+    base: SharedText,
+    oracle: SharedText,
+    refusals: usize,
+    saves: Vec<(String, u64)>,
+}
+
+#[derive(Default)]
+struct FakeShared(Mutex<Shared>);
+
+impl FakeShared {
+    fn new(base: &str, oracle: SharedText, refusals: usize) -> Arc<Self> {
+        Arc::new(Self(Mutex::new(Shared {
+            base: SharedText {
+                text: base.into(),
+                revision: 1,
+            },
+            oracle,
+            refusals,
+            saves: Vec::new(),
+        })))
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Shared> {
+        self.0.lock().unwrap()
+    }
+}
+
+#[async_trait]
+impl SharedNotes for FakeShared {
+    fn base(&self) -> SharedText {
+        self.lock().base.clone()
+    }
+
+    fn set_base(&self, base: SharedText) {
+        self.lock().base = base;
+    }
+
+    async fn latest(&self) -> Result<SharedText, String> {
+        Ok(self.lock().oracle.clone())
+    }
+
+    async fn save(&self, text: &str, base: u64) -> Result<Option<u64>, String> {
+        let mut shared = self.lock();
+        shared.saves.push((text.to_owned(), base));
+        if shared.refusals > 0 {
+            shared.refusals -= 1;
+            let revision = shared.oracle.revision + 1;
+            shared.oracle = SharedText {
+                text: format!("# Theirs\n- change {revision}\n"),
+                revision,
+            };
+            return Ok(None);
+        }
+        if base != shared.oracle.revision {
+            return Ok(None);
+        }
+        shared.oracle = SharedText {
+            text: text.to_owned(),
+            revision: base + 1,
+        };
+        Ok(Some(base + 1))
+    }
+}
+
+fn harness(shared: &Arc<FakeShared>, scripts: Vec<common::Script>) -> Harness {
+    let shared = shared.clone();
+    Harness::with_workspace(
+        test_config(PolicyAction::Allow),
+        scripts,
+        |_| {},
+        move |options| options.shared_notes = Some(shared),
+    )
+}
+
+fn sent(request: &CompletionRequest) -> &str {
+    let Message::User { content } = &request.messages[0] else {
+        panic!("{:?}", request.messages);
+    };
+    let InputContent::Text { text } = &content[0] else {
+        panic!("{content:?}");
+    };
+    text
+}
+
+#[tokio::test]
+async fn archiving_a_session_cleans_up_merges_and_saves_the_shared_notes() {
+    let shared = FakeShared::new(
+        "# A\n- one\n",
+        SharedText {
+            text: "# A\n- one\n\n# B\n- other\n".into(),
+            revision: 2,
+        },
+        0,
+    );
+    let h = harness(
+        &shared,
+        vec![
+            calls(&[(
+                "e",
+                "notes_edit",
+                json!({"patch": "@@\n # A\n-- one\n+- two\n"}),
+            )]),
+            text("Done."),
+            text("@@ -1,2 +1,5 @@\n # A\n - two\n+\n+# B\n+- other\n"),
+        ],
+    );
+    h.agent.set_notes("# A\n- one\n".into()).unwrap();
+    let session = h.agent.create_session(Some(MODEL_REF)).unwrap();
+    run_turn(&session, &mut session.subscribe(None), "change A").await;
+    h.agent.set_archived(session.id(), true).unwrap();
+
+    let merged = "# A\n- two\n\n# B\n- other\n";
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while shared.lock().saves.is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the notes were not saved");
+    assert_eq!(h.agent.notes(), merged);
+    let state = shared.lock();
+    assert_eq!(state.saves, vec![(merged.to_owned(), 2)]);
+    assert_eq!(
+        state.base,
+        SharedText {
+            text: merged.into(),
+            revision: 3
+        }
+    );
+    let requests = h.provider.requests();
+    assert_eq!(requests.len(), 3);
+    let text = sent(&requests[2]);
+    for part in [
+        "<session_title>\nchange A\n</session_title>",
+        "<base_shared_notes>\n# A\n- one\n</base_shared_notes>",
+        "<latest_shared_notes>\n# A\n- one\n\n# B\n- other\n</latest_shared_notes>",
+        "<notes>\n# A\n- two\n</notes>",
+    ] {
+        assert!(text.contains(part), "{part:?} in {text}");
+    }
+}
+
+#[tokio::test]
+async fn a_refused_save_merges_the_latest_notes_and_tries_again() {
+    let shared = FakeShared::new(
+        "# A\n",
+        SharedText {
+            text: "# A\n".into(),
+            revision: 1,
+        },
+        1,
+    );
+    let h = harness(
+        &shared,
+        vec![text("@@ -1,2 +1,4 @@\n # A\n - mine\n+\n+# Theirs\n")],
+    );
+    h.agent.set_notes("# A\n".into()).unwrap();
+    assert_eq!(
+        h.agent.save_shared_notes().await.unwrap(),
+        SyncOutcome::Unchanged
+    );
+    h.agent.set_notes("# A\n- mine\n".into()).unwrap();
+    assert_eq!(
+        h.agent.save_shared_notes().await.unwrap(),
+        SyncOutcome::Saved
+    );
+    let state = shared.lock();
+    assert_eq!(
+        state.saves,
+        vec![
+            ("# A\n- mine\n".to_owned(), 1),
+            ("# A\n- mine\n\n# Theirs\n".to_owned(), 2),
+        ]
+    );
+    assert_eq!(state.oracle.revision, 3);
+    assert_eq!(state.base.revision, 3);
+    let requests = h.provider.requests();
+    assert_eq!(requests.len(), 1);
+    let text = sent(&requests[0]);
+    assert!(!text.contains("<session_title>"), "{text}");
+    assert!(
+        text.contains("<latest_shared_notes>\n# Theirs\n- change 2\n</latest_shared_notes>"),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn the_oracle_keeps_its_notes_when_each_save_is_refused() {
+    let shared = FakeShared::new(
+        "",
+        SharedText {
+            text: String::new(),
+            revision: 1,
+        },
+        3,
+    );
+    let h = harness(
+        &shared,
+        vec![text("NO CHANGES"), text("NO CHANGES"), text("NO CHANGES")],
+    );
+    h.agent.set_notes("# Mine\n".into()).unwrap();
+    assert_eq!(
+        h.agent.save_shared_notes().await.unwrap(),
+        SyncOutcome::Refused
+    );
+    let state = shared.lock();
+    assert_eq!(state.saves.len(), 3);
+    assert_eq!(state.oracle.text, "# Theirs\n- change 4\n");
+    assert_eq!(state.base.revision, 1);
+    assert_eq!(h.agent.notes(), "# Mine\n");
+}

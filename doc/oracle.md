@@ -295,7 +295,12 @@ The agent of a codespace writes its preset to these files:
 
 The agent also reads `AGENTS.md`, `.loom/skills/`, and `.agents/skills/` of each repository of the workspace.
 
-The oracle keeps the notes of each workspace. A new codespace gets the notes of its workspace. When the agent changes its notes, it sends them to the oracle. The agent also sends a summary of each session: the title, the state, and the model.
+The oracle keeps the notes of each workspace, with a revision number. A new codespace gets the notes of its workspace. While the codespace runs, the agent does not send each change of its notes to the oracle. The agent sends its notes at these times:
+
+- When you archive a session that changed the notes. One model call with the model of the session cleans up the notes for the archived session.
+- Before the codespace stops or closes. The oracle waits up to 3 minutes for the agent before it stops the instance.
+
+The agent sends its notes with the revision that its notes started from. If a different codespace or a device changed the notes of the workspace after that revision, the oracle refuses the notes. Then the agent gets the latest notes, merges them into its notes with one model call, and sends them again. After 3 refusals, the oracle keeps its notes. When a codespace resumes, the agent gets the latest notes of the workspace if its own notes did not change. The agent also sends a summary of each session: the title, the state, and the model.
 
 ## Workspace volumes
 
@@ -418,15 +423,17 @@ Commands of codespace agents:
 
 | Command | Fields | Result |
 | --- | --- | --- |
-| `subscribe` | | The agent gets `device_keys_changed`, `git_changed`, and `config_changed`. |
-| `codespace_bundle` | | The repositories, the branch, the keys and the push tokens of the devices, the relay URL, the preset, the Git setup of each provider, the agent configuration with the secret values, and the notes. |
-| `codespace_agent` | `address`: `host_id`, `host_key`, `instance`, `version` | The relay of the oracle accepts this agent. The `agent` of the codespace shows the `version` of the agent. |
+| `subscribe` | | The agent gets `device_keys_changed`, `git_changed`, `config_changed`, and `codespace_notes_wanted` for its codespace. |
+| `codespace_bundle` | | The repositories, the branch, the keys and the push tokens of the devices, the relay URL, the preset, the Git setup of each provider, the agent configuration with the secret values, the notes, and `notes_revision`. |
+| `codespace_agent` | `address`: `host_id`, `host_key`, `instance`, `version`, `notes_sync` | The relay of the oracle accepts this agent. The `agent` of the codespace shows the `version` of the agent. With `notes_sync`, the oracle sends `codespace_notes_wanted` before the codespace stops or closes. |
 | `codespace_progress` | `step` | |
 | `codespace_ready` | | |
 | `codespace_failed` | `error` | |
 | `git_credential` | `url` | `token` with `username`, `password`, and `expires_at`, or no token |
 | `model_credentials` | | `sections` (the credential of each provider, without refresh tokens), `accounts`, `valid_secs`, `errors` |
-| `codespace_notes` | `text` | |
+| `codespace_notes` | `text`, optional `base` | `saved` and `revision`. With `base`, the oracle refuses the notes if their revision is not `base`. |
+| `codespace_latest_notes` | | `text` and `revision` of the notes of the workspace |
+| `codespace_notes_done` | | The oracle stops waiting for the notes of the codespace. |
 | `session_summaries` | `sessions`, `removed`, `full` | With `full`, the oracle removes the sessions that are not in the list. |
 | `take_first_message` | | `message`, or no message. The oracle gives the first message only once. |
 | `list_archived_sessions` | | `sessions`: the sessions of the archives of the closed codespaces of the same workspace that have a conversation and were not resumed, newest first. Each has `codespace`, `branch`, `id`, `title`, `model`, `created_at`, and `updated_at`. |

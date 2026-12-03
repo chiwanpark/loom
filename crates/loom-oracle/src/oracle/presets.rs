@@ -3,9 +3,9 @@ use std::collections::BTreeMap;
 use loom_config::AgentConfig;
 use loom_llm::{limit_to_accounts, validate_config};
 use loom_oracle_proto::{
-    CodespaceSession, ErrorCode, Event, FirstMessage, MAX_AGENTS_MD, MAX_FIRST_MESSAGE, MAX_NOTES,
-    MAX_SECRET, OracleError, Preset, PresetBundle, PresetDetail, PresetFile, SKILLS_DIR, Secret,
-    SecretInfo, SessionSummary, WorkspaceNotes, valid_name,
+    CodespaceSession, Event, FirstMessage, MAX_AGENTS_MD, MAX_FIRST_MESSAGE, MAX_SECRET,
+    OracleError, Preset, PresetBundle, PresetDetail, PresetFile, SKILLS_DIR, Secret, SecretInfo,
+    SessionSummary, valid_name,
 };
 
 use super::git::{parse_preset, preset};
@@ -236,64 +236,6 @@ impl Oracle {
         self.emit(Event::SecretRemoved {
             name: name.to_owned(),
         });
-        Ok(())
-    }
-
-    pub fn workspace_notes(&self, workspace: &str) -> Result<WorkspaceNotes, OracleError> {
-        let row = self
-            .store
-            .workspace_by_name(workspace)?
-            .ok_or_else(|| not_found(format!("no workspace has the name {workspace}")))?;
-        let notes = self.store.notes(row.id)?;
-        Ok(WorkspaceNotes {
-            workspace: row.name,
-            text: notes.as_ref().map(|n| n.0.clone()).unwrap_or_default(),
-            updated_at: notes.map(|n| n.1),
-        })
-    }
-
-    fn store_notes(&self, workspace: u64, name: &str, text: &str) -> Result<u64, OracleError> {
-        if text.len() > MAX_NOTES || text.contains('\0') {
-            return Err(bad_request(format!(
-                "the notes are a text of up to {MAX_NOTES} bytes"
-            )));
-        }
-        let updated_at = self.store.set_notes(workspace, text)?;
-        self.emit(Event::WorkspaceNotesChanged {
-            workspace: name.to_owned(),
-            updated_at: Some(updated_at),
-        });
-        Ok(updated_at)
-    }
-
-    pub fn set_workspace_notes(
-        &self,
-        workspace: &str,
-        text: &str,
-        by: Option<u64>,
-    ) -> Result<WorkspaceNotes, OracleError> {
-        let row = self
-            .store
-            .workspace_by_name(workspace)?
-            .ok_or_else(|| not_found(format!("no workspace has the name {workspace}")))?;
-        let updated_at = self.store_notes(row.id, &row.name, text)?;
-        self.audit(by, "notes_set", &format!("notes of workspace {}", row.name));
-        Ok(WorkspaceNotes {
-            workspace: row.name,
-            text: text.to_owned(),
-            updated_at: Some(updated_at),
-        })
-    }
-
-    pub fn codespace_notes(&self, peer: u64, text: &str) -> Result<(), OracleError> {
-        let row = self.codespace_of_peer(peer)?;
-        if !row.state.is_open() {
-            return Err(OracleError::new(
-                ErrorCode::Conflict,
-                format!("the codespace is {}", row.state),
-            ));
-        }
-        self.store_notes(row.workspace, &row.workspace_name, text)?;
         Ok(())
     }
 

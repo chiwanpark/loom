@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, bail};
+use loom_agent_core::{SharedNotes, SharedText};
 use loom_client::oracle_proto::{
     AgentAddress, Bootstrap, Bundle, DeviceKey, Event, GitSetup, PresetBundle,
     repository_directory, valid_directory,
@@ -20,9 +21,10 @@ use tokio::sync::{Notify, oneshot, watch};
 
 use crate::codespace_agent::{
     OracleArchive, OracleCredentials, PresetPaths, SECRET_FILES_LIST, SECRETS_FILE, first_wait,
-    report_activity, report_notes, report_sessions, start_first_message, write_preset,
+    report_activity, report_sessions, start_first_message, write_preset,
 };
 use crate::codespace_git::{GitPaths, ManagedClone, apply_all, serve_credentials};
+use crate::codespace_notes::{OracleNotes, save_for_oracle};
 use crate::codespace_repos::{CodespaceRepositories, RepositoryClone};
 use crate::codespace_setup::{SETUP_TIMEOUT, SetupClone, SetupContext, SetupProgress, run_setup};
 use crate::serve::{ServeOptions, Started, serve};
@@ -361,6 +363,8 @@ struct Link {
     preset: Option<String>,
     agent_setup: PresetBundle,
     notes: Option<String>,
+    shared: Option<(Arc<OracleNotes>, SharedText)>,
+    codespace: String,
     wake: Arc<Notify>,
 }
 
@@ -427,9 +431,11 @@ impl Link {
         };
         self.address.instance = Some(started.instance.0.clone());
         let agent = started.agent.clone();
-        if agent.notes().trim().is_empty()
-            && let Some(notes) = self.notes.as_ref().filter(|notes| !notes.trim().is_empty())
-            && let Err(err) = agent.set_notes(notes.clone())
+        if let Some((shared, latest)) = self.shared.take() {
+            shared.start(&agent, latest);
+        } else if agent.notes().trim().is_empty()
+            && let Some(notes) = self.notes.take().filter(|notes| !notes.trim().is_empty())
+            && let Err(err) = agent.set_notes(notes)
         {
             tracing::warn!(error = %err, "cannot write the notes of the workspace");
         }
@@ -443,11 +449,6 @@ impl Link {
         }
         let reporters = [
             tokio::spawn(report_sessions(agent.clone(), self.clients.subscribe())),
-            tokio::spawn(report_notes(
-                agent.clone(),
-                self.clients.subscribe(),
-                self.notes.take(),
-            )),
             tokio::spawn(report_activity(agent.clone(), self.clients.subscribe())),
         ];
         let _reporters = AbortOnDrop(reporters.into_iter().collect());
@@ -466,6 +467,12 @@ impl Link {
                 start_first_message(&agent, &client).await;
             }
             while let Some(event) = events.recv().await {
+                if let Event::CodespaceNotesWanted { codespace } = &event {
+                    if *codespace == self.codespace {
+                        tokio::spawn(save_for_oracle(agent.clone(), client.clone()));
+                    }
+                    continue;
+                }
                 if self.concerns(&event) {
                     self.refresh(&client).await;
                     if matches!(event, Event::ConfigChanged { .. } | Event::EventsLost) {
@@ -562,6 +569,7 @@ pub async fn serve_managed(options: ManagedOptions) -> anyhow::Result<i32> {
         host_key: encode_key(&host.static_public()),
         instance: None,
         version: Some(loom_version::VERSION.to_owned()),
+        notes_sync: true,
     };
     let (client, events) = connect(&endpoint, &identity).await;
     client
@@ -652,6 +660,13 @@ pub async fn serve_managed(options: ManagedOptions) -> anyhow::Result<i32> {
     );
     let (setup, setup_watch) = watch::channel(bundle.git.clone());
     let repository_dirs = layout.repositories().into_iter().map(|r| r.path).collect();
+    let shared = bundle.notes_revision.map(|revision| {
+        let latest = SharedText {
+            text: bundle.notes.clone().unwrap_or_default(),
+            revision,
+        };
+        (OracleNotes::load(client_watch.clone(), &data_dir), latest)
+    });
     let repositories =
         CodespaceRepositories::new(layout.repositories(), setup_watch, client_watch, &git.dir)?;
     let (ready, started) = oneshot::channel();
@@ -668,8 +683,11 @@ pub async fn serve_managed(options: ManagedOptions) -> anyhow::Result<i32> {
         preset: bundle.preset.clone(),
         agent_setup: bundle.agent.clone(),
         notes: bundle.notes.clone(),
+        shared: shared.clone(),
+        codespace: bundle.codespace.clone(),
         wake,
     };
+    let shared_notes = shared.map(|(notes, _)| notes as Arc<dyn SharedNotes>);
     let task = tokio::spawn(link.run(client, events, started));
     let served = serve(ServeOptions {
         workspace: Some(workspace),
@@ -682,6 +700,7 @@ pub async fn serve_managed(options: ManagedOptions) -> anyhow::Result<i32> {
         credentials: Some(CredentialStore::from_source(credentials)),
         config_loader: Some(loader),
         repository_dirs,
+        shared_notes,
     })
     .await;
     task.abort();
@@ -807,6 +826,7 @@ mod tests {
             git: Default::default(),
             agent: Default::default(),
             notes: None,
+            notes_revision: None,
         };
         let single = layout(&root, &bundle).unwrap();
         assert_eq!(single.root, root.join("server"));
