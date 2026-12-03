@@ -6,9 +6,10 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::{ActiveTheme, Disableable, IconName, Sizable, h_flex, v_flex};
 use loom_client::oracle_proto::{
-    DockerSettings, Environment, Host, HostCheckStatus, HostLimits, Role,
+    DockerSettings, Environment, Host, HostCheckStatus, HostLimits, Role, VolumeInput, VolumeKind,
+    valid_name,
 };
-use loom_view_model::codespaces::format_memory;
+use loom_view_model::codespaces::{format_memory, parse_memory};
 use loom_view_model::settings::{
     age, check_problems, limit_duration_field, limits_line, parse_limit_count,
     parse_limit_duration, parse_variables, split_certificates, usage_label, variables_text,
@@ -132,6 +133,77 @@ impl SettingsView {
             )
             .detach();
         }
+    }
+
+    pub(super) fn new_volume(&mut self, host: String, window: &mut Window, cx: &mut Context<Self>) {
+        let link = self.link.clone();
+        form::open(
+            format!("New volume on {host}"),
+            Some("A volume keeps its files when codespaces close. An Incus volume is a custom storage volume on this host. A host directory is a directory allowed by this host.".to_owned()),
+            vec![
+                Field::text("Name").placeholder("cache"),
+                Field::choice("Kind", vec!["incus".to_owned(), "directory".to_owned()]),
+                Field::text("Size limit")
+                    .placeholder("20GiB")
+                    .help("Only for an Incus volume. Empty for no limit."),
+                Field::text("Host path")
+                    .placeholder("/srv/data")
+                    .help("Only for a host directory: an absolute path on the host."),
+            ],
+            "Create",
+            move |values, done, window, cx| {
+                let name = values.text(0);
+                if !valid_name(&name) {
+                    return done.fail("Use lowercase letters, digits, and dashes.", window, cx);
+                }
+                let kind = VolumeKind::parse(&values.text(1));
+                let size_mib = match values.optional(2) {
+                    None => None,
+                    Some(text) => match parse_memory(&text) {
+                        Some(mib) => Some(mib),
+                        None => {
+                            return done.fail(format!("{text:?} is not a size such as 20GiB."), window, cx);
+                        }
+                    },
+                };
+                let input = VolumeInput {
+                    host: host.clone(),
+                    name,
+                    kind,
+                    size_mib: size_mib.filter(|_| kind == VolumeKind::Incus),
+                    path: values.optional(3).filter(|_| kind == VolumeKind::Directory),
+                };
+                let task = super::call(&link, cx, move |client| async move {
+                    client.create_volume(input).await
+                });
+                done.wait(task, |_, _, _| {}, window, cx);
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn delete_volume(
+        &mut self,
+        host: String,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.confirm_then(
+            format!("Delete the volume {name} on {host}?"),
+            "The host deletes the files of the volume. The oracle refuses this while a workspace or open codespace uses the volume.".to_owned(),
+            "Delete",
+            move |this, window, cx| {
+                let (host, volume) = (host.clone(), name.clone());
+                let task = this.call(cx, move |client| async move {
+                    client.delete_volume(&host, &volume).await
+                });
+                this.act(None, task, |_, _, _, _| {}, window, cx);
+            },
+            window,
+            cx,
+        );
     }
 
     pub(super) fn check_host(
@@ -590,13 +662,14 @@ impl SettingsView {
         }
         let link = self.link.read(cx);
         let volumes = volumes_on_host(&link.config.volumes, &host.name);
-        if !volumes.is_empty() {
-            el = el.child(
-                h_flex()
-                    .pt_1()
-                    .gap_2()
-                    .child(div().text_xs().child("Volumes on this host:"))
-                    .child(
+        let workspaces = &link.workspaces;
+        el = el.child(
+            h_flex()
+                .pt_1()
+                .gap_2()
+                .child(div().flex_1().text_xs().child("Volumes"))
+                .when(!volumes.is_empty(), |el| {
+                    el.child(
                         Button::new(SharedString::from(format!("refresh-sizes-{ix}")))
                             .ghost()
                             .xsmall()
@@ -605,24 +678,79 @@ impl SettingsView {
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.load_host_sizes(window, cx)),
                             ),
+                    )
+                })
+                .child({
+                    let host_name = host.name.clone();
+                    small_button(
+                        SharedString::from(format!("new-volume-{ix}")),
+                        "New volume…",
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.new_volume(host_name.clone(), window, cx)
+                    }))
+                }),
+        );
+        if volumes.is_empty() {
+            el = el.child(detail("No volumes on this host.", cx));
+        }
+        let sizes = self.host_sizes.get(&host.name);
+        for (v_ix, volume) in volumes.iter().enumerate() {
+            let size = match sizes {
+                Some(Ok(usages)) => usages
+                    .iter()
+                    .find(|u| u.name == volume.name)
+                    .map(usage_label),
+                Some(Err(err)) => Some(format!("size unknown: {err}")),
+                None => None,
+            };
+            let used: Vec<String> = workspaces
+                .iter()
+                .filter(|w| {
+                    w.host == host.name && w.volumes.iter().any(|m| m.volume == volume.name)
+                })
+                .map(|w| w.name.clone())
+                .collect();
+            let mut parts = vec![volume_label(volume)];
+            if let Some(size) = size {
+                parts.push(size);
+            }
+            if volume.kind == VolumeKind::Incus && !volume.created_on_host {
+                parts.push("not created yet".to_owned());
+            }
+            if !used.is_empty() {
+                parts.push(format!("workspaces {}", used.join(", ")));
+            }
+            let (vol_host, vol_name) = (host.name.clone(), volume.name.clone());
+            el = el.child(
+                h_flex()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().child(detail(
+                        format!("{} · {}", volume.name, parts.join(" · ")),
+                        cx,
+                    )))
+                    .child(
+                        div()
+                            .debug_selector(move || format!("delete-volume-{ix}-{v_ix}"))
+                            .child(
+                                small_button(
+                                    SharedString::from(format!("delete-volume-{ix}-{v_ix}")),
+                                    "Delete…",
+                                )
+                                .danger()
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| {
+                                        this.delete_volume(
+                                            vol_host.clone(),
+                                            vol_name.clone(),
+                                            window,
+                                            cx,
+                                        )
+                                    },
+                                )),
+                            ),
                     ),
             );
-            let sizes = self.host_sizes.get(&host.name);
-            for volume in volumes {
-                let size = match sizes {
-                    Some(Ok(usages)) => usages
-                        .iter()
-                        .find(|u| u.name == volume.name)
-                        .map(usage_label),
-                    Some(Err(err)) => Some(format!("size unknown: {err}")),
-                    None => None,
-                };
-                let mut text = format!("{} · {}", volume.name, volume_label(volume));
-                if let Some(size) = size {
-                    text.push_str(&format!(" · {size}"));
-                }
-                el = el.child(detail(text, cx));
-            }
         }
         el.into_any_element()
     }

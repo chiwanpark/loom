@@ -31,10 +31,10 @@ pub use hosts::{CLIENT_NAME, Loom};
 pub use jobs::{JobSummary, JobsStop, jobs_warning};
 pub use oracle::{
     BaseBranch, Codespace, CodespaceSession, CodespaceStatus, CreatedCodespace, FoundRepository,
-    NewCodespaceForm, NewCodespaceRequest, NewWorkspaceForm, NewWorkspaceRequest, OracleConnection,
-    OracleHost, OracleLists, OracleModel, OracleModels, OraclePreset, OracleRepository,
-    OracleWorkspace, PullRequestOutcome, RepositorySearchResult, RepositoryState, WorkspaceMount,
-    WorkspaceRepository, close_plan, repository_directory, repository_url,
+    HostVolume, NewCodespaceForm, NewCodespaceRequest, NewWorkspaceForm, NewWorkspaceRequest,
+    OracleConnection, OracleHost, OracleLists, OracleModel, OracleModels, OraclePreset,
+    OracleRepository, OracleWorkspace, PullRequestOutcome, RepositorySearchResult, RepositoryState,
+    WorkspaceMount, WorkspaceRepository, close_plan, repository_directory, repository_url,
 };
 pub use ports::{Forward, HostPort};
 pub use records::*;

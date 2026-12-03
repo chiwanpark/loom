@@ -1115,9 +1115,9 @@ impl OracleClient {
             .volume)
     }
 
-    pub async fn delete_volume(&self, name: &str) -> Result<()> {
-        let name = name.to_owned();
-        done(self.call(Command::DeleteVolume { name }).await)
+    pub async fn delete_volume(&self, host: &str, name: &str) -> Result<()> {
+        let (host, name) = (host.to_owned(), name.to_owned());
+        done(self.call(Command::DeleteVolume { host, name }).await)
     }
 
     pub async fn host_report(&self, report: HostReport) -> Result<()> {

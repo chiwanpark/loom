@@ -256,10 +256,7 @@ pub fn provider_credentials<'a>(
 }
 
 pub fn volumes_on_host<'a>(volumes: &'a [Volume], host: &'a str) -> Vec<&'a Volume> {
-    volumes
-        .iter()
-        .filter(|v| v.hosts.iter().any(|h| h == host))
-        .collect()
+    volumes.iter().filter(|v| v.host == host).collect()
 }
 
 pub fn volume_label(volume: &Volume) -> String {
@@ -275,9 +272,6 @@ pub fn volume_label(volume: &Volume) -> String {
         Some(mib) => parts.push(format!("limit {}", crate::codespaces::format_memory(mib))),
         None if volume.kind == VolumeKind::Incus => parts.push("no size limit".to_owned()),
         None => {}
-    }
-    if volume.deleting {
-        parts.push("being deleted".to_owned());
     }
     parts.join(" · ")
 }
