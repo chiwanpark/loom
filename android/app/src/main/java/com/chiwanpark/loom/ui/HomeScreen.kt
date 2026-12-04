@@ -35,6 +35,7 @@ import com.chiwanpark.loom.Screen
 import com.chiwanpark.loom.core.Codespace
 import com.chiwanpark.loom.core.Loom
 import com.chiwanpark.loom.core.SessionStatus
+import com.chiwanpark.loom.core.age
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
@@ -72,6 +73,9 @@ fun HomeScreen(app: LoomApplication, loom: Loom) {
         oracle.name to oracle.hostColors.mapValues { hostColor(it.value) }
     }
     val empty = oracles.all { it.lists?.codespaces.isNullOrEmpty() }
+    val inbox = inboxEntries(
+        oracles.flatMap { oracle -> oracle.lists?.sessions.orEmpty().map { oracle.host to it } },
+    )
 
     fun refresh() {
         refreshing = true
@@ -131,6 +135,14 @@ fun HomeScreen(app: LoomApplication, loom: Loom) {
                             LinkBanner(state.copy(message = "${oracle.host}: ${state.message}"), onRetry = oracle::retryNow)
                         }
                     }
+                    inboxItems(
+                        inbox,
+                        showOracle = oracles.size > 1,
+                        age = { then -> age((System.currentTimeMillis() / 1000).toULong(), then) },
+                        onOpen = { entry ->
+                            app.navigator.push(Screen.Codespace(entry.host, entry.instance, entry.session.session.id))
+                        },
+                    )
                     codespaceItems(
                         app,
                         loom,

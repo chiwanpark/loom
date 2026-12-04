@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -44,8 +45,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.TextFieldValue
@@ -70,21 +73,50 @@ fun LoomTopBar(
     subtitle: String? = null,
     subtitleIsPath: Boolean = false,
     onBack: (() -> Unit)? = null,
+    onTitle: (() -> Unit)? = null,
+    titleLabel: String? = null,
+    titleBadge: Boolean = false,
     actions: @Composable () -> Unit = {},
 ) {
     TopAppBar(
         // Lower than Material's 64 dp, so the conversation gets more room.
         expandedHeight = 56.dp,
         title = {
-            Column {
-                Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (subtitle != null) {
-                    Text(
-                        subtitle,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = if (subtitleIsPath) TextOverflow.StartEllipsis else TextOverflow.Ellipsis,
+            val text = @Composable {
+                Column {
+                    Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (subtitle != null) {
+                        Text(
+                            subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = if (subtitleIsPath) TextOverflow.StartEllipsis else TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+            if (onTitle == null) {
+                text()
+            } else {
+                Row(
+                    Modifier
+                        .clip(LoomShapes.medium)
+                        .clickable(onClickLabel = titleLabel, role = Role.Button, onClick = onTitle)
+                        .heightIn(min = 48.dp)
+                        .padding(horizontal = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(Modifier.weight(1f, fill = false)) { text() }
+                    if (titleBadge) {
+                        Box(Modifier.size(8.dp).background(LoomColors.attention, CircleShape))
+                    }
+                    LoomIcon(
+                        LoomIcons.ChevronsUpDown,
+                        null,
+                        size = 18.dp,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }

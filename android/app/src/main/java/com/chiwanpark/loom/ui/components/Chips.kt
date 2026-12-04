@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -52,7 +53,7 @@ fun LoomChip(
     if (onClick != null) {
         Surface(
             onClick = onClick,
-            modifier = modifier.heightIn(min = 30.dp).then(semantics),
+            modifier = modifier.heightIn(min = 30.dp).widthIn(max = 320.dp).then(semantics),
             shape = LoomShapes.pill,
             color = container,
             contentColor = content,
@@ -60,7 +61,7 @@ fun LoomChip(
         )
     } else {
         Surface(
-            modifier = modifier.heightIn(min = 30.dp).then(semantics),
+            modifier = modifier.heightIn(min = 30.dp).widthIn(max = 320.dp).then(semantics),
             shape = LoomShapes.pill,
             color = container,
             contentColor = content,

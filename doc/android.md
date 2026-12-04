@@ -67,7 +67,7 @@ An oracle keeps workspaces, presets, and codespaces. Each session runs in a code
 
 The start screen shows the codespaces of the paired oracles. A closed codespace does not show.
 
-- Codespaces that need approval come first, under **Needs approval**.
+- Sessions that need you come first, under **Needs you**. These are the sessions that wait for approval of a tool call, and then the sessions that completed a turn that you did not see yet, newest first. Each card shows the title of the session, the workspace, and the branch. Tap a card to open the session. A completed session leaves the list when you open it in a client.
 - The other codespaces show under the name of their workspace. If you paired with more than one oracle, the name of the oracle follows the name of the workspace.
 - For each codespace, the screen shows the branch, the host, the preset, the status, and the number of open sessions. Its icon shows what the sessions do: needs approval, working, or completed.
 - If the app cannot connect to an oracle, a line at the top shows the oracle and the error, with **Retry**.
@@ -126,17 +126,20 @@ The app tells the oracle where to send notifications. The oracle gives this to t
 
 ## Sessions
 
-Tap a codespace to open it. The top bar shows the workspace and the branch of the codespace, and the oracle and the host below them. A row of tabs below the top bar shows the open sessions and the terminals of the codespace. Swipe the row to see more tabs. The icon of a session tab shows what the session does. A completed session becomes idle when you open it in the app.
+Tap a codespace to open it. The top bar shows the title of the session or the terminal that shows, and the workspace and the branch of the codespace below it. A completed session becomes idle when you open it in the app.
 
-- Press **+** at the end of the row to start a new session or a new terminal, or to resume a session.
-- Press **×** on the tab of a session to archive the session. An empty session is deleted instead.
-- A session that starts on a different client gets a tab too.
+Tap the title to open the session list. The list shows the oracle and the host of the codespace, the open sessions, and the terminals. A dot next to the title tells you that a different session of the codespace waits for approval or completed a turn.
+
+- Each session shows an icon for what it does, its status, and its model. Tap a session or a terminal to show it.
+- Press the archive button of a session to archive the session. An empty session is deleted instead.
+- Under **New**, start a new session or a new terminal, or resume a session.
+- A session that starts on a different client shows in the list too.
 
 If the codespace has no open session, the app starts a new session when you open the codespace.
 
 The menu of the top bar has three groups:
 
-1. The items of the tab that shows.
+1. The items of the session or the terminal that shows.
    - For a terminal: **Paste**, **Copy the screen**, and **Close the terminal**.
    - For a session, use the [slash commands](sessions.md#slash-commands) instead, for example `/system-prompt`, `/compact`, `/clear`, `/rename`, and `/archive`.
 2. The panels: **Changes**, **Files**, **Ports**, **Notes**, **Tasks**, and **Jobs**. See [Panels](#panels).
@@ -144,10 +147,10 @@ The menu of the top bar has three groups:
 
 ### Resume a session
 
-1. Press **+** at the end of the row of tabs and choose **Resume a session**, or run `/resume`.
+1. Tap the title in the top bar and choose **Resume a session**, or run `/resume`.
 2. Select a session. You can type to find a session by its title.
 
-The list shows the archived sessions of the codespace, and the sessions of the closed codespaces of the same workspace, newest first. The session opens in a new tab. See [Session archive](oracle.md#session-archive).
+The list shows the archived sessions of the codespace, and the sessions of the closed codespaces of the same workspace, newest first. The session opens and shows. See [Session archive](oracle.md#session-archive).
 
 ### In a session
 
@@ -215,14 +218,14 @@ The **Oracles** screen also shows if the app is connected to each oracle. To con
 
 ## Panels
 
-The panels show in a sheet at the bottom of the screen. The sheet covers the lower half of the screen, so you can see the tab above it.
+The panels show in a sheet at the bottom of the screen. The sheet covers the lower half of the screen, so you can see the session or the terminal above it.
 
 - To open a panel, choose it in the menu of the top bar of a codespace.
-- To change to a different panel, tap its tab at the top of the sheet.
+- To change to a different panel, tap its button at the top of the sheet. Swipe the row of buttons to see more.
 - Drag the sheet up to make it taller. Drag it down, tap above it, or go back to close it.
 - When the keyboard opens, the sheet goes to the full height.
 
-**Changes** and **Tasks** show the session of the tab that shows. If a terminal shows, they show the session that you selected last.
+**Changes** and **Tasks** show the session that shows. If a terminal shows, they show the session that you selected last.
 
 ### Changes and files
 
@@ -253,7 +256,7 @@ Files and diffs have syntax highlights from the grammars of [bat](https://github
 
 ## Terminal
 
-**New terminal** in the **+** menu of the tab row opens a terminal tab on the agent host. The terminal runs your shell in the workspace of the agent.
+**New terminal** in the session list opens a terminal on the agent host. To open the session list, tap the title in the top bar. The terminal runs your shell in the workspace of the agent.
 
 A row above the keyboard has the keys that a phone keyboard does not have: Esc, Tab, arrows, Home, End, Page Up, Page Down, some symbols, Ctrl, and Alt. Ctrl and Alt apply to the next key. A hardware keyboard also works.
 
@@ -268,7 +271,7 @@ The terminal continues to run when the connection stops. The app gets it back wh
 - The agent closed the terminal after `terminal.detached_timeout`.
 - A different client took the terminal.
 
-The terminals that are open on other clients, such as the desktop client, also have tabs. To move a terminal to the phone with its recent output, select its tab and press **Take over**.
+The terminals that are open on other clients, such as the desktop client, also show in the session list. To move a terminal to the phone with its recent output, select it and press **Take over**.
 
 ## Ports
 
@@ -282,7 +285,7 @@ To forward a port of the phone to a port of the agent host, press **Forward** on
 
 ## Jobs
 
-The **Jobs** panel shows the [background jobs](sessions.md#background-jobs) of the agent. The tab label shows the number of jobs that run. Running jobs come first. Each job shows its command, its state, how long it ran, and its session.
+The **Jobs** panel shows the [background jobs](sessions.md#background-jobs) of the agent. Its button shows the number of jobs that run. Running jobs come first. Each job shows its command, its state, how long it ran, and its session.
 
 - Tap a job to see the last part of its output. The app reads the output again every two seconds while the job runs. The copy button copies the output.
 - Press the stop button of a running job to stop it.
@@ -291,7 +294,7 @@ The card of a `shell` call that started a job shows the job number and its state
 
 The app asks you before an action stops running jobs:
 
-- Archiving a session, also with **×** on its tab. Clearing a conversation with `/clear`. The dialog shows the number of jobs.
+- Archiving a session, also with its archive button in the session list. Clearing a conversation with `/clear`. The dialog shows the number of jobs.
 - **Stop codespace** and **Close codespace**.
 
 ## Connections

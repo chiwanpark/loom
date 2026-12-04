@@ -4,21 +4,16 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -30,10 +25,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.chiwanpark.loom.AgentLink
 import com.chiwanpark.loom.LinkState
@@ -69,7 +62,7 @@ fun CodespaceScreen(app: LoomApplication, loom: Loom, link: AgentLink, session: 
     val clipboard = remember(context) { context.getSystemService(ClipboardManager::class.java) }
     val states = rememberSaveableStateHolder()
     val panelStates = rememberSaveableStateHolder()
-    var adding by remember { mutableStateOf(false) }
+    var switching by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var panel by rememberSaveable { mutableStateOf<CodespacePanel?>(null) }
@@ -97,6 +90,11 @@ fun CodespaceScreen(app: LoomApplication, loom: Loom, link: AgentLink, session: 
     val panelSession = (selected as? CodespaceTab.Session)?.id
         ?: lastSession?.takeIf { id -> sessions.any { it.id == id } }
         ?: sessions.firstOrNull()?.id
+    val othersNeedYou = sessions.any {
+        CodespaceTab.Session(it.id) != selected &&
+            (it.status == SessionStatus.WAITING_APPROVAL || it.status == SessionStatus.COMPLETED)
+    }
+    val codespaceLabel = codespace?.let(::codespaceTitle) ?: codespaceName(link)
 
     fun show(tab: CodespaceTab?) {
         val screen = when (tab) {
@@ -162,9 +160,12 @@ fun CodespaceScreen(app: LoomApplication, loom: Loom, link: AgentLink, session: 
         topBar = {
             Column {
                 LoomTopBar(
-                    codespace?.let(::codespaceTitle) ?: codespaceName(link),
-                    subtitle = listOfNotNull(link.host, codespace?.host).joinToString(" · "),
+                    selected?.let { tabTitle(link, it) } ?: codespaceLabel,
+                    subtitle = codespaceLabel.takeIf { selected != null },
                     onBack = { app.navigator.pop() },
+                    onTitle = { switching = true },
+                    titleLabel = if (othersNeedYou) "Switch session; another session needs you" else "Switch session",
+                    titleBadge = othersNeedYou,
                 ) {
                     IconButton(onClick = { menu = true }) { LoomIcon(LoomIcons.More, "More") }
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
@@ -194,38 +195,6 @@ fun CodespaceScreen(app: LoomApplication, loom: Loom, link: AgentLink, session: 
                             HorizontalDivider()
                             if (codespace.stoppable) MenuEntry("Stop codespace", LoomIcons.Stop, close) { stopping = true }
                             MenuEntry("Close codespace", LoomIcons.Trash, close) { closing = oracle to codespace }
-                        }
-                    }
-                }
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.weight(1f)) {
-                        if (tabs.isNotEmpty()) {
-                            PrimaryScrollableTabRow(
-                                selectedTabIndex = tabs.indexOf(selected).coerceAtLeast(0),
-                                edgePadding = 0.dp,
-                                divider = {},
-                            ) {
-                                for (tab in tabs) {
-                                    Tab(
-                                        selected = tab == selected,
-                                        onClick = { show(tab) },
-                                        text = {
-                                            TabLabel(link, tab, onClose = {
-                                                if (tab is CodespaceTab.Session) requestArchive(tab.id)
-                                            })
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    Box {
-                        IconButton(onClick = { adding = true }) { LoomIcon(LoomIcons.Plus, "New tab") }
-                        DropdownMenu(expanded = adding, onDismissRequest = { adding = false }) {
-                            val close = { adding = false }
-                            MenuEntry("New session", LoomIcons.MessageSquareCode, close) { newSession() }
-                            MenuEntry("New terminal", LoomIcons.Terminal, close) { show(CodespaceTab.Terminal(0)) }
-                            MenuEntry("Resume a session", LoomIcons.ArchiveRestore, close) { resuming = true }
                         }
                     }
                 }
@@ -277,7 +246,7 @@ fun CodespaceScreen(app: LoomApplication, loom: Loom, link: AgentLink, session: 
                     }
                     null -> CenteredMessage(
                         if (link.state == LinkState.Connected) {
-                            "No open sessions. Start one with + above."
+                            "No open sessions. Tap the title above to start one."
                         } else {
                             "Connecting to the codespace…"
                         },
@@ -287,6 +256,24 @@ fun CodespaceScreen(app: LoomApplication, loom: Loom, link: AgentLink, session: 
         }
     }
 
+    if (switching) {
+        SessionSwitcherSheet(
+            title = codespaceLabel,
+            subtitle = listOfNotNull(link.host, codespace?.host).joinToString(" · "),
+            sessions = sessions,
+            terminals = tabs.filterIsInstance<CodespaceTab.Terminal>()
+                .map { SwitcherTerminal(it.number, tabTitle(link, it)) },
+            selectedSession = (selected as? CodespaceTab.Session)?.id,
+            selectedTerminal = (selected as? CodespaceTab.Terminal)?.number,
+            onSession = { show(CodespaceTab.Session(it)) },
+            onTerminal = { show(CodespaceTab.Terminal(it)) },
+            onArchive = { requestArchive(it) },
+            onNewSession = { newSession() },
+            onNewTerminal = { show(CodespaceTab.Terminal(0)) },
+            onResume = { resuming = true },
+            onDismiss = { switching = false },
+        )
+    }
     panel?.let { current ->
         PanelSheet(
             app,
@@ -358,37 +345,9 @@ fun CodespaceScreen(app: LoomApplication, loom: Loom, link: AgentLink, session: 
 
 private fun codespaceName(link: AgentLink): String = link.workspace?.substringAfterLast('/') ?: "Codespace"
 
-@Composable
-private fun TabLabel(link: AgentLink, tab: CodespaceTab, onClose: () -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        when (tab) {
-            is CodespaceTab.Session -> {
-                val summary = link.sessions.firstOrNull { it.id == tab.id }
-                if (summary != null && summary.status != SessionStatus.IDLE) {
-                    SessionStatusIcon(summary.status)
-                } else {
-                    LoomIcon(LoomIcons.MessageSquareCode, null, size = 18.dp)
-                }
-                Text(
-                    summary?.title ?: "Session",
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 160.dp).padding(start = 6.dp),
-                )
-                IconButton(onClick = onClose, modifier = Modifier.size(28.dp)) {
-                    LoomIcon(LoomIcons.X, "Archive the session", size = 16.dp)
-                }
-            }
-            is CodespaceTab.Terminal -> {
-                LoomIcon(LoomIcons.Terminal, null, size = 18.dp)
-                val title = link.terminal(tab.number)?.frame?.title?.takeIf { it.isNotBlank() }
-                Text(
-                    title ?: if (tab.number == 0) "Terminal" else "Terminal ${tab.number}",
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 160.dp).padding(start = 6.dp),
-                )
-            }
-        }
-    }
+private fun tabTitle(link: AgentLink, tab: CodespaceTab): String = when (tab) {
+    is CodespaceTab.Session -> link.sessions.firstOrNull { it.id == tab.id }?.title ?: "Session"
+    is CodespaceTab.Terminal ->
+        link.terminal(tab.number)?.frame?.title?.takeIf { it.isNotBlank() }
+            ?: if (tab.number == 0) "Terminal" else "Terminal ${tab.number}"
 }

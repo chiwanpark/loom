@@ -1296,6 +1296,11 @@ pub fn in_time(now: u64, then: u64) -> String {
 }
 
 #[uniffi::export]
+pub fn age(now: u64, then: u64) -> String {
+    loom_view_model::settings::age(now, then)
+}
+
+#[uniffi::export]
 pub fn repository_url(text: String) -> Option<String> {
     let text = text.trim();
     ["https://", "git@", "ssh://"]

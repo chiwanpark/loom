@@ -49,7 +49,7 @@ import com.chiwanpark.loom.ui.components.SheetHandle
 import com.chiwanpark.loom.ui.components.SheetRadioOption
 
 @Composable
-private fun PreviewTheme(dark: Boolean, content: @Composable () -> Unit) {
+internal fun PreviewTheme(dark: Boolean, content: @Composable () -> Unit) {
     CompositionLocalProvider(LocalLoomPalette provides if (dark) LoomPalette.Dark else LoomPalette.Light) {
         MaterialTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme()) {
             Surface(color = MaterialTheme.colorScheme.background, content = content)
