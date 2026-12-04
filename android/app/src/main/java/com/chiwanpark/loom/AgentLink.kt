@@ -1,5 +1,6 @@
 package com.chiwanpark.loom
 
+import android.graphics.Bitmap
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -14,6 +15,7 @@ import com.chiwanpark.loom.core.ConversationItem
 import com.chiwanpark.loom.core.ConversationUpdate
 import com.chiwanpark.loom.core.Forward
 import com.chiwanpark.loom.core.Host
+import com.chiwanpark.loom.core.ImageData
 import com.chiwanpark.loom.core.JobSummary
 import com.chiwanpark.loom.core.Loom
 import com.chiwanpark.loom.core.LoomException
@@ -56,6 +58,8 @@ data class AppNotice(val level: NoticeLevel, val message: String)
 /** A conversation item with the key that stays when earlier items go before it. */
 data class ShownItem(val key: Long, val item: ConversationItem)
 
+class DraftImage(val image: ImageData, val thumbnail: Bitmap)
+
 /** One session's conversation as the app shows it, kept up to date by the core. */
 class ConversationState(val session: String) {
     /** The latest items of the session, oldest first; earlier ones load on demand. */
@@ -76,6 +80,7 @@ class ConversationState(val session: String) {
     var policy by mutableStateOf<Policy?>(null)
     var commentGuard by mutableStateOf<Boolean?>(null)
     var contextTokens by mutableStateOf<ULong?>(null)
+    var contextWindow by mutableStateOf<ULong?>(null)
     var pendingApprovals by mutableStateOf(0)
 
     /** Messages sent while a turn ran, waiting to be delivered. */
@@ -86,6 +91,8 @@ class ConversationState(val session: String) {
 
     var slash by mutableStateOf(SlashStatus(busy = false, empty = true, canContinue = false, archived = false))
         private set
+
+    val draftImages = mutableStateListOf<DraftImage>()
 
     /** Counts the updates, so the screen can follow every change, also one that only grows the last item. */
     var revision by mutableStateOf(0L)
@@ -109,6 +116,7 @@ class ConversationState(val session: String) {
         policy = update.policy
         commentGuard = update.commentGuard
         contextTokens = update.contextTokens
+        contextWindow = update.contextWindow
         pendingApprovals = update.pendingApprovals.toInt()
         waiting = update.waiting
         rewindFrom = update.rewindFrom.toLong()

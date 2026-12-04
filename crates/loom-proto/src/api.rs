@@ -14,7 +14,7 @@ use crate::session::{
     UsageSoFar,
 };
 
-pub const PROTOCOL_VERSION: u16 = 23;
+pub const PROTOCOL_VERSION: u16 = 24;
 pub const UPDATE_PROTOCOL_MIN: u16 = 15;
 
 pub type RequestId = u64;

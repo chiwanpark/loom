@@ -1,6 +1,7 @@
 package com.chiwanpark.loom.ui
 
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.dynamicDarkColorScheme
@@ -17,13 +18,14 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.isSpecified
+import androidx.compose.ui.unit.dp
 import com.chiwanpark.loom.Settings
 
 /**
- * Material 3 in the colors of the user's wallpaper, with text `textScale`
- * times the system's text size and text in blocks `blockScale` times that,
- * in the fonts with these ids, and with the fallback fonts for what the
- * fonts lack.
+ * Material 3 in the colors of the user's wallpaper with Loom's accents, with
+ * text `textScale` times the system's text size and text in blocks
+ * `blockScale` times that, in the fonts with these ids, and with the fallback
+ * fonts for what the fonts lack.
  */
 @Composable
 fun LoomTheme(
@@ -36,7 +38,8 @@ fun LoomTheme(
     content: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
-    val colors = if (isSystemInDarkTheme()) {
+    val dark = isSystemInDarkTheme()
+    val colors = if (dark) {
         dynamicDarkColorScheme(context)
     } else {
         dynamicLightColorScheme(context)
@@ -61,6 +64,7 @@ fun LoomTheme(
         LocalDensity provides Density(density.density, density.fontScale * textScale),
         LocalCodeFont provides (codeFamily ?: FontFamily.Monospace),
         LocalBlockScale provides blockScale,
+        LocalLoomPalette provides if (dark) LoomPalette.Dark else LoomPalette.Light,
     ) {
         MaterialTheme(colorScheme = colors, typography = typography, content = content)
     }
@@ -84,14 +88,78 @@ fun blockStyle(style: TextStyle): TextStyle {
     )
 }
 
-/** Colors that Material 3 has no role for: success and warning, as the desktop's themes have. */
+/**
+ * Colors that Material 3 has no role for, from Loom's logo: work in progress
+ * (`accent`), something that waits for the user (`attention`), and success.
+ * Each has a container color for the background of a card and a content
+ * color for text on it.
+ */
+class LoomPalette(
+    val accent: Color,
+    val onAccent: Color,
+    val accentContainer: Color,
+    val onAccentContainer: Color,
+    val attention: Color,
+    val attentionContainer: Color,
+    val onAttentionContainer: Color,
+    val success: Color,
+    val hunk: Color,
+) {
+    companion object {
+        val Light = LoomPalette(
+            accent = Color(0xFF1C7D66),
+            onAccent = Color.White,
+            accentContainer = Color(0xFFCDEFE5),
+            onAccentContainer = Color(0xFF0B3A2F),
+            attention = Color(0xFF8F5B00),
+            attentionContainer = Color(0xFFFCEBC4),
+            onAttentionContainer = Color(0xFF3D2700),
+            success = Color(0xFF1E8E3E),
+            hunk = Color(0xFF007B83),
+        )
+        val Dark = LoomPalette(
+            accent = Color(0xFF5CCBA9),
+            onAccent = Color(0xFF00382B),
+            accentContainer = Color(0xFF16473B),
+            onAccentContainer = Color(0xFFCDEFE5),
+            attention = Color(0xFFEDB443),
+            attentionContainer = Color(0xFF4A3500),
+            onAttentionContainer = Color(0xFFFCE3AE),
+            success = Color(0xFF81C995),
+            hunk = Color(0xFF78D9EC),
+        )
+    }
+}
+
+val LocalLoomPalette = staticCompositionLocalOf { LoomPalette.Light }
+
 object LoomColors {
+    val accent: Color
+        @Composable @ReadOnlyComposable get() = LocalLoomPalette.current.accent
+    val onAccent: Color
+        @Composable @ReadOnlyComposable get() = LocalLoomPalette.current.onAccent
+    val accentContainer: Color
+        @Composable @ReadOnlyComposable get() = LocalLoomPalette.current.accentContainer
+    val onAccentContainer: Color
+        @Composable @ReadOnlyComposable get() = LocalLoomPalette.current.onAccentContainer
+    val attention: Color
+        @Composable @ReadOnlyComposable get() = LocalLoomPalette.current.attention
+    val attentionContainer: Color
+        @Composable @ReadOnlyComposable get() = LocalLoomPalette.current.attentionContainer
+    val onAttentionContainer: Color
+        @Composable @ReadOnlyComposable get() = LocalLoomPalette.current.onAttentionContainer
     val success: Color
-        @Composable get() = if (isSystemInDarkTheme()) Color(0xFF81C995) else Color(0xFF1E8E3E)
+        @Composable @ReadOnlyComposable get() = LocalLoomPalette.current.success
     val warning: Color
-        @Composable get() = if (isSystemInDarkTheme()) Color(0xFFFDD663) else Color(0xFFB06000)
+        @Composable @ReadOnlyComposable get() = LocalLoomPalette.current.attention
     val hunk: Color
-        @Composable get() = if (isSystemInDarkTheme()) Color(0xFF78D9EC) else Color(0xFF007B83)
+        @Composable @ReadOnlyComposable get() = LocalLoomPalette.current.hunk
+}
+
+object LoomShapes {
+    val medium = RoundedCornerShape(12.dp)
+    val large = RoundedCornerShape(20.dp)
+    val pill = RoundedCornerShape(percent = 50)
 }
 
 /** A host's `#rrggbb` color, or null when it has none. */

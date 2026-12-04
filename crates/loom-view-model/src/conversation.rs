@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use loom_proto::{
-    ContentPart, Decision, Delivery, EventWindow, History, JobInfo, PendingMessage,
+    ContentPart, ContextWindow, Decision, Delivery, EventWindow, History, JobInfo, PendingMessage,
     ReasoningEffort, SequencedEvent, SessionEvent, SessionInfo, SessionState, ToolCall, ToolResult,
     TurnOutcome, Usage, UsageSoFar, apply_pending,
 };
@@ -177,6 +177,7 @@ pub struct Conversation<I = Attachment> {
     pub state: SessionState,
     pub last_usage: Option<Usage>,
     pub total_usage: Usage,
+    pub context_window: Option<ContextWindow>,
     /// The messages sent while a turn ran that wait to be delivered, in
     /// order.
     pub pending: Vec<PendingMessage>,
@@ -226,6 +227,7 @@ impl<I> Conversation<I> {
             items: Vec::new(),
             last_usage: None,
             total_usage: Usage::default(),
+            context_window: None,
             pending: Vec::new(),
             last_seq: 0,
             revision: 0,
@@ -266,6 +268,9 @@ impl<I> Conversation<I> {
         self.events.clear();
         self.total_usage = window.usage.total;
         self.last_usage = window.usage.last;
+        if let Some(context_window) = &window.context_window {
+            self.context_window = Some(context_window.clone());
+        }
         self.pending = window.pending.clone();
         self.has_older = window.has_older;
         self.last_seq = 0;
@@ -390,6 +395,13 @@ impl<I> Conversation<I> {
         if let Some(revision) = self.item_revisions.get_mut(index) {
             *revision = self.revision;
         }
+    }
+
+    pub fn context_window_tokens(&self) -> Option<u64> {
+        self.context_window
+            .as_ref()
+            .filter(|window| self.info.model.as_deref() == Some(window.model.as_str()))
+            .map(|window| window.tokens)
     }
 
     pub fn title(&self) -> String {
@@ -708,6 +720,9 @@ impl<I> Conversation<I> {
                 self.notice(kind, job_finished(job));
             }
             SessionEvent::TurnContinued => self.notice(NoticeKind::Info, "Continued.".into()),
+            SessionEvent::ContextWindow { window } => {
+                self.context_window = Some(window.clone());
+            }
             // Kept above.
             SessionEvent::PendingAdded { .. }
             | SessionEvent::PendingRemoved { .. }
@@ -1070,6 +1085,7 @@ mod tests {
             has_older: true,
             usage: usage_before(&events[..3]),
             pending: Vec::new(),
+            context_window: None,
         });
         assert_ne!(conv.generation, generation);
         events[3..].iter().for_each(|e| {
@@ -1129,6 +1145,7 @@ mod tests {
             has_older: true,
             usage: UsageSoFar::default(),
             pending: vec![message(1, "held", Delivery::Queue)],
+            context_window: None,
         });
         feed(
             &mut conv,
@@ -1191,6 +1208,7 @@ mod tests {
             has_older: true,
             usage: UsageSoFar::default(),
             pending: Vec::new(),
+            context_window: None,
         });
         feed(
             &mut conv,
@@ -1394,6 +1412,30 @@ mod tests {
     }
 
     #[test]
+    fn the_context_window_counts_only_for_the_session_model() {
+        let mut conv = Conversation::new(SessionInfo {
+            model: Some("p/big".into()),
+            ..info()
+        });
+        assert_eq!(conv.context_window_tokens(), None);
+        feed(
+            &mut conv,
+            vec![SessionEvent::ContextWindow {
+                window: ContextWindow {
+                    model: "p/big".into(),
+                    tokens: 1_000_000,
+                },
+            }],
+        );
+        assert_eq!(conv.context_window_tokens(), Some(1_000_000));
+        conv.info.model = Some("p/small".into());
+        assert_eq!(conv.context_window_tokens(), None);
+        feed(&mut conv, vec![SessionEvent::Cleared]);
+        conv.info.model = Some("p/big".into());
+        assert_eq!(conv.context_window_tokens(), Some(1_000_000));
+    }
+
+    #[test]
     fn context_size_counts_cached_tokens_and_resets_on_compaction() {
         let mut conv = Conversation::new(info());
         let usage = Usage {
@@ -1548,6 +1590,7 @@ mod tests {
             has_older: true,
             usage: UsageSoFar::default(),
             pending: Vec::new(),
+            context_window: None,
         });
         tail.apply(&SequencedEvent {
             seq: 50,

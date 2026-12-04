@@ -6,19 +6,20 @@ All notable changes to Loom are listed here, newest first. Versions follow [Sema
 
 ### Upgrade notes
 
-- **Update the agents and the clients together.** The protocol version is now 23. A client of this version does not work with an agent of an earlier version, and the opposite.
+- **Update the agents and the clients together.** The protocol version is now 24. A client of this version does not work with an agent of an earlier version, and the opposite.
 
 ### New features
 
 - **Slash commands.** Type `/` in the prompt box of the desktop client or the Android app to see the commands of the session: `/compact [focus]`, `/clear`, `/rewind`, `/continue`, `/model`, `/effort`, `/policy`, `/comment-guard`, `/rename`, `/new`, `/resume`, `/archive`, `/unarchive`, `/system-prompt`, and `/help`. A command without its optional argument opens a dialog. See [Slash commands](doc/sessions.md#slash-commands).
 - **Focus of a compaction.** `/compact` can have a focus, for example `/compact the API changes`. The summary keeps more about the focus.
 - **Continue a turn.** `/continue` starts a new turn without a new message after a turn that failed, that you stopped, or that an agent restart stopped. See [Continue a turn](doc/sessions.md#continue-a-turn).
+- **New session screen in the Android app.** A card above the prompt box shows the tool call that waits for approval, with large **Allow**, **Always**, and **Deny** buttons, and the phone vibrates when a new call waits. Completed tool calls in a row show as one group with their names and changed lines, and each tool call shows its command or path. You can attach images to a message. The buttons in the prompt box show and change the model, the reasoning effort, the action for tool calls, and the comment guard. The model button also shows the context used and the context window of the model, for example **48K / 1M**. `/model`, `/effort`, `/policy`, `/comment-guard`, and `/rewind` without an argument open a panel at the bottom of the screen. During a turn, tap the arrow to queue a message, or touch and hold it to steer the turn. See [In a session](doc/android.md#in-a-session).
 
 ### Changes
 
 - **Shell commands of different sessions run at the same time.** A `shell` call no longer waits until the `shell` calls of other sessions of the agent end. The `read`, `edit`, and `write` calls of other sessions also no longer wait for a running command. The agent still finds a file that a command changed after a session read it, and refuses an edit of that file until the session reads it again.
 - **No "Open pull request" menu item.** The codespace menu of the desktop client and the Android app does not have **Open pull request** any more. See [Codespace menu](doc/desktop.md#codespace-menu).
-- **Session controls move to slash commands.** The desktop client does not have the **Compact** and **Clear** buttons below the prompt box any more. The model, the reasoning effort, the policy action, the comment guard, and **Archived** in the status bar only show the values; their tooltips name the command that changes them. The Android app does not have **System prompt**, **Compact the context**, **Clear the conversation**, **Rename the session**, and **Archive the session** in the menu of a session any more, and the row above the prompt box only shows the settings. `ctrl-shift-m` and **session: choose model** still select the model on the desktop.
+- **Session controls move to slash commands.** The desktop client does not have the **Compact** and **Clear** buttons below the prompt box any more. The model, the reasoning effort, the policy action, the comment guard, and **Archived** in the status bar only show the values; their tooltips name the command that changes them. The Android app does not have **System prompt**, **Compact the context**, **Clear the conversation**, **Rename the session**, and **Archive the session** in the menu of a session any more. `ctrl-shift-m` and **session: choose model** still select the model on the desktop.
 - **Clear asks only when jobs run.** `/clear` clears the conversation immediately. It asks you first only when background jobs of the session run, because the agent stops them.
 
 ## 0.10.0

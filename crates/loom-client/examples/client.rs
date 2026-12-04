@@ -335,6 +335,13 @@ fn render_event(
         SessionEvent::TurnContinued => {
             let _ = writeln!(out, "[turn continued]");
         }
+        SessionEvent::ContextWindow { window } => {
+            let _ = writeln!(
+                out,
+                "\x1b[2m[context window of {}: {} tokens]\x1b[0m",
+                window.model, window.tokens
+            );
+        }
     }
     None
 }

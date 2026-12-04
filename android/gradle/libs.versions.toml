@@ -11,6 +11,8 @@ code-scanner = "16.1.0"
 markdown = "0.46.0"
 lucide = "2.2.1"
 firebase-bom = "35.2.0"
+junit = "4.13.2"
+screenshot = "0.0.1-alpha16"
 
 [libraries]
 compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "compose-bom" }
@@ -33,6 +35,8 @@ markdown-m3 = { group = "com.mikepenz", name = "multiplatform-markdown-renderer-
 # Firebase Cloud Messaging, which delivers notifications from agents.
 firebase-bom = { group = "com.google.firebase", name = "firebase-bom", version.ref = "firebase-bom" }
 firebase-messaging = { group = "com.google.firebase", name = "firebase-messaging" }
+junit = { group = "junit", name = "junit", version.ref = "junit" }
+screenshot-validation-api = { group = "com.android.tools.screenshot", name = "screenshot-validation-api", version.ref = "screenshot" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

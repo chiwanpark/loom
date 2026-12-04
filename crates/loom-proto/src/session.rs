@@ -296,6 +296,15 @@ pub enum SessionEvent {
         output: String,
     },
     TurnContinued,
+    ContextWindow {
+        window: ContextWindow,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextWindow {
+    pub model: String,
+    pub tokens: u64,
 }
 
 /// How a message a client sends goes into the conversation.
@@ -399,6 +408,7 @@ pub struct EventWindow {
     pub usage: UsageSoFar,
     /// The messages waiting as of the window's start.
     pub pending: Vec<PendingMessage>,
+    pub context_window: Option<ContextWindow>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
