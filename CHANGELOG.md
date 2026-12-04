@@ -2,6 +2,12 @@
 
 All notable changes to Loom are listed here, newest first. Versions follow [Semantic Versioning](https://semver.org). While Loom is on 0.x, a minor version may include breaking changes.
 
+## Unreleased
+
+### Changes
+
+- **Shell commands of different sessions run at the same time.** A `shell` call no longer waits until the `shell` calls of other sessions of the agent end. The `read`, `edit`, and `write` calls of other sessions also no longer wait for a running command. The agent still finds a file that a command changed after a session read it, and refuses an edit of that file until the session reads it again.
+
 ## 0.10.0
 
 ### Upgrade notes

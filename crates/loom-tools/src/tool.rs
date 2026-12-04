@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 use crate::env::CommandEnv;
 use crate::error::{Result, ToolError};
 use crate::jobs::JobScope;
-use crate::workspace::{FileAccess, FileGuard, FileTracker, Workspace, WorkspaceGuard};
+use crate::workspace::{FileAccess, FileGuard, FileTracker, Workspace};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -177,10 +177,6 @@ impl ToolContext {
     /// Locks several files at once, in an order that cannot deadlock.
     pub async fn lock_files(&self, paths: &[&std::path::Path], access: FileAccess) -> FileGuard {
         self.workspace.locks().lock_files(paths, access).await
-    }
-
-    pub async fn lock_workspace(&self) -> WorkspaceGuard {
-        self.workspace.locks().lock_workspace().await
     }
 
     pub fn with_cancel(mut self, cancel: CancellationToken) -> Self {

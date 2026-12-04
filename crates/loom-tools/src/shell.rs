@@ -233,11 +233,6 @@ impl Tool for ShellTool {
                 )
                 .await;
         }
-        let _guard = tokio::select! {
-            guard = ctx.lock_workspace() => guard,
-            _ = ctx.cancel.cancelled() => return Err(ToolError::Cancelled),
-        };
-
         let timeout = args
             .timeout
             .filter(|seconds| *seconds > 0)
@@ -1013,30 +1008,49 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn waits_for_file_tools_to_finish() {
+    async fn does_not_wait_for_file_locks() {
         let (_dir, ctx) = context();
-        let guard = ctx
+        let _guard = ctx
             .workspace
             .locks()
             .lock_file(&ctx.workspace.root().join("a"), FileAccess::Write)
             .await;
-        let task = {
+        let output = tokio::time::timeout(
+            Duration::from_secs(5),
+            ShellTool::default().call(&ctx, json!({"command": "echo ok"})),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(output.content, "ok\n");
+    }
+
+    #[tokio::test]
+    async fn runs_commands_at_the_same_time() {
+        let (_dir, ctx) = context();
+        let waiter = {
             let ctx = ctx.clone();
             tokio::spawn(async move {
                 ShellTool::default()
-                    .call(&ctx, json!({"command": "echo ok"}))
+                    .call(
+                        &ctx,
+                        json!({"command": "while [ ! -e flag ]; do sleep 0.05; done; echo waited", "timeout": 10}),
+                    )
                     .await
             })
         };
         tokio::time::sleep(Duration::from_millis(100)).await;
-        assert!(!task.is_finished());
-        drop(guard);
-        let output = tokio::time::timeout(Duration::from_secs(5), task)
+        let output = ShellTool::default()
+            .call(&ctx, json!({"command": "touch flag && echo touched"}))
+            .await
+            .unwrap();
+        assert_eq!(output.content, "touched\n");
+        let output = tokio::time::timeout(Duration::from_secs(10), waiter)
             .await
             .unwrap()
             .unwrap()
             .unwrap();
-        assert_eq!(output.content, "ok\n");
+        assert_eq!(output.content, "waited\n");
     }
 
     #[tokio::test]
