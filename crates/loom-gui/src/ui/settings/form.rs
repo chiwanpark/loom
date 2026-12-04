@@ -385,12 +385,65 @@ pub fn open(
         _ => None,
     });
     let title = title.into();
-    window.open_dialog(cx, move |dialog, _, _| {
+    crate::ui::dialogs::open_dialog(window, cx, move |dialog, _, _| {
         dialog.title(title.clone()).w(px(560.)).child(view.clone())
     });
     if let Some(input) = first {
         window.defer(cx, move |window, cx| {
             input.update(cx, |input, cx| input.focus(window, cx));
         });
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use gpui::{TestAppContext, VisualTestContext};
+    use gpui_component::Root;
+
+    use super::*;
+
+    struct Blank;
+
+    impl Render for Blank {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+        }
+    }
+
+    pub(crate) fn blank_window(cx: &mut TestAppContext) -> &mut VisualTestContext {
+        cx.update(gpui_component::init);
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|_| Blank);
+            Root::new(view, window, cx)
+        });
+        cx
+    }
+
+    pub(crate) fn has_dialog(cx: &mut VisualTestContext) -> bool {
+        cx.update(|window, cx| window.has_active_dialog(cx))
+    }
+
+    #[gpui::test]
+    fn enter_in_a_text_box_does_not_close_the_dialog(cx: &mut TestAppContext) {
+        let cx = blank_window(cx);
+        cx.update(|window, cx| {
+            open(
+                "Name",
+                None,
+                vec![Field::text("Name")],
+                "Save",
+                |values, done, window, cx| {
+                    done.fail(format!("{} is taken.", values.text(0)), window, cx)
+                },
+                window,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        cx.simulate_input("app");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(has_dialog(cx));
+        assert!(cx.debug_bounds("form-error").is_some());
     }
 }

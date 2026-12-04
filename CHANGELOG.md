@@ -27,6 +27,10 @@ All notable changes to Loom are listed here, newest first. Versions follow [Sema
 - **Session controls move to slash commands.** The desktop client does not have the **Compact** and **Clear** buttons below the prompt box any more. The model, the reasoning effort, the policy action, the comment guard, and **Archived** in the status bar only show the values; their tooltips name the command that changes them. The Android app does not have **System prompt**, **Compact the context**, **Clear the conversation**, **Rename the session**, and **Archive the session** in the menu of a session any more. `ctrl-shift-m` and **session: choose model** still select the model on the desktop.
 - **Clear asks only when jobs run.** `/clear` clears the conversation immediately. It asks you first only when background jobs of the session run, because the agent stops them.
 
+### Fixes
+
+- **Enter in a dialog of the desktop client.** Enter in a text box no longer closes the dialog. Before, Enter closed the dialog of a setting even when the oracle refused the value, and closed the **New codespace**, **Close codespace**, **Add repository**, and **Choose a model** dialogs without a result.
+
 ## 0.10.0
 
 ### Upgrade notes

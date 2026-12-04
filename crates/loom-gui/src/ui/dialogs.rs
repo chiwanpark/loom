@@ -8,6 +8,7 @@ use gpui::{
     Subscription, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::button::{Button, ButtonVariant, ButtonVariants};
+use gpui_component::dialog::Dialog;
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{ActiveTheme, Sizable, WindowExt, h_flex, v_flex};
 use loom_client::BrowserCallback;
@@ -21,6 +22,16 @@ use crate::ui::notify;
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(600);
 
 pub type Submit = Rc<dyn Fn(Vec<String>, &mut Window, &mut App)>;
+
+pub fn open_dialog(
+    window: &mut Window,
+    cx: &mut App,
+    build: impl Fn(Dialog, &mut Window, &mut App) -> Dialog + 'static,
+) {
+    window.open_dialog(cx, move |dialog, window, cx| {
+        build(dialog, window, cx).on_ok(|_, _, _| false)
+    });
+}
 
 pub struct FormField {
     pub label: &'static str,
@@ -144,7 +155,7 @@ pub fn open_form(
         }
     });
     let first = view.read(cx).fields.first().map(|(_, input)| input.clone());
-    window.open_dialog(cx, move |dialog, _, _| {
+    open_dialog(window, cx, move |dialog, _, _| {
         dialog.title(title).w(px(520.)).child(view.clone())
     });
     focus_later(first, window, cx);
@@ -421,7 +432,7 @@ pub fn open_model_picker(
         picker
     });
     let filter = view.read(cx).filter.clone();
-    window.open_dialog(cx, move |dialog, _, _| {
+    open_dialog(window, cx, move |dialog, _, _| {
         dialog
             .title("Choose a model")
             .w(px(560.))
