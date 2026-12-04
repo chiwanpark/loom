@@ -37,6 +37,10 @@ impl CloseCodespaceView {
         })
     }
 
+    fn is_changed(&self, cx: &App) -> bool {
+        !self.choices.is_empty() || !self.message.read(cx).value().is_empty()
+    }
+
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let message = self.message.read(cx).value().trim().to_owned();
         let message = (!message.is_empty()).then_some(message);
@@ -198,10 +202,16 @@ pub fn open_close(
         error: None,
         on_close,
     });
-    crate::ui::dialogs::open_dialog(window, cx, move |dialog, _, _| {
-        dialog
-            .title("Close codespace")
-            .w(px(560.))
-            .child(view.clone())
-    });
+    let form = view.clone();
+    crate::ui::dialogs::open_guarded(
+        window,
+        cx,
+        move |cx| form.read(cx).is_changed(cx),
+        move |dialog, _, _| {
+            dialog
+                .title("Close codespace")
+                .w(px(560.))
+                .child(view.clone())
+        },
+    );
 }
