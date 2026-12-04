@@ -472,28 +472,6 @@ impl<I> Conversation<I> {
         false
     }
 
-    pub fn rewind_targets(&self) -> Vec<(u64, String)> {
-        let from = self.rewind_from();
-        let mut targets: Vec<(u64, String)> = self
-            .items
-            .iter()
-            .zip(&self.item_keys)
-            .filter_map(|(item, key)| match item {
-                Item::User { text, images } if *key >= from => {
-                    let text = match (text.trim().is_empty(), images.len()) {
-                        (false, _) => text.clone(),
-                        (true, 1) => "1 image".to_owned(),
-                        (true, n) => format!("{n} images"),
-                    };
-                    Some((*key, text))
-                }
-                _ => None,
-            })
-            .collect();
-        targets.reverse();
-        targets
-    }
-
     pub fn slash_status(&self) -> crate::slash::SessionStatus {
         crate::slash::SessionStatus {
             busy: self.is_busy(),
@@ -1631,33 +1609,6 @@ mod tests {
             }],
         );
         assert!(!conv.can_rewind(5));
-    }
-
-    #[test]
-    fn rewind_targets_list_the_messages_newest_first() {
-        let user = |text: &str| SessionEvent::UserMessage {
-            content: vec![ContentPart::text(text)],
-        };
-        let mut conv = Conversation::new(info());
-        feed(&mut conv, vec![user("one"), user("two")]);
-        assert_eq!(
-            conv.rewind_targets(),
-            [(2, "two".to_owned()), (1, "one".to_owned())]
-        );
-        feed(
-            &mut conv,
-            vec![
-                SessionEvent::ContextCompacted {
-                    removed_messages: 2,
-                    summarized: true,
-                },
-                user("three"),
-            ],
-        );
-        assert_eq!(
-            conv.rewind_targets(),
-            [(4, "three".to_owned()), (2, "two".to_owned())]
-        );
     }
 
     #[test]
