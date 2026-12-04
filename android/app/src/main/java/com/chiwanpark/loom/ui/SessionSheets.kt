@@ -146,7 +146,7 @@ internal fun ColumnScope.ModelChoices(
             onValueChange = { filter = it },
             placeholder = "Find a model",
             maxLines = 1,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = LoomSpacing.sheetEdge, vertical = 4.dp),
         )
     }
     Box(Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 520.dp), contentAlignment = Alignment.TopCenter) {

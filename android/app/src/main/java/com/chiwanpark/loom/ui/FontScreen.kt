@@ -241,7 +241,7 @@ private fun LazyListScope.fontList(
 
 @Composable
 private fun ChoiceRowPadded(font: FontChoice, selected: Boolean, catalog: FontCatalog, onClick: () -> Unit) {
-    Row(Modifier.padding(horizontal = 12.dp)) {
+    Row(Modifier.padding(horizontal = LoomSpacing.edge - 4.dp)) {
         ChoiceRow(font.name, fontDetail(font, catalog), selected, titleFont = font.family, onClick = onClick)
     }
 }
@@ -268,7 +268,7 @@ private const val MAX_SCRIPTS = 3
 /** Whether the screen picks the font itself or its fallback font. */
 @Composable
 private fun FallbackSwitch(fallback: Boolean, onChange: (Boolean) -> Unit) {
-    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 8.dp)) {
+    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(start = LoomSpacing.edge, end = LoomSpacing.edge, top = 8.dp)) {
         listOf(false to "Font", true to "Fallback font").forEachIndexed { index, (value, label) ->
             SegmentedButton(
                 selected = fallback == value,
@@ -290,7 +290,7 @@ private fun SearchControls(
     category: String?,
     onCategory: ((String?) -> Unit)?,
 ) {
-    Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp)) {
+    Column(Modifier.padding(start = LoomSpacing.edge, end = LoomSpacing.edge, top = 8.dp)) {
         CompactTextField(
             value = query,
             onValueChange = onQuery,
@@ -338,7 +338,7 @@ private fun SearchControls(
 @Composable
 private fun FontPreview() {
     Column(
-        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+        Modifier.fillMaxWidth().padding(horizontal = LoomSpacing.edge, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text(

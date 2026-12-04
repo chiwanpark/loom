@@ -210,7 +210,7 @@ fun CodespaceScreen(app: LoomApplication, loom: Loom, link: AgentLink, session: 
                     message,
                     color = MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                    modifier = Modifier.padding(horizontal = LoomSpacing.edge, vertical = 4.dp),
                 )
             }
             Box(Modifier.weight(1f).fillMaxWidth()) {

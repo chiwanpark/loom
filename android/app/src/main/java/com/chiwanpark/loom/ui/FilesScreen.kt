@@ -150,7 +150,7 @@ fun FilesPanel(app: LoomApplication, link: AgentLink, path: String, onPath: (Str
                             "Showing the first ${directory.entries.size} entries.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(12.dp),
+                            modifier = Modifier.padding(horizontal = LoomSpacing.edge, vertical = 12.dp),
                         )
                     }
                 }
@@ -253,7 +253,7 @@ fun FileScreen(app: LoomApplication, link: AgentLink, path: String) {
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant
                     },
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = LoomSpacing.edge, vertical = 2.dp),
                 )
                 when {
                     view.binary -> CenteredMessage("This is a binary file, which Loom does not show.")

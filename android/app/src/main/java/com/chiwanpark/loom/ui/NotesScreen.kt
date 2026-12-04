@@ -96,7 +96,7 @@ fun NotesPanel(link: AgentLink, snackbar: SnackbarHostState) {
         }
         if (changedOnAgent) {
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                Modifier.fillMaxWidth().padding(start = LoomSpacing.edge, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
@@ -117,7 +117,7 @@ fun NotesPanel(link: AgentLink, snackbar: SnackbarHostState) {
             CompactTextField(
                 value = current,
                 onValueChange = { text = it },
-                modifier = Modifier.fillMaxSize().padding(6.dp),
+                modifier = Modifier.fillMaxSize().padding(start = LoomSpacing.edge, end = LoomSpacing.edge, bottom = 8.dp),
                 textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = LoomFonts.code),
                 placeholder = "No notes yet. All sessions of this agent share them.",
             )
@@ -179,7 +179,7 @@ fun TasksPanel(link: AgentLink, session: String?, snackbar: SnackbarHostState) {
             }
         }
         Row(
-            Modifier.fillMaxWidth().padding(start = 6.dp, top = 4.dp, bottom = 4.dp),
+            Modifier.fillMaxWidth().padding(start = LoomSpacing.edge, end = 4.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {

@@ -134,7 +134,7 @@ fun JobsPanel(link: AgentLink, selected: ULong?, onSelect: (ULong?) -> Unit, sna
                         softWrap = false,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                            .padding(horizontal = LoomSpacing.edge, vertical = 8.dp)
                             .clip(RoundedCornerShape(6.dp))
                             .background(MaterialTheme.colorScheme.surfaceVariant)
                             .horizontalScroll(rememberScrollState())

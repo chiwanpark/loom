@@ -210,9 +210,9 @@ fun LazyListScope.codespaceItems(
 }
 
 @Composable
-private fun GroupHeader(text: String) {
+internal fun GroupHeader(text: String) {
     Row(
-        Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 14.dp, bottom = 4.dp),
+        Modifier.fillMaxWidth().padding(start = LoomSpacing.edge, end = LoomSpacing.edge, top = 14.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -227,7 +227,7 @@ private fun GroupHeader(text: String) {
 }
 
 @Composable
-private fun CodespaceRow(
+internal fun CodespaceRow(
     codespace: Codespace,
     title: String,
     hostColor: Color?,

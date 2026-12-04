@@ -49,7 +49,7 @@ fun LazyListScope.inboxItems(
 @Composable
 private fun InboxHeader(count: Int) {
     Row(
-        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 6.dp),
+        Modifier.fillMaxWidth().padding(start = LoomSpacing.edge, end = LoomSpacing.edge, top = 14.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -79,10 +79,10 @@ fun InboxCard(entry: InboxEntry, showOracle: Boolean, age: (ULong) -> String, on
         shape = LoomShapes.large,
         color = if (waiting) LoomColors.attentionContainer else scheme.surfaceContainerHigh,
         contentColor = if (waiting) LoomColors.onAttentionContainer else scheme.onSurface,
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 3.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = LoomSpacing.edge, vertical = 3.dp),
     ) {
         Row(
-            Modifier.heightIn(min = 64.dp).padding(horizontal = 14.dp, vertical = 10.dp),
+            Modifier.heightIn(min = 64.dp).padding(horizontal = LoomSpacing.edge, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {

@@ -163,6 +163,13 @@ object LoomShapes {
     val pill = RoundedCornerShape(percent = 50)
 }
 
+object LoomSpacing {
+    val edge = 16.dp
+    val sheetEdge = 20.dp
+    val chatEdge = 8.dp
+    val inset = 12.dp
+}
+
 /** A host's `#rrggbb` color, or null when it has none. */
 fun hostColor(hex: String?): Color? =
     hex?.let { runCatching { Color(android.graphics.Color.parseColor(it)) }.getOrNull() }

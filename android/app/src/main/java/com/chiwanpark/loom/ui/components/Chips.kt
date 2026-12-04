@@ -23,6 +23,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.chiwanpark.loom.ui.LoomIcon
 import com.chiwanpark.loom.ui.LoomShapes
+import com.chiwanpark.loom.ui.LoomSpacing
 
 @Composable
 fun LoomChip(
@@ -85,7 +86,7 @@ fun ChoiceChips(choices: List<Choice>, selected: Int, onSelect: (Int) -> Unit, m
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState())
             .selectableGroup()
-            .padding(horizontal = 12.dp, vertical = 6.dp),
+            .padding(horizontal = LoomSpacing.edge, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         choices.forEachIndexed { index, choice ->

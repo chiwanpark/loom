@@ -233,7 +233,7 @@ private fun MachineRow(host: OracleHost, color: Color?, onColor: () -> Unit) {
         "offline"
     }
     CompactListItem(
-        modifier = Modifier.clickable(onClick = onColor).padding(start = 24.dp),
+        modifier = Modifier.clickable(onClick = onColor).padding(start = 30.dp),
         leadingContent = { ColorDot(color) },
         headlineContent = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {

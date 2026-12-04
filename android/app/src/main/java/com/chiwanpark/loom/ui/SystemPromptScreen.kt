@@ -84,20 +84,20 @@ private fun PromptText(info: SystemPromptInfo) {
                 warning,
                 style = MaterialTheme.typography.bodySmall,
                 color = LoomColors.warning,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = LoomSpacing.edge, vertical = 2.dp),
             )
         }
         Text(
             formatSize(info.text.toByteArray().size.toULong()),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = LoomSpacing.edge, vertical = 2.dp),
         )
         SelectionContainer {
             Text(
                 info.text,
                 style = codeStyle(),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = LoomSpacing.edge, vertical = 8.dp),
             )
         }
     }
@@ -126,7 +126,7 @@ private fun ToolRow(tool: ToolInfo) {
             Modifier
                 .fillMaxWidth()
                 .clickable { expanded = !expanded }
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = LoomSpacing.edge, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -153,7 +153,7 @@ private fun ToolRow(tool: ToolInfo) {
         if (expanded) {
             SelectionContainer {
                 Column(
-                    Modifier.fillMaxWidth().padding(start = 36.dp, end = 12.dp, bottom = 10.dp),
+                    Modifier.fillMaxWidth().padding(start = LoomSpacing.edge + 24.dp, end = LoomSpacing.edge, bottom = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Text(tool.description, style = MaterialTheme.typography.bodyMedium)
