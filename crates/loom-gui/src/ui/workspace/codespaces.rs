@@ -653,64 +653,6 @@ impl Workspace {
         );
     }
 
-    fn codespace_pull_request(
-        &mut self,
-        link: Entity<OracleLink>,
-        id: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let suggested = link
-            .read(cx)
-            .sessions
-            .iter()
-            .filter(|s| s.codespace == id)
-            .max_by_key(|s| s.session.created_at)
-            .and_then(|s| s.session.title.clone())
-            .unwrap_or_default();
-        self.with_codespace_agent(
-            &link,
-            id,
-            Box::new(move |_, conn, window, cx| {
-                let read = conn.read(cx);
-                let client = read.client.clone();
-                let backend = read.backend.clone();
-                let task = backend.run(async move { client.repositories().await });
-                let conn = conn.clone();
-                window
-                    .spawn(cx, async move |cx: &mut AsyncWindowContext| {
-                        let result = task.await;
-                        let _ = cx.update(|window, cx| match result {
-                            Some(Ok(statuses)) => {
-                                let conn = conn.clone();
-                                close_codespace::open_pull_request(
-                                    statuses,
-                                    suggested,
-                                    Rc::new(move |title, body, draft, window, cx| {
-                                        open_pull_requests(
-                                            conn.clone(),
-                                            title,
-                                            body,
-                                            draft,
-                                            window,
-                                            cx,
-                                        )
-                                    }),
-                                    window,
-                                    cx,
-                                )
-                            }
-                            Some(Err(err)) => notify::error(window, cx, err.to_string()),
-                            None => {}
-                        });
-                    })
-                    .detach();
-            }),
-            window,
-            cx,
-        );
-    }
-
     fn close_codespace(
         &mut self,
         link: Entity<OracleLink>,
@@ -1281,11 +1223,6 @@ impl Workspace {
                                 .on_click(action(Workspace::codespace_new_session)),
                         )
                         .item(
-                            PopupMenuItem::new("Open pull request…")
-                                .disabled(!ready)
-                                .on_click(action(Workspace::codespace_pull_request)),
-                        )
-                        .item(
                             PopupMenuItem::new("Show start progress")
                                 .disabled(!starting)
                                 .on_click(action(|ws, link, id, window, cx| {
@@ -1364,43 +1301,6 @@ fn change_state(
                         }
                         link.upsert_codespace(codespace, cx)
                     });
-                }
-                Some(Err(err)) => notify::error(window, cx, err.to_string()),
-                None => {}
-            });
-        })
-        .detach();
-}
-
-fn open_pull_requests(
-    conn: Entity<AgentConnection>,
-    title: String,
-    body: String,
-    draft: bool,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let read = conn.read(cx);
-    let client = read.client.clone();
-    let task = read
-        .backend
-        .run(async move { client.open_pull_requests(&title, &body, draft).await });
-    window
-        .spawn(cx, async move |cx: &mut AsyncWindowContext| {
-            let result = task.await;
-            let _ = cx.update(|window, cx| match result {
-                Some(Ok(results)) => {
-                    let (lines, urls) = close_codespace::pull_request_summary(&results);
-                    let failed = results.iter().any(|r| r.error.is_some());
-                    let text = lines.join("\n");
-                    if failed {
-                        notify::error(window, cx, text);
-                    } else {
-                        notify::success(window, cx, text);
-                    }
-                    if let Some(url) = urls.first() {
-                        cx.open_url(url);
-                    }
                 }
                 Some(Err(err)) => notify::error(window, cx, err.to_string()),
                 None => {}

@@ -42,7 +42,6 @@ import com.chiwanpark.loom.OracleLink
 import com.chiwanpark.loom.Screen
 import com.chiwanpark.loom.codespaceTitle
 import com.chiwanpark.loom.core.Codespace
-import com.chiwanpark.loom.core.CodespaceStatus
 import com.chiwanpark.loom.core.JobsStop
 import com.chiwanpark.loom.core.Loom
 import com.chiwanpark.loom.core.SessionStatus
@@ -82,7 +81,6 @@ fun CodespaceScreen(app: LoomApplication, loom: Loom, link: AgentLink, session: 
     var clearing by remember { mutableStateOf(false) }
     var resuming by remember { mutableStateOf(false) }
     var stopping by remember { mutableStateOf(false) }
-    var pullRequest by remember { mutableStateOf<Pair<OracleLink, Codespace>?>(null) }
     var closing by remember { mutableStateOf<Pair<OracleLink, Codespace>?>(null) }
     val seen = remember { mutableSetOf<String>() }
     val oracle = app.oracles.get(loom, link.host)
@@ -208,11 +206,6 @@ fun CodespaceScreen(app: LoomApplication, loom: Loom, link: AgentLink, session: 
                         }
                         if (codespace != null) {
                             HorizontalDivider()
-                            if (codespace.status == CodespaceStatus.READY && codespace.step == null) {
-                                MenuEntry("Open pull request", LoomIcons.GitPullRequest, close) {
-                                    pullRequest = oracle to codespace
-                                }
-                            }
                             if (codespace.stoppable) MenuEntry("Stop codespace", LoomIcons.Stop, close) { stopping = true }
                             MenuEntry("Close codespace", LoomIcons.Trash, close) { closing = oracle to codespace }
                         }
@@ -377,8 +370,6 @@ fun CodespaceScreen(app: LoomApplication, loom: Loom, link: AgentLink, session: 
         loom,
         scope,
         snackbar,
-        pullRequest = pullRequest,
-        onPullRequestDone = { pullRequest = null },
         closing = closing,
         onClosingDone = { closing = null },
         onClosed = { app.navigator.home() },
