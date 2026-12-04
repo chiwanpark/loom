@@ -120,6 +120,7 @@ pub type Submit = Rc<dyn Fn(Values, Done, &mut Window, &mut App)>;
 pub struct FormView {
     description: Option<SharedString>,
     fields: Vec<(Field, Control)>,
+    initial: Vec<String>,
     submit_label: SharedString,
     submit: Submit,
     busy: bool,
@@ -181,6 +182,10 @@ impl FormView {
                 })
                 .collect(),
         )
+    }
+
+    fn is_changed(&self, cx: &App) -> bool {
+        self.values(cx).0 != self.initial
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -370,24 +375,31 @@ pub fn open(
                 (field, control)
             })
             .collect();
-        FormView {
+        let mut form = FormView {
             description: description.map(SharedString::from),
             fields,
+            initial: Vec::new(),
             submit_label: submit_label.into(),
             submit: Rc::new(submit),
             busy: false,
             error: None,
             _subscriptions: subscriptions,
-        }
+        };
+        form.initial = form.values(cx).0;
+        form
     });
     let first = view.read(cx).fields.iter().find_map(|(_, c)| match c {
         Control::Input(input) => Some(input.clone()),
         _ => None,
     });
     let title = title.into();
-    crate::ui::dialogs::open_dialog(window, cx, move |dialog, _, _| {
-        dialog.title(title.clone()).w(px(560.)).child(view.clone())
-    });
+    let form = view.clone();
+    crate::ui::dialogs::open_guarded(
+        window,
+        cx,
+        move |cx| form.read(cx).is_changed(cx),
+        move |dialog, _, _| dialog.title(title.clone()).w(px(560.)).child(view.clone()),
+    );
     if let Some(input) = first {
         window.defer(cx, move |window, cx| {
             input.update(cx, |input, cx| input.focus(window, cx));
@@ -423,14 +435,12 @@ pub(crate) mod tests {
         cx.update(|window, cx| window.has_active_dialog(cx))
     }
 
-    #[gpui::test]
-    fn enter_in_a_text_box_does_not_close_the_dialog(cx: &mut TestAppContext) {
-        let cx = blank_window(cx);
+    fn open_name_form(cx: &mut VisualTestContext) {
         cx.update(|window, cx| {
             open(
                 "Name",
                 None,
-                vec![Field::text("Name")],
+                vec![Field::text("Name").value("app")],
                 "Save",
                 |values, done, window, cx| {
                     done.fail(format!("{} is taken.", values.text(0)), window, cx)
@@ -440,10 +450,40 @@ pub(crate) mod tests {
             )
         });
         cx.run_until_parked();
-        cx.simulate_input("app");
-        cx.simulate_keystrokes("enter");
+    }
+
+    fn press(keys: &str, cx: &mut VisualTestContext) {
+        cx.simulate_keystrokes(keys);
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn enter_in_a_text_box_does_not_close_the_dialog(cx: &mut TestAppContext) {
+        let cx = blank_window(cx);
+        open_name_form(cx);
+        press("enter", cx);
         assert!(has_dialog(cx));
         assert!(cx.debug_bounds("form-error").is_some());
+    }
+
+    #[gpui::test]
+    fn closing_a_changed_dialog_asks_first(cx: &mut TestAppContext) {
+        let cx = blank_window(cx);
+        open_name_form(cx);
+        press("escape", cx);
+        assert!(!has_dialog(cx), "an unchanged dialog closes at once");
+
+        open_name_form(cx);
+        cx.simulate_input("-web");
+        press("escape", cx);
+        assert!(cx.debug_bounds("dialog-1").is_some(), "no question");
+        press("escape", cx);
+        assert!(cx.debug_bounds("dialog-1").is_none());
+        assert!(has_dialog(cx), "Keep editing keeps the dialog");
+
+        press("escape", cx);
+        assert!(cx.debug_bounds("dialog-1").is_some());
+        press("enter", cx);
+        assert!(!has_dialog(cx), "Discard closes both dialogs");
     }
 }

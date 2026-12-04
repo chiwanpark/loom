@@ -28,8 +28,46 @@ pub fn open_dialog(
     cx: &mut App,
     build: impl Fn(Dialog, &mut Window, &mut App) -> Dialog + 'static,
 ) {
+    open_guarded(window, cx, |_| false, build);
+}
+
+pub fn open_guarded(
+    window: &mut Window,
+    cx: &mut App,
+    changed: impl Fn(&App) -> bool + 'static,
+    build: impl Fn(Dialog, &mut Window, &mut App) -> Dialog + 'static,
+) {
+    let changed = Rc::new(changed);
     window.open_dialog(cx, move |dialog, window, cx| {
-        build(dialog, window, cx).on_ok(|_, _, _| false)
+        let changed = changed.clone();
+        build(dialog, window, cx)
+            .on_ok(|_, _, _| false)
+            .on_cancel(move |_, window, cx| {
+                if changed(cx) {
+                    confirm_discard(window, cx);
+                    false
+                } else {
+                    true
+                }
+            })
+    });
+}
+
+fn confirm_discard(window: &mut Window, cx: &mut App) {
+    window.open_alert_dialog(cx, |alert, _, _| {
+        alert
+            .title("Discard the changes?")
+            .description(
+                "You changed values in this dialog. If you close it, the changes are lost.",
+            )
+            .confirm()
+            .ok_text("Discard")
+            .ok_variant(ButtonVariant::Danger)
+            .cancel_text("Keep editing")
+            .on_ok(|_, window, cx| {
+                window.defer(cx, |window, cx| window.close_dialog(cx));
+                true
+            })
     });
 }
 
@@ -63,7 +101,7 @@ impl FormField {
 
 pub struct FormView {
     description: Option<String>,
-    fields: Vec<(&'static str, Entity<InputState>)>,
+    fields: Vec<(&'static str, Entity<InputState>, String)>,
     submit_label: &'static str,
     submit: Submit,
     _subscriptions: Vec<Subscription>,
@@ -74,10 +112,16 @@ impl FormView {
         let values: Vec<String> = self
             .fields
             .iter()
-            .map(|(_, input)| input.read(cx).value().trim().to_owned())
+            .map(|(_, input, _)| input.read(cx).value().trim().to_owned())
             .collect();
         window.close_dialog(cx);
         (self.submit)(values, window, cx);
+    }
+
+    fn is_changed(&self, cx: &App) -> bool {
+        self.fields
+            .iter()
+            .any(|(_, input, value)| input.read(cx).value() != value.as_str())
     }
 }
 
@@ -95,7 +139,7 @@ impl Render for FormView {
                         .child(text),
                 )
             })
-            .children(self.fields.iter().map(|(label, input)| {
+            .children(self.fields.iter().map(|(label, input, _)| {
                 v_flex()
                     .gap_1()
                     .child(div().text_sm().child(*label))
@@ -123,7 +167,7 @@ pub fn open_form(
 ) {
     let view = cx.new(|cx| {
         let mut subscriptions = Vec::new();
-        let inputs: Vec<(&'static str, Entity<InputState>)> = fields
+        let inputs: Vec<(&'static str, Entity<InputState>, String)> = fields
             .into_iter()
             .map(|field| {
                 let input = cx.new(|cx| {
@@ -143,7 +187,7 @@ pub fn open_form(
                         }
                     },
                 ));
-                (field.label, input)
+                (field.label, input, field.value)
             })
             .collect();
         FormView {
@@ -154,10 +198,18 @@ pub fn open_form(
             _subscriptions: subscriptions,
         }
     });
-    let first = view.read(cx).fields.first().map(|(_, input)| input.clone());
-    open_dialog(window, cx, move |dialog, _, _| {
-        dialog.title(title).w(px(520.)).child(view.clone())
-    });
+    let first = view
+        .read(cx)
+        .fields
+        .first()
+        .map(|(_, input, _)| input.clone());
+    let form = view.clone();
+    open_guarded(
+        window,
+        cx,
+        move |cx| form.read(cx).is_changed(cx),
+        move |dialog, _, _| dialog.title(title).w(px(520.)).child(view.clone()),
+    );
     focus_later(first, window, cx);
 }
 

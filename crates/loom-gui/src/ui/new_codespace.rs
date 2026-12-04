@@ -47,6 +47,7 @@ pub struct NewCodespaceForm {
 pub struct NewCodespaceView {
     form: NewCodespaceForm,
     preset: Option<String>,
+    initial_preset: Option<String>,
     cpus: Entity<InputState>,
     memory: Entity<InputState>,
     branches: Vec<(String, Option<String>, Entity<InputState>)>,
@@ -54,6 +55,7 @@ pub struct NewCodespaceView {
     message: Entity<TextareaState>,
     model: Option<String>,
     models: Option<Models>,
+    model_picked: bool,
     error: Option<String>,
     client: OracleClient,
     backend: Backend,
@@ -63,9 +65,21 @@ pub struct NewCodespaceView {
 }
 
 impl NewCodespaceView {
+    fn is_changed(&self, cx: &App) -> bool {
+        let typed = |input: &Entity<InputState>| !input.read(cx).value().trim().is_empty();
+        self.preset != self.initial_preset
+            || self.model_picked
+            || self.cpus.read(cx).value().trim() != self.form.defaults.cpus.to_string()
+            || self.memory.read(cx).value().trim() != format_memory(self.form.defaults.memory_mib)
+            || self.branches.iter().any(|(_, _, input)| typed(input))
+            || typed(&self.branch)
+            || !self.message.read(cx).value().trim().is_empty()
+    }
+
     fn choose_preset(&mut self, preset: String, window: &mut Window, cx: &mut Context<Self>) {
         self.preset = Some(preset.clone());
         self.model = None;
+        self.model_picked = false;
         self.models = None;
         self.generation += 1;
         let generation = self.generation;
@@ -210,6 +224,7 @@ impl NewCodespaceView {
                     move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
                         let _ = this.update(cx, |view, cx| {
                             view.model = model.clone();
+                            view.model_picked = true;
                             cx.notify();
                         });
                     }
@@ -451,6 +466,7 @@ pub fn open(
         let mut view = NewCodespaceView {
             form,
             preset: None,
+            initial_preset: preset.clone(),
             cpus,
             memory,
             branches,
@@ -458,6 +474,7 @@ pub fn open(
             message,
             model: None,
             models: None,
+            model_picked: false,
             error: None,
             client,
             backend,
@@ -471,12 +488,18 @@ pub fn open(
         view
     });
     let dialog_view = view.clone();
-    crate::ui::dialogs::open_dialog(window, cx, move |dialog, _, _| {
-        dialog
-            .title("New codespace")
-            .w(px(600.))
-            .child(dialog_view.clone())
-    });
+    let form = view.clone();
+    crate::ui::dialogs::open_guarded(
+        window,
+        cx,
+        move |cx| form.read(cx).is_changed(cx),
+        move |dialog, _, _| {
+            dialog
+                .title("New codespace")
+                .w(px(600.))
+                .child(dialog_view.clone())
+        },
+    );
     view
 }
 
