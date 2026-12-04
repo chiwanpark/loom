@@ -270,7 +270,7 @@ impl Render for RepositorySearch {
                     .child("Search the repositories that the Git credentials of the provider can read, or give the URL of a repository."),
             )
             .children(self.errors.iter().map(|e| {
-                div().text_xs().text_color(theme.danger).whitespace_normal().child(e.clone())
+                div().debug_selector(|| "search-error".into()).text_xs().text_color(theme.danger).whitespace_normal().child(e.clone())
             }))
             .when(self.searched && self.results.is_empty() && self.errors.is_empty(), |el| {
                 el.child(div().text_sm().child("No repositories found."))

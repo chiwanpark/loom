@@ -437,7 +437,11 @@ pub(crate) fn empty(text: impl Into<SharedString>, cx: &App) -> Div {
 
 pub(crate) fn small_button(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Button {
     let id: SharedString = id.into();
-    Button::new(id).outline().xsmall().label(label.into())
+    Button::new(id.clone())
+        .debug_selector(move || id.to_string())
+        .outline()
+        .xsmall()
+        .label(label.into())
 }
 
 impl Focusable for SettingsView {
