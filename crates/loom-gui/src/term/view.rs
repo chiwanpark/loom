@@ -156,6 +156,12 @@ impl TerminalView {
         cx.notify();
     }
 
+    pub fn set_font(&mut self, font: Font, font_size: Pixels, cx: &mut Context<Self>) {
+        self.font = font;
+        self.font_size = font_size;
+        cx.notify();
+    }
+
     pub fn read_only(mut self) -> Self {
         self.read_only = true;
         self

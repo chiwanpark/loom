@@ -30,6 +30,7 @@ use loom_config::Dirs;
 use crate::oracle::{OracleEvent, OracleLink, OracleStatus};
 use crate::ui::notify;
 
+pub(crate) use form::open as open_form;
 pub use form::{Done, Field, Values};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

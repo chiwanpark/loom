@@ -39,6 +39,7 @@ use crate::oracle::OracleLink;
 use crate::state::{AgentConnection, Attached, ConnectionEvent, LinkStatus, RemoteTerminal};
 use crate::telemetry::Health;
 use crate::term::{TakeOver, TerminalIo, TerminalView, mono_font};
+use crate::ui::client_settings::{ClientForm, Themes};
 use crate::ui::dialogs::{self, FormField, open_form};
 use crate::ui::diff::{DiffKind, DiffView};
 use crate::ui::file_view::FileView;
@@ -72,6 +73,7 @@ actions!(
         NewTerminal,
         NewCodespace,
         OracleSettings,
+        ClientSettings,
         CloseTab,
         /// Archives the current session and closes its tab. It used to be
         /// CloseSession too.
@@ -169,6 +171,7 @@ pub fn bind_keys(overrides: &BTreeMap<String, String>, cx: &mut App) {
         KeyBinding::new("ctrl-p", FindSession, Some(OUTSIDE_TERMINAL)),
         KeyBinding::new("ctrl-alt-o", FindAgent, Some(CONTEXT)),
         KeyBinding::new("ctrl-k ctrl-t", SelectTheme, Some(OUTSIDE_TERMINAL)),
+        KeyBinding::new("ctrl-,", ClientSettings, Some(CONTEXT)),
         KeyBinding::new("ctrl-n", NewSession, Some(OUTSIDE_TERMINAL)),
         KeyBinding::new("ctrl-alt-n", NewCodespace, Some(CONTEXT)),
         KeyBinding::new("ctrl-w", CloseTab, Some(OUTSIDE_TERMINAL)),
@@ -407,6 +410,7 @@ fn palette_commands() -> Vec<(&'static str, Box<dyn Action>)> {
         ("workspace: new session", Box::new(NewSession)),
         ("codespace: new codespace", Box::new(NewCodespace)),
         ("oracle: settings", Box::new(OracleSettings)),
+        ("app: settings", Box::new(ClientSettings)),
         ("workspace: new terminal", Box::new(NewTerminal)),
         ("workspace: close tab", Box::new(CloseTab)),
         ("workspace: next tab", Box::new(NextTab)),
@@ -865,7 +869,7 @@ impl Workspace {
         .detach();
         // Debug builds are for development, where a release would replace
         // the build.
-        if this.config.check_for_updates && !cfg!(debug_assertions) {
+        if !cfg!(debug_assertions) {
             let handle = window.window_handle();
             cx.spawn(async move |this, cx: &mut gpui::AsyncApp| {
                 let mut delay = UPDATE_CHECK_DELAY;
@@ -873,7 +877,11 @@ impl Workspace {
                     cx.background_executor().timer(delay).await;
                     delay = UPDATE_CHECK_INTERVAL;
                     let checked = handle.update(cx, |_, window, cx| {
-                        this.update(cx, |ws, cx| ws.check_for_updates(false, window, cx))
+                        this.update(cx, |ws, cx| {
+                            if ws.config.check_for_updates {
+                                ws.check_for_updates(false, window, cx);
+                            }
+                        })
                     });
                     if !matches!(checked, Ok(Ok(()))) {
                         break;
@@ -3915,6 +3923,87 @@ impl Workspace {
         cx.notify();
     }
 
+    fn on_client_settings(
+        &mut self,
+        _: &ClientSettings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let themes = Themes::installed(cx);
+        let form = ClientForm::of(&self.config, &themes);
+        let description = format!(
+            "The client keeps these settings in {}. Pair and remove oracles in the Codespaces panel, and set the color of a host with its palette button there.",
+            self.config_path.display()
+        );
+        let workspace = cx.entity().downgrade();
+        crate::ui::settings::open_form(
+            "Client settings",
+            Some(description),
+            form.fields(&themes),
+            "Save",
+            move |values, done, window, cx| {
+                let form = ClientForm::from_values(&values);
+                let result = workspace
+                    .update(cx, |ws, cx| {
+                        ws.apply_client_form(&form, &themes, window, cx)
+                    })
+                    .unwrap_or_else(|_| Err("The window is closed.".to_owned()));
+                done.finish(result, window, cx);
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn apply_client_form(
+        &mut self,
+        form: &ClientForm,
+        themes: &Themes,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let mut next = form.apply(&self.config, themes)?;
+        for (keys, name) in &next.keymap {
+            let action = cx
+                .build_action(name, None)
+                .map_err(|err| format!("Key bindings: {name} is not an action: {err}"))?;
+            KeyBinding::load(keys, action, None, false, None, cx)
+                .map_err(|err| format!("Key bindings: {keys} are not keys: {err}"))?;
+        }
+        next.hosts = self.hosts.iter().map(|h| h.entry.clone()).collect();
+        next.save(&self.config_path)
+            .map_err(|err| format!("Could not save {}: {err}", self.config_path.display()))?;
+        self.config = next;
+        crate::themes::apply(&self.config.appearance, cx);
+        self.update_terminal_fonts(cx);
+        window.refresh();
+        cx.notify();
+        Ok(())
+    }
+
+    fn update_terminal_fonts(&mut self, cx: &mut Context<Self>) {
+        let appearance = &self.config.appearance;
+        let font = mono_font(
+            appearance.mono_font.as_deref(),
+            &appearance.mono_font_fallbacks,
+            cx,
+        );
+        let size = px(appearance.mono_font_size);
+        let terminals: Vec<Entity<TerminalView>> = self
+            .groups
+            .iter()
+            .flat_map(|group| group.panes.iter())
+            .flat_map(|pane| pane.tabs.iter())
+            .filter_map(|(_, panel)| match panel {
+                Panel::Terminal(view) => Some(view.clone()),
+                _ => None,
+            })
+            .collect();
+        for view in terminals {
+            view.update(cx, |view, cx| view.set_font(font.clone(), size, cx));
+        }
+    }
+
     fn on_pair(&mut self, _: &PairOracle, window: &mut Window, cx: &mut Context<Self>) {
         self.pair_dialog(window, cx);
     }
@@ -4480,6 +4569,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_new_session))
             .on_action(cx.listener(Self::on_new_codespace))
             .on_action(cx.listener(Self::on_oracle_settings))
+            .on_action(cx.listener(Self::on_client_settings))
             .on_action(cx.listener(Self::on_new_terminal))
             .on_action(cx.listener(Self::on_close_tab))
             .on_action(cx.listener(Self::on_archive_session))
@@ -4569,7 +4659,20 @@ impl Render for Workspace {
                                         .text_color(theme.muted_foreground)
                                         .child(conn.read(cx).title()),
                                 )
-                            }),
+                            })
+                            .child(div().flex_1())
+                            .child(
+                                div().debug_selector(|| "client-settings".into()).child(
+                                    Button::new("client-settings")
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(IconName::Settings)
+                                        .tooltip("Client settings (ctrl-,)")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.on_client_settings(&ClientSettings, window, cx)
+                                        })),
+                                ),
+                            ),
                     ),
             )
             .child(
@@ -6043,6 +6146,39 @@ mod tests {
             ws.read(cx).groups[0].find_chat(&session, cx).is_none()
         });
         wait_until(cx, |cx| conn.read(cx).running_jobs(None) == 0);
+    }
+
+    #[gpui::test]
+    fn the_client_settings_save_client_yaml_and_apply_the_appearance(cx: &mut TestAppContext) {
+        let agent = TestAgent::start();
+        let (ws, _, cx) = connected(&agent, cx);
+        click("client-settings", cx);
+        assert!(has_dialog(cx));
+        cx.simulate_input("Inter");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("dialog-1").is_some(), "no question");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("dialog-1").is_none());
+
+        click("form-submit", cx);
+        assert!(!has_dialog(cx));
+        let path = ws.read_with(cx, |ws, _| ws.config_path.clone());
+        let saved = ClientConfig::load(&path).unwrap();
+        assert_eq!(saved.appearance.ui_font.as_deref(), Some("Inter"));
+        assert_eq!(
+            saved.hosts,
+            ws.read_with(cx, |ws, _| ws.config.hosts.clone())
+        );
+        assert_eq!(
+            cx.update(|_, cx| cx.theme().font_family.clone()),
+            SharedString::from("Inter")
+        );
+
+        cx.dispatch_action(ClientSettings);
+        cx.run_until_parked();
+        assert!(has_dialog(cx));
     }
 
     #[gpui::test]

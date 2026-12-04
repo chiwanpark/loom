@@ -24,6 +24,7 @@ pub struct Field {
     label: SharedString,
     placeholder: SharedString,
     help: Option<SharedString>,
+    half: bool,
     value: String,
     kind: Kind,
 }
@@ -34,6 +35,7 @@ impl Field {
             label: label.into(),
             placeholder: SharedString::default(),
             help: None,
+            half: false,
             value: String::new(),
             kind,
         }
@@ -67,6 +69,11 @@ impl Field {
 
     pub fn help(mut self, help: impl Into<SharedString>) -> Self {
         self.help = Some(help.into());
+        self
+    }
+
+    pub fn half(mut self) -> Self {
+        self.half = true;
         self
     }
 
@@ -218,7 +225,8 @@ impl FormView {
                     } else {
                         current.clone()
                     })
-                    .dropdown_menu(move |mut menu, _, _| {
+                    .dropdown_menu(move |menu, _, _| {
+                        let mut menu = menu.scrollable(true);
                         for option in &options {
                             let this = this.clone();
                             let picked = option.clone();
@@ -277,51 +285,62 @@ impl Render for FormView {
                         .child(text),
                 )
             });
+        let mut row: Option<gpui::Div> = None;
         for ix in 0..self.fields.len() {
             let control = self.render_control(ix, cx);
             let (field, kind) = &self.fields[ix];
             let check = matches!(kind, Control::Check(_));
-            body = body.child(
-                v_flex()
-                    .gap_1()
-                    .when(!check, |el| {
-                        el.child(div().text_sm().child(field.label.clone()))
-                    })
-                    .child(control)
-                    .when_some(field.help.clone(), |el, help| {
-                        el.child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .whitespace_normal()
-                                .child(help),
-                        )
-                    }),
-            );
+            let cell = v_flex()
+                .gap_1()
+                .when(field.half, |el| el.flex_1().min_w_0())
+                .when(!check, |el| {
+                    el.child(div().text_sm().child(field.label.clone()))
+                })
+                .child(control)
+                .when_some(field.help.clone(), |el, help| {
+                    el.child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .whitespace_normal()
+                            .child(help),
+                    )
+                });
+            if !field.half {
+                body = body.children(row.take()).child(cell);
+            } else if let Some(pair) = row.take() {
+                body = body.child(pair.child(cell));
+            } else {
+                row = Some(h_flex().gap_3().items_start().child(cell));
+            }
         }
-        body.when_some(self.error.clone(), |el, error| {
-            el.child(
-                div()
-                    .debug_selector(|| "form-error".into())
-                    .text_sm()
-                    .text_color(theme.danger)
-                    .whitespace_normal()
-                    .child(error),
-            )
-        })
-        .child(
-            h_flex().justify_end().gap_2().child(
-                div().debug_selector(|| "form-submit".into()).child(
-                    Button::new("form-submit")
-                        .primary()
-                        .label(self.submit_label.clone())
-                        .loading(self.busy)
-                        .disabled(self.busy)
-                        .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
-                ),
-            ),
-        )
+        body.children(row)
+            .when_some(self.error.clone(), |el, error| {
+                el.child(
+                    div()
+                        .debug_selector(|| "form-error".into())
+                        .text_sm()
+                        .text_color(theme.danger)
+                        .whitespace_normal()
+                        .child(error),
+                )
+            })
     }
+}
+
+fn render_submit(view: &Entity<FormView>, cx: &App) -> impl IntoElement {
+    let form = view.read(cx);
+    let view = view.clone();
+    h_flex().w_full().justify_end().gap_2().child(
+        div().debug_selector(|| "form-submit".into()).child(
+            Button::new("form-submit")
+                .primary()
+                .label(form.submit_label.clone())
+                .loading(form.busy)
+                .disabled(form.busy)
+                .on_click(move |_, window, cx| view.update(cx, |form, cx| form.submit(window, cx))),
+        ),
+    )
 }
 
 pub fn open(
@@ -398,7 +417,13 @@ pub fn open(
         window,
         cx,
         move |cx| form.read(cx).is_changed(cx),
-        move |dialog, _, _| dialog.title(title.clone()).w(px(560.)).child(view.clone()),
+        move |dialog, _, cx| {
+            dialog
+                .title(title.clone())
+                .w(px(560.))
+                .child(view.clone())
+                .footer(render_submit(&view, cx))
+        },
     );
     if let Some(input) = first {
         window.defer(cx, move |window, cx| {
