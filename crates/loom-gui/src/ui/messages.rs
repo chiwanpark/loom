@@ -186,7 +186,7 @@ impl MessageList {
             _subscriptions: subscriptions,
         };
         // The last row is the status row, for what no item shows: thinking
-        // before any reasoning streams in, and waiting for the workspace lock.
+        // before any reasoning streams in, and waiting for a file lock.
         this.list.splice(0..0, 1);
         this.sync(cx);
         this.list.set_follow_mode(FollowMode::Tail);

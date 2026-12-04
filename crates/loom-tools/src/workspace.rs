@@ -126,19 +126,9 @@ fn resolve_existing_prefix(path: &Path) -> PathBuf {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct LockManager {
-    workspace: Arc<RwLock<()>>,
     files: Mutex<HashMap<PathBuf, Weak<RwLock<()>>>>,
-}
-
-impl Default for LockManager {
-    fn default() -> Self {
-        Self {
-            workspace: Arc::new(RwLock::new(())),
-            files: Mutex::new(HashMap::new()),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -147,22 +137,16 @@ pub enum FileAccess {
     Write,
 }
 
-/// Locks on one or more files, and a shared lock on the workspace.
+/// Locks on one or more files.
 #[derive(Debug)]
 pub struct FileGuard {
     _files: Vec<FileLockGuard>,
-    _workspace: OwnedRwLockReadGuard<()>,
 }
 
 #[derive(Debug)]
 enum FileLockGuard {
     Read(#[allow(dead_code)] OwnedRwLockReadGuard<()>),
     Write(#[allow(dead_code)] OwnedRwLockWriteGuard<()>),
-}
-
-#[derive(Debug)]
-pub struct WorkspaceGuard {
-    _workspace: OwnedRwLockWriteGuard<()>,
 }
 
 /// The distinct paths, in the one order every caller locks them in, so that
@@ -179,9 +163,8 @@ impl LockManager {
         self.lock_files(&[path], access).await
     }
 
-    /// Locks several files at once, under one shared workspace lock.
+    /// Locks several files at once.
     pub async fn lock_files(&self, paths: &[&Path], access: FileAccess) -> FileGuard {
-        let workspace = self.workspace.clone().read_owned().await;
         let mut files = Vec::with_capacity(paths.len());
         for path in lock_order(paths) {
             let lock = self.file_lock(&path);
@@ -190,16 +173,7 @@ impl LockManager {
                 FileAccess::Write => FileLockGuard::Write(lock.write_owned().await),
             });
         }
-        FileGuard {
-            _files: files,
-            _workspace: workspace,
-        }
-    }
-
-    pub async fn lock_workspace(&self) -> WorkspaceGuard {
-        WorkspaceGuard {
-            _workspace: self.workspace.clone().write_owned().await,
-        }
+        FileGuard { _files: files }
     }
 
     pub fn try_lock_file(&self, path: &Path, access: FileAccess) -> Option<FileGuard> {
@@ -207,7 +181,6 @@ impl LockManager {
     }
 
     pub fn try_lock_files(&self, paths: &[&Path], access: FileAccess) -> Option<FileGuard> {
-        let workspace = self.workspace.clone().try_read_owned().ok()?;
         let mut files = Vec::with_capacity(paths.len());
         for path in lock_order(paths) {
             let lock = self.file_lock(&path);
@@ -216,16 +189,7 @@ impl LockManager {
                 FileAccess::Write => FileLockGuard::Write(lock.try_write_owned().ok()?),
             });
         }
-        Some(FileGuard {
-            _files: files,
-            _workspace: workspace,
-        })
-    }
-
-    pub fn try_lock_workspace(&self) -> Option<WorkspaceGuard> {
-        Some(WorkspaceGuard {
-            _workspace: self.workspace.clone().try_write_owned().ok()?,
-        })
+        Some(FileGuard { _files: files })
     }
 
     fn file_lock(&self, path: &Path) -> Arc<RwLock<()>> {
@@ -374,25 +338,6 @@ mod tests {
             Err(ToolError::OutsideWorkspace(_))
         ));
         assert!(workspace.resolve(allowed.to_str().unwrap()).is_err());
-    }
-
-    #[tokio::test]
-    async fn workspace_lock_waits_for_file_locks() {
-        let locks = Arc::new(LockManager::default());
-        let file_guard = locks.lock_file(Path::new("/a"), FileAccess::Write).await;
-        let waiter = {
-            let locks = locks.clone();
-            tokio::spawn(async move {
-                let _guard = locks.lock_workspace().await;
-            })
-        };
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        assert!(!waiter.is_finished());
-        drop(file_guard);
-        tokio::time::timeout(Duration::from_secs(1), waiter)
-            .await
-            .unwrap()
-            .unwrap();
     }
 
     #[tokio::test]
