@@ -91,6 +91,8 @@ The icon of a session tab shows what the session does. The Changes, Tasks, and s
 
 The status bar shows the model, the reasoning effort, the policy action, and the comment guard of the session, and **Archived** for an archived session. To change them, use the [slash commands](sessions.md#slash-commands), for example `/model` or `/unarchive`.
 
+After the first response, the status bar also shows the context and the tokens that the session used. The context shows the tokens after the last response and the context window of the model, for example **48K / 1M**. Before the agent tells the context window, it shows only the tokens.
+
 The **+** button of a pane opens a menu with **New session** and **New terminal**. The context menu of a session tab has **Rename…**, **System prompt**, and **Archive**.
 
 Closing the tab of a session archives the session on the agent, and all clients close its tab. An empty session is deleted instead. To open an archived session again, see [Resume a session](#resume-a-session).
