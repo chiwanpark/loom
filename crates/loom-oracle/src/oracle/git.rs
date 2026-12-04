@@ -939,25 +939,8 @@ impl Oracle {
                 "{owner}/{repository} is not a repository of GitHub"
             )));
         }
-        let mut credentials: Vec<CredentialRow> = self
-            .store
-            .credentials()?
-            .into_iter()
-            .filter(|c| c.provider == provider.id)
-            .collect();
-        credentials.sort_by_key(|c| {
-            let matches =
-                select_credential(std::slice::from_ref(c), provider.id, owner, repository)
-                    .is_some();
-            (!matches, rank(c))
-        });
-        let mut tokens = Vec::new();
-        for credential in &credentials {
-            tokens.push(Some(self.token(credential)?));
-        }
-        tokens.push(None);
         let mut last = None;
-        for token in tokens {
+        for token in self.provider_tokens(&provider, owner, repository)? {
             let github = self.github(&provider, token);
             let result = async {
                 let found = github.repository(owner, repository).await?;
@@ -979,6 +962,88 @@ impl Oracle {
             || not_found(format!("cannot find {owner}/{repository}")),
             github_error,
         ))
+    }
+
+    pub(super) async fn with_default_branches(
+        self: &Arc<Self>,
+        repositories: Vec<Repository>,
+        warnings: &mut Vec<String>,
+    ) -> Result<Vec<Repository>, OracleError> {
+        let providers = self.repository_providers(&repositories)?;
+        let mut filled = Vec::with_capacity(repositories.len());
+        for mut repository in repositories {
+            if repository.base_branch.is_none() {
+                let provider = providers
+                    .iter()
+                    .find(|p| Some(&p.name) == repository.provider.as_ref());
+                match self.default_branch(provider, &repository.url).await {
+                    Ok(branch) => repository.base_branch = Some(branch),
+                    Err(reason) => warnings.push(format!(
+                        "cannot find the default branch of {}: {reason}; set its base branch, or codespaces use the default branch when they clone it",
+                        repository.url
+                    )),
+                }
+            }
+            filled.push(repository);
+        }
+        Ok(filled)
+    }
+
+    async fn default_branch(
+        self: &Arc<Self>,
+        provider: Option<&ProviderRow>,
+        url: &str,
+    ) -> Result<String, String> {
+        let provider = provider.ok_or("the repository has no Git provider")?;
+        let (owner, repository) = provider_path(&provider.web_url, url)
+            .ok_or("the URL is not a repository of its Git provider")?;
+        let mut last = None;
+        let tokens = self
+            .provider_tokens(provider, &owner, &repository)
+            .map_err(|err| err.message)?;
+        for token in tokens {
+            let github = self.github(provider, token);
+            match github.repository(&owner, &repository).await {
+                Ok(found) => {
+                    return found
+                        .default_branch
+                        .filter(|branch| super::valid_branch(branch))
+                        .ok_or_else(|| "the Git provider tells no default branch".to_owned());
+                }
+                Err(err) if matches!(err.status(), Some(401 | 403 | 404)) => last = Some(err),
+                Err(err) => return Err(err.to_string()),
+            }
+        }
+        Err(last.map_or_else(
+            || "the Git provider has no answer".to_owned(),
+            |e| e.to_string(),
+        ))
+    }
+
+    fn provider_tokens(
+        &self,
+        provider: &ProviderRow,
+        owner: &str,
+        repository: &str,
+    ) -> Result<Vec<Option<Secret>>, OracleError> {
+        let mut credentials: Vec<CredentialRow> = self
+            .store
+            .credentials()?
+            .into_iter()
+            .filter(|c| c.provider == provider.id)
+            .collect();
+        credentials.sort_by_key(|c| {
+            let matches =
+                select_credential(std::slice::from_ref(c), provider.id, owner, repository)
+                    .is_some();
+            (!matches, rank(c))
+        });
+        let mut tokens = Vec::new();
+        for credential in &credentials {
+            tokens.push(Some(self.token(credential)?));
+        }
+        tokens.push(None);
+        Ok(tokens)
     }
 }
 

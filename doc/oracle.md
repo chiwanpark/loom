@@ -203,6 +203,8 @@ Each host tests which providers it reaches when it connects and when a provider 
 
 A workspace can have up to 20 repositories. The oracle finds the provider of a repository from the start of its URL. A repository whose URL matches no provider is public: the codespace clones it without a credential.
 
+When you save a workspace, the oracle sets the base branch of each repository that has no base branch. It uses the default branch that the provider tells for the repository at that time. If the oracle cannot find the default branch, for example because the repository has no provider, the base branch stays empty and the oracle gives a warning. Then a codespace uses the default branch of the repository when it clones it. A later change of the default branch on the provider does not change the workspace. To use the new default branch, clear the base branch and save the workspace again.
+
 The host of a workspace must reach the providers of all its repositories:
 
 - When you save a workspace, the oracle refuses it if the host is connected and cannot reach a provider.

@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
 
 use loom_oracle_proto::{
-    AuditEntry, Environment, GitCredential, HostCheck, HostCheckStatus, HostLimits, Repository,
-    Volume, VolumeKind, VolumeUsage, Workspace, WorkspaceDefaults, WorkspaceVolume,
+    AuditEntry, Environment, GitCredential, HostCheck, HostCheckStatus, HostLimits,
+    RemoteRepository, Repository, Volume, VolumeKind, VolumeUsage, Workspace, WorkspaceDefaults,
+    WorkspaceVolume,
 };
 
 pub const SIGN_IN_PROVIDERS: &[&str] = &["anthropic", "openai", "openai-codex"];
@@ -305,6 +306,15 @@ pub fn defaults_label(defaults: &WorkspaceDefaults) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
+pub fn picked_repository(found: &RemoteRepository, provider: &str) -> Repository {
+    Repository {
+        url: found.url.clone(),
+        provider: Some(provider.to_owned()),
+        directory: None,
+        base_branch: found.default_branch.clone(),
+    }
+}
+
 pub fn repository_label(repository: &Repository) -> String {
     let mut text = repository.url.clone();
     let directory = crate::codespaces::directory(repository);
@@ -561,6 +571,29 @@ mod tests {
             defaults_label(&defaults).as_deref(),
             Some("preset dev · 1 CPU · 4 GiB")
         );
+    }
+
+    #[test]
+    fn a_picked_repository_starts_on_its_default_branch() {
+        let mut found = RemoteRepository {
+            owner: "acme".into(),
+            name: "server".into(),
+            url: "https://github.com/acme/server.git".into(),
+            web_url: "https://github.com/acme/server".into(),
+            description: None,
+            private: false,
+            default_branch: Some("trunk".into()),
+        };
+        let picked = picked_repository(&found, "github");
+        assert_eq!(picked.url, found.url);
+        assert_eq!(picked.provider.as_deref(), Some("github"));
+        assert_eq!(picked.base_branch.as_deref(), Some("trunk"));
+        assert_eq!(
+            repository_label(&picked),
+            "https://github.com/acme/server.git · base trunk · github"
+        );
+        found.default_branch = None;
+        assert_eq!(picked_repository(&found, "github").base_branch, None);
     }
 
     #[test]
