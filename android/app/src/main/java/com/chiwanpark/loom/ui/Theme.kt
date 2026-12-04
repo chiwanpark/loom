@@ -157,6 +157,7 @@ object LoomColors {
 }
 
 object LoomShapes {
+    val small = RoundedCornerShape(8.dp)
     val medium = RoundedCornerShape(12.dp)
     val large = RoundedCornerShape(20.dp)
     val pill = RoundedCornerShape(percent = 50)
