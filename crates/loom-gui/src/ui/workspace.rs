@@ -5132,6 +5132,23 @@ mod tests {
         cx.run_until_parked();
         assert!(!has_dialog(cx));
         assert!(cx.debug_bounds("oracle-settings").is_none());
+
+        cx.dispatch_action(OracleSettings);
+        cx.run_until_parked();
+        click("settings-page-workspaces", cx);
+        click("new-workspace", cx);
+        assert!(
+            cx.debug_bounds("dialog-1").is_some(),
+            "no repository search"
+        );
+        cx.simulate_input("acme/app");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("dialog-1").is_some(),
+            "Enter closed the repository search"
+        );
+        assert!(cx.debug_bounds("search-error").is_some());
     }
 
     #[gpui::test]
