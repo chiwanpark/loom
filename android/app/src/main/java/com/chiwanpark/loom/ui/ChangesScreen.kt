@@ -6,21 +6,25 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.SecondaryTabRow
-import androidx.compose.material3.Tab
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -28,6 +32,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
@@ -37,6 +42,12 @@ import com.chiwanpark.loom.Screen
 import com.chiwanpark.loom.core.ChangeKind
 import com.chiwanpark.loom.core.DiffKind
 import com.chiwanpark.loom.core.DiffView
+import com.chiwanpark.loom.core.GitChanges
+import com.chiwanpark.loom.core.SessionChange
+import com.chiwanpark.loom.ui.components.Choice
+import com.chiwanpark.loom.ui.components.ChoiceChips
+import com.chiwanpark.loom.ui.components.IconAction
+import kotlinx.coroutines.launch
 
 /**
  * What changed in the agent's workspace: its uncommitted changes in git, with
@@ -67,19 +78,23 @@ fun ChangesPanel(app: LoomApplication, link: AgentLink, session: String?) {
             IconButton(onClick = { reload++ }) { LoomIcon(LoomIcons.Refresh, "Refresh") }
         }
         if (session != null) {
-            SecondaryTabRow(selectedTabIndex = tab) {
-                Tab(
-                    selected = tab == 0,
-                    onClick = { picked = 0 },
-                    text = { Text(gitChanges?.files?.size?.let { "Uncommitted ($it)" } ?: "Uncommitted") },
-                )
-                Tab(
-                    selected = tab == 1,
-                    onClick = { picked = 1 },
-                    text = { Text(sessionChanges?.size?.let { "This session ($it)" } ?: "This session") },
-                )
-            }
+            ChoiceChips(
+                listOf(
+                    Choice(gitChanges?.files?.size?.let { "Uncommitted $it" } ?: "Uncommitted", LoomIcons.GitCompare),
+                    Choice(sessionChanges?.size?.let { "This session $it" } ?: "This session", LoomIcons.Bot),
+                ),
+                selected = tab,
+                onSelect = { picked = it },
+            )
         }
+        val totals = if (tab == 0) {
+            gitChanges?.files?.let { files ->
+                ChangeTotals(files.size, files.sumOf { it.added }, files.sumOf { it.removed }, gitChanges.truncated)
+            }
+        } else {
+            sessionChanges?.let { files -> ChangeTotals(files.size, files.sumOf { it.added }, files.sumOf { it.removed }) }
+        }
+        if (totals != null && totals.files > 0) ChangeSummary(totals)
         if (tab == 0) {
             LoadedContent(git, onRetry = { reload++ }) { changes ->
                 val mine = sessionChanges.orEmpty().map { it.displayPath }.toSet()
@@ -148,6 +163,25 @@ fun ChangesPanel(app: LoomApplication, link: AgentLink, session: String?) {
                 }
             }
         }
+    }
+}
+
+data class ChangeTotals(val files: Int, val added: UInt, val removed: UInt, val truncated: Boolean = false) {
+    fun label(): String {
+        val count = if (truncated) "$files+" else "$files"
+        return if (files == 1 && !truncated) "1 file" else "$count files"
+    }
+}
+
+@Composable
+fun ChangeSummary(totals: ChangeTotals) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(totals.label(), style = MaterialTheme.typography.labelLarge)
+        LineCounts(totals.added, totals.removed)
     }
 }
 
@@ -244,7 +278,27 @@ private fun ChangeRow(
     )
 }
 
-/** A file's diff, as the session changed it or as it differs from git's last commit. */
+data class DiffTarget(val path: String, val oldPath: String?, val shownPath: String)
+
+fun gitDiffTargets(changes: GitChanges): List<DiffTarget> =
+    changes.files.map { DiffTarget(it.path, it.oldPath, it.path) }
+
+fun sessionDiffTargets(changes: List<SessionChange>): List<DiffTarget> =
+    changes.map { DiffTarget(it.path, null, it.displayPath) }
+
+fun diffPages(listed: List<DiffTarget>?, path: String, oldPath: String?): Pair<List<DiffTarget>, Int> {
+    val index = listed?.indexOfFirst { it.path == path } ?: -1
+    return if (listed != null && index >= 0) {
+        listed to index
+    } else {
+        listOf(DiffTarget(path, oldPath, path)) to 0
+    }
+}
+
+/**
+ * A file's diff, as the session changed it or as it differs from git's last
+ * commit. Swipe to the other files of the same list.
+ */
 @Composable
 fun DiffScreen(
     app: LoomApplication,
@@ -254,21 +308,28 @@ fun DiffScreen(
     session: String?,
 ) {
     val snackbar = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
     var reload by remember { mutableIntStateOf(0) }
-    val diff = rememberLoaded(link, reload, path, oldPath, session) {
+    val listed = rememberLoaded(link, reload, session) {
         if (session != null) {
-            link.connection().sessionDiff(session, path)
+            sessionDiffTargets(link.connection().sessionChanges(session))
         } else {
-            link.connection().gitDiff(path, oldPath)
+            gitDiffTargets(link.connection().gitChanges())
         }
     }
-    val shown = (diff as? Loaded.Ready)?.value?.path ?: path
+    val (pages, start) = diffPages((listed as? Loaded.Ready)?.value, path, oldPath)
+    val loading = listed is Loaded.Loading
+    val pager = key(loading) { rememberPagerState(initialPage = start) { pages.size } }
+    val current = pages.getOrNull(pager.currentPage) ?: pages.first()
+    val shown = current.shownPath
 
     Scaffold(
         topBar = {
             LoomTopBar(
                 shown.substringAfterLast('/'),
-                subtitle = if (session != null) "Changed by this session: $shown" else shown,
+                subtitle = shown.substringBeforeLast('/', "").ifEmpty { null }
+                    ?.let { if (session != null) "Changed by this session: $it" else it }
+                    ?: if (session != null) "Changed by this session" else null,
                 subtitleIsPath = true,
                 onBack = { app.navigator.pop() },
             ) {
@@ -276,33 +337,86 @@ fun DiffScreen(
                 IconButton(onClick = { reload++ }) { LoomIcon(LoomIcons.Refresh, "Reload") }
             }
         },
+        bottomBar = {
+            if (pages.size > 1) {
+                DiffNavigator(
+                    page = pager.currentPage,
+                    count = pages.size,
+                    onPage = { scope.launch { pager.animateScrollToPage(it) } },
+                )
+            }
+        },
         snackbarHost = { LoomSnackbarHost(snackbar) },
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
             LinkBanner(link.state, onRetry = link::retryNow)
-            LoadedContent(diff, onRetry = { reload++ }) { view ->
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    LineCounts(view.added, view.removed)
-                    val notes = listOfNotNull(
-                        view.language,
-                        "only its start; the diff is too long".takeIf { view.truncated },
-                    )
-                    Text(
-                        notes.joinToString(" · "),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (view.truncated) LoomColors.warning else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                when {
-                    view.binary -> CenteredMessage("This is a binary file, which Loom does not diff.")
-                    view.rows.isEmpty() -> CenteredMessage("No differences.")
-                    else -> DiffRows(app, view)
+            if (loading) {
+                LoadedContent(listed, onRetry = { reload++ }) {}
+            } else {
+                HorizontalPager(
+                    pager,
+                    modifier = Modifier.fillMaxSize(),
+                    key = { pages[it].path },
+                    beyondViewportPageCount = 0,
+                ) { index ->
+                    DiffPage(app, link, pages[index], session, reload, onRetry = { reload++ })
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun DiffPage(app: LoomApplication, link: AgentLink, target: DiffTarget, session: String?, reload: Int, onRetry: () -> Unit) {
+    val diff = rememberLoaded(link, reload, target.path, target.oldPath, session) {
+        if (session != null) {
+            link.connection().sessionDiff(session, target.path)
+        } else {
+            link.connection().gitDiff(target.path, target.oldPath)
+        }
+    }
+    Column(Modifier.fillMaxSize()) {
+        LoadedContent(diff, onRetry = onRetry) { view ->
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                LineCounts(view.added, view.removed)
+                val notes = listOfNotNull(
+                    view.language,
+                    "only its start; the diff is too long".takeIf { view.truncated },
+                )
+                Text(
+                    notes.joinToString(" · "),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (view.truncated) LoomColors.warning else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            when {
+                view.binary -> CenteredMessage("This is a binary file, which Loom does not diff.")
+                view.rows.isEmpty() -> CenteredMessage("No differences.")
+                else -> DiffRows(app, view)
+            }
+        }
+    }
+}
+
+@Composable
+fun DiffNavigator(page: Int, count: Int, onPage: (Int) -> Unit) {
+    Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
+        Row(
+            Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconAction(LoomIcons.ChevronLeft, "Previous file", { onPage(page - 1) }, enabled = page > 0, size = 48.dp)
+            Text(
+                "File ${page + 1} of $count",
+                style = MaterialTheme.typography.labelLarge,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.weight(1f),
+            )
+            IconAction(LoomIcons.ChevronRight, "Next file", { onPage(page + 1) }, enabled = page < count - 1, size = 48.dp)
         }
     }
 }
