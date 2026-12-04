@@ -249,64 +249,32 @@ impl Workspace {
         let Some(link) = host.oracle.clone() else {
             return;
         };
-        let name = host.entry.name().to_owned();
+        let title = format!("Settings of the oracle {}", host.entry.name());
         let dirs = self.env.dirs.clone();
-        let view = self
-            .settings
-            .entry(name)
-            .or_insert_with(|| cx.new(|cx| SettingsView::new(link, dirs, window, cx)))
-            .clone();
+        let view = cx.new(|cx| SettingsView::new(link, dirs, window, cx));
         if let Some(page) = page {
             view.update(cx, |view, cx| view.show(page, window, cx));
         }
-        gpui::Focusable::focus_handle(view.read(cx), cx).focus(window, cx);
-        self.shown_settings = Some(view);
-        cx.notify();
-    }
-
-    pub(crate) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.shown_settings = None;
-        self.focus_active_panel(window, cx);
-        cx.notify();
-    }
-
-    pub(super) fn render_settings(
-        &mut self,
-        settings: Entity<SettingsView>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let theme = cx.theme().clone();
-        let name = settings.read(cx).oracle_name(cx);
-        v_flex()
-            .size_full()
-            .child(
-                h_flex()
-                    .w_full()
-                    .px_3()
-                    .py_1()
-                    .gap_2()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .child(Icon::new(IconName::Settings).small())
+        let focus = gpui::Focusable::focus_handle(view.read(cx), cx);
+        let settings = view.clone();
+        crate::ui::dialogs::open_guarded(
+            window,
+            cx,
+            move |cx| settings.read(cx).has_unsaved(cx),
+            move |dialog, window, _| {
+                let viewport = window.viewport_size();
+                dialog
+                    .title(title.clone())
+                    .w((viewport.width - px(64.)).min(px(1200.)))
                     .child(
                         div()
-                            .flex_1()
-                            .text_sm()
-                            .child(format!("Settings of the oracle {name}")),
+                            .debug_selector(|| "oracle-settings".into())
+                            .h((viewport.height * 0.8 - px(80.)).max(px(240.)))
+                            .child(view.clone()),
                     )
-                    .child(
-                        Button::new("close-settings")
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::Close)
-                            .tooltip("Close the settings")
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.close_settings(window, cx)),
-                            ),
-                    ),
-            )
-            .child(div().flex_1().min_h_0().w_full().child(settings))
-            .into_any_element()
+            },
+        );
+        window.defer(cx, move |window, cx| focus.focus(window, cx));
     }
 
     pub(super) fn workspace_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
