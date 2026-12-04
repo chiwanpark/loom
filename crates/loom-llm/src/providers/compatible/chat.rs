@@ -23,6 +23,16 @@ fn text_of(content: &[InputContent]) -> String {
         .join("\n")
 }
 
+fn content_part(content: &InputContent) -> Value {
+    match content {
+        InputContent::Text { text } => json!({"type": "text", "text": text}),
+        InputContent::Image { mime_type, data } => json!({
+            "type": "image_url",
+            "image_url": {"url": format!("data:{mime_type};base64,{data}")}
+        }),
+    }
+}
+
 fn user_content(content: &[InputContent]) -> Value {
     if content
         .iter()
@@ -30,18 +40,18 @@ fn user_content(content: &[InputContent]) -> Value {
     {
         return Value::String(text_of(content));
     }
-    Value::Array(
-        content
-            .iter()
-            .map(|c| match c {
-                InputContent::Text { text } => json!({"type": "text", "text": text}),
-                InputContent::Image { mime_type, data } => json!({
-                    "type": "image_url",
-                    "image_url": {"url": format!("data:{mime_type};base64,{data}")}
-                }),
-            })
-            .collect(),
-    )
+    Value::Array(content.iter().map(content_part).collect())
+}
+
+const TOOL_IMAGES: &str = "The images from the tool results above:";
+
+fn push_tool_images(messages: &mut Vec<Value>, images: &mut Vec<Value>) {
+    if images.is_empty() {
+        return;
+    }
+    let mut content = vec![json!({"type": "text", "text": TOOL_IMAGES})];
+    content.append(images);
+    messages.push(json!({"role": "user", "content": content}));
 }
 
 fn arguments_text(arguments: &Value) -> String {
@@ -73,7 +83,11 @@ pub(crate) fn build_body_with_reasoning_history(
     if let Some(system) = &request.system {
         messages.push(json!({"role": "system", "content": system}));
     }
+    let mut tool_images = Vec::new();
     for message in &request.messages {
+        if !matches!(message, Message::ToolResult { .. }) {
+            push_tool_images(&mut messages, &mut tool_images);
+        }
         match message {
             Message::User { content } => {
                 messages.push(json!({"role": "user", "content": user_content(content)}));
@@ -124,9 +138,16 @@ pub(crate) fn build_body_with_reasoning_history(
                     "tool_call_id": call_id,
                     "content": text_of(content),
                 }));
+                tool_images.extend(
+                    content
+                        .iter()
+                        .filter(|c| matches!(c, InputContent::Image { .. }))
+                        .map(content_part),
+                );
             }
         }
     }
+    push_tool_images(&mut messages, &mut tool_images);
     let mut body = json!({
         "model": request.model,
         "messages": messages,
@@ -535,6 +556,54 @@ mod tests {
         assert_eq!(body["tools"][0]["function"]["name"], "read");
         assert_eq!(body["reasoning_effort"], "high");
         assert_eq!(body["stream_options"]["include_usage"], true);
+    }
+
+    #[test]
+    fn sends_tool_result_images_after_the_tool_messages() {
+        let image = InputContent::Image {
+            mime_type: "image/png".into(),
+            data: "AQ==".into(),
+        };
+        let result = |id: &str, content: Vec<InputContent>| Message::ToolResult {
+            call_id: id.into(),
+            tool_name: "read".into(),
+            content,
+            is_error: false,
+        };
+        let request = CompletionRequest {
+            model: "m".into(),
+            system: None,
+            messages: vec![
+                Message::user_text("look"),
+                result("c1", vec![InputContent::text("[Image a.png]"), image]),
+                result("c2", vec![InputContent::text("text")]),
+                Message::user_text("next"),
+                result("c3", vec![InputContent::text("text")]),
+            ],
+            tools: Vec::new(),
+            reasoning: None,
+            max_output_tokens: None,
+            session_id: None,
+            capabilities: Default::default(),
+        };
+        let body = build_body(&request);
+        let roles: Vec<&str> = body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["role"].as_str().unwrap())
+            .collect();
+        assert_eq!(roles, ["user", "tool", "tool", "user", "user", "tool"]);
+        let messages = &body["messages"];
+        assert_eq!(messages[1]["content"], "[Image a.png]");
+        assert_eq!(
+            messages[3]["content"],
+            json!([
+                {"type": "text", "text": TOOL_IMAGES},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,AQ=="}},
+            ])
+        );
+        assert_eq!(messages[4]["content"], "next");
     }
 
     #[test]

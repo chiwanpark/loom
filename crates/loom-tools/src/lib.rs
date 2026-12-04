@@ -4,6 +4,7 @@ pub mod env;
 mod error;
 mod fsutil;
 pub mod harmful;
+mod image_file;
 pub mod jobs;
 pub mod patch;
 pub mod pty;
@@ -24,7 +25,7 @@ pub use registry::{BuiltinConfig, ToolRegistry};
 pub use shell::{BackgroundConfig, ShellConfig, ShellTool};
 pub use tool::{
     NotesAccess, OutputChunk, OutputSink, OutputStream, Risk, TasksAccess, Tool, ToolContext,
-    ToolDetails, ToolOutput, ToolSpec, lenient_opt_u64,
+    ToolDetails, ToolImage, ToolOutput, ToolSpec, lenient_opt_u64,
 };
 pub use truncate::{DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, Limits};
 pub use workspace::{

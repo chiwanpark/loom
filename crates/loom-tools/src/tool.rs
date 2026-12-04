@@ -208,6 +208,14 @@ pub struct ToolOutput {
     pub content: String,
     pub is_error: bool,
     pub details: ToolDetails,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ToolImage>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolImage {
+    pub mime_type: String,
+    pub data: Vec<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -219,6 +227,12 @@ pub enum ToolDetails {
         end_line: usize,
         total_lines: usize,
         truncated: bool,
+    },
+    Image {
+        path: PathBuf,
+        mime_type: String,
+        width: u32,
+        height: u32,
     },
     /// The files a patch changed.
     Patch {

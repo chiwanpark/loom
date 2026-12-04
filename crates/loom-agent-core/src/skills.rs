@@ -445,6 +445,7 @@ impl Tool for SkillTool {
                 details: ToolDetails::Skill {
                     name: skill.name.clone(),
                 },
+                images: Vec::new(),
             })
         })
         .await

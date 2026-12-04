@@ -126,6 +126,7 @@ fn output(tasks: &[Task], prefix: &str) -> ToolOutput {
         content: format!("{prefix}{}", render(tasks)),
         is_error: false,
         details: ToolDetails::Tasks { tasks: tasks.len() },
+        images: Vec::new(),
     }
 }
 

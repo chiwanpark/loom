@@ -141,6 +141,7 @@ impl Tool for WriteTool {
                 created,
                 diff,
             },
+            images: Vec::new(),
         })
     }
 }

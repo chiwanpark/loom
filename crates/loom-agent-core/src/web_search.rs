@@ -132,6 +132,7 @@ impl Tool for SearchWebTool {
                 query: query.query,
                 sources: result.sources.len(),
             },
+            images: Vec::new(),
         })
     }
 }

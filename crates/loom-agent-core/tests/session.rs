@@ -887,3 +887,46 @@ async fn a_turn_stops_at_the_round_limit_and_zero_means_none() {
     assert_eq!(outcome(&events), Some(TurnOutcome::Completed));
     assert_eq!(h.provider.requests().len(), 3 + 5);
 }
+
+#[tokio::test]
+async fn the_read_tool_sends_images_to_the_model() {
+    use base64::Engine;
+
+    const PNG: &[u8] = &[
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f,
+        0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x00,
+        0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x49,
+        0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ];
+    let h = Harness::new(
+        test_config(PolicyAction::Allow),
+        vec![
+            calls(&[("c1", "read", json!({"path": "dot.png"}))]),
+            text("a dot"),
+        ],
+    );
+    std::fs::write(h.workspace.join("dot.png"), PNG).unwrap();
+    let session = h.agent.create_session(None).unwrap();
+    let mut sub = session.subscribe(None);
+    let events = run_turn(&session, &mut sub, "look").await;
+    assert_eq!(outcome(&events), Some(TurnOutcome::Completed));
+    assert_eq!(
+        finished_results(&events),
+        [("[Image dot.png: image/png, 1x1 pixels]".to_owned(), false)]
+    );
+
+    let requests = h.provider.requests();
+    let Some(Message::ToolResult { content, .. }) = requests[1].messages.last() else {
+        panic!("no tool result: {:?}", requests[1].messages);
+    };
+    assert_eq!(
+        content[1..],
+        [loom_llm::InputContent::Image {
+            mime_type: "image/png".into(),
+            data: base64::engine::general_purpose::STANDARD.encode(PNG),
+        }]
+    );
+    let log = format!("{:?}", session.subscribe(None).backlog);
+    assert!(!log.contains("Image {"));
+}

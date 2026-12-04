@@ -1035,6 +1035,7 @@ impl Tool for JobStatusTool {
                 content,
                 is_error: false,
                 details: ToolDetails::Job { id: None },
+                images: Vec::new(),
             });
         };
         let info = scope
@@ -1059,6 +1060,7 @@ impl Tool for JobStatusTool {
             content: job_report(&info, &output),
             is_error: false,
             details: ToolDetails::Job { id: Some(id) },
+            images: Vec::new(),
         })
     }
 }
@@ -1119,6 +1121,7 @@ impl Tool for JobStopTool {
             content: format!("Job {}: {}", info.id, describe_state(&info)),
             is_error: false,
             details: ToolDetails::Job { id: Some(info.id) },
+            images: Vec::new(),
         })
     }
 }
