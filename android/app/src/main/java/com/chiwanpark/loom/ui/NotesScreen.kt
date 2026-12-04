@@ -2,33 +2,49 @@ package com.chiwanpark.loom.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.chiwanpark.loom.AgentLink
 import com.chiwanpark.loom.LinkState
@@ -36,36 +52,115 @@ import com.chiwanpark.loom.core.TaskEdit
 import com.chiwanpark.loom.core.TaskItem
 import com.chiwanpark.loom.core.TaskState
 import com.chiwanpark.loom.userMessage
+import kotlin.math.roundToInt
+
+@Stable
+class NotesState(
+    text: String? = null,
+    saved: String = "",
+    version: String = "",
+    maxBytes: Long = 0,
+    changedOnAgent: Boolean = false,
+) {
+    var text by mutableStateOf(text)
+    var saved by mutableStateOf(saved)
+    var version by mutableStateOf(version)
+    var maxBytes by mutableLongStateOf(maxBytes)
+    var changedOnAgent by mutableStateOf(changedOnAgent)
+    var saving by mutableStateOf(false)
+    var reload by mutableIntStateOf(0)
+    var takeTheirs = false
+
+    val dirty: Boolean get() = text.let { it != null && it != saved }
+
+    val size: Long get() = text?.encodeToByteArray()?.size?.toLong() ?: 0
+
+    val tooLarge: Boolean get() = text != null && maxBytes > 0 && size > maxBytes
+
+    fun loadTheirs() {
+        takeTheirs = true
+        reload++
+    }
+
+    companion object {
+        val Saver = listSaver<NotesState, Any?>(
+            save = { listOf(it.text, it.saved, it.version, it.maxBytes, it.changedOnAgent) },
+            restore = {
+                NotesState(it[0] as String?, it[1] as String, it[2] as String, it[3] as Long, it[4] as Boolean)
+            },
+        )
+    }
+}
+
+@Composable
+fun rememberNotesState(): NotesState = rememberSaveable(saver = NotesState.Saver) { NotesState() }
+
+@Composable
+fun NotesActions(link: AgentLink, state: NotesState, snackbar: SnackbarHostState) {
+    val scope = rememberCoroutineScope()
+    var discarding by remember { mutableStateOf(false) }
+    val connected = link.state == LinkState.Connected
+    IconButton(
+        enabled = connected && state.text != null,
+        onClick = { if (state.dirty) discarding = true else state.loadTheirs() },
+    ) {
+        LoomIcon(
+            LoomIcons.Refresh,
+            if (state.changedOnAgent) "Load the agent's notes" else "Reload the notes",
+            tint = if (state.changedOnAgent && connected) LoomColors.warning else LocalContentColor.current,
+        )
+    }
+    IconButton(
+        enabled = connected && state.dirty && !state.saving && !state.tooLarge,
+        onClick = {
+            val toSave = state.text ?: return@IconButton
+            state.saving = true
+            scope.attempt(snackbar) {
+                try {
+                    state.version = link.connection().writeNotes(toSave, state.version)
+                    state.saved = toSave
+                    state.changedOnAgent = false
+                } finally {
+                    state.saving = false
+                }
+            }
+        },
+    ) { LoomIcon(LoomIcons.Save, "Save the notes") }
+    if (discarding) {
+        ConfirmDialog(
+            title = "Discard your changes?",
+            text = "Reloading the notes throws away the changes you have not saved.",
+            confirm = "Discard and reload",
+            onConfirm = { state.loadTheirs() },
+            onDismiss = { discarding = false },
+        )
+    }
+}
 
 /**
- * The agent's notes: the scratchpad its sessions share. The user can edit them
- * too; an unsaved edit stays when the panel closes.
+ * The agent's notes: the scratchpad its sessions share, in an editor with line
+ * numbers like the file viewer. The user can edit them too; `state` keeps an
+ * unsaved edit while another tab shows.
  */
 @Composable
-fun NotesPanel(link: AgentLink, snackbar: SnackbarHostState) {
-    val scope = rememberCoroutineScope()
-    var text by rememberSaveable { mutableStateOf<String?>(null) }
-    var saved by rememberSaveable { mutableStateOf("") }
-    var version by rememberSaveable { mutableStateOf("") }
-    var changedOnAgent by rememberSaveable { mutableStateOf(false) }
-    var reload by remember { mutableIntStateOf(0) }
-    var takeTheirs by remember { mutableStateOf(false) }
+fun NotesPanel(link: AgentLink, state: NotesState, snackbar: SnackbarHostState) {
     val connected = link.state == LinkState.Connected
 
-    LaunchedEffect(link, connected, reload) {
+    LaunchedEffect(link, connected, state.reload) {
         if (!connected) return@LaunchedEffect
         try {
             val notes = link.connection().notes()
-            val draft = text
-            if (takeTheirs || draft == null || draft == saved) {
-                text = notes.text
-                saved = notes.text
-                version = notes.version
-                changedOnAgent = false
-            } else if (notes.version != version) {
-                changedOnAgent = true
+            state.maxBytes = notes.maxBytes.toLong()
+            val draft = state.text
+            if (state.takeTheirs || draft == null || draft == state.saved) {
+                state.text = notes.text
+                state.saved = notes.text
+                state.version = notes.version
+                state.changedOnAgent = false
+            } else if (notes.version != state.version) {
+                state.changedOnAgent = true
             }
-            takeTheirs = false
+            state.takeTheirs = false
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
             snackbar.showSnackbar(e.userMessage())
@@ -73,53 +168,93 @@ fun NotesPanel(link: AgentLink, snackbar: SnackbarHostState) {
     }
     LaunchedEffect(link) {
         link.notesChanged.collect { changed ->
-            if (changed == version) return@collect
+            if (changed == state.version) return@collect
             // Unsaved edits stay; the user picks between them and the agent's.
-            if (text == saved) reload++ else changedOnAgent = true
+            if (state.text == state.saved) state.reload++ else state.changedOnAgent = true
         }
     }
 
-    val dirty = text != null && text != saved
+    NotesContent(state)
+}
+
+@Composable
+internal fun NotesContent(state: NotesState) {
+    val current = state.text
+    if (current == null) {
+        Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }
+        return
+    }
     Column(Modifier.fillMaxSize()) {
-        PanelHeader(if (dirty) "Not saved" else null) {
-            TextButton(
-                enabled = dirty && connected,
-                onClick = {
-                    val toSave = text ?: return@TextButton
-                    scope.attempt(snackbar) {
-                        version = link.connection().writeNotes(toSave, version)
-                        saved = toSave
-                        changedOnAgent = false
+        val status = buildList {
+            add(
+                if (state.maxBytes > 0) {
+                    "${formatSize(state.size.toULong())} of ${formatSize(state.maxBytes.toULong())}"
+                } else {
+                    formatSize(state.size.toULong())
+                },
+            )
+            if (state.saving) add("saving…") else if (state.dirty) add("not saved")
+            if (state.changedOnAgent) add("changed on the agent")
+        }
+        Text(
+            status.joinToString(" · "),
+            style = MaterialTheme.typography.bodySmall,
+            color = when {
+                state.tooLarge -> MaterialTheme.colorScheme.error
+                state.changedOnAgent -> LoomColors.warning
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            modifier = Modifier.fillMaxWidth().padding(horizontal = LoomSpacing.edge, vertical = 2.dp),
+        )
+        NotesEditor(current, onChange = { state.text = it }, Modifier.weight(1f).fillMaxWidth())
+    }
+}
+
+@Composable
+private fun NotesEditor(text: String, onChange: (String) -> Unit, modifier: Modifier = Modifier) {
+    val style = codeStyle()
+    val density = LocalDensity.current
+    val measurer = rememberTextMeasurer()
+    val starts = remember(text) {
+        buildList {
+            add(0)
+            text.forEachIndexed { index, char -> if (char == '\n') add(index + 1) }
+        }
+    }
+    val digits = starts.size.toString().length
+    val charWidth = remember(style, density) { measurer.measure("0", style).size.width }
+    val gutter = with(density) { (charWidth * digits).toDp() } + 10.dp
+    val end = 8.dp
+    BoxWithConstraints(modifier) {
+        val fieldWidth = with(density) { (maxWidth - gutter - end).roundToPx() }.coerceAtLeast(1)
+        val layout = remember(text, style, fieldWidth) {
+            measurer.measure(text, style, constraints = Constraints(maxWidth = fieldWidth))
+        }
+        Row(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(end = end)) {
+            Box(Modifier.width(gutter).height(with(density) { layout.size.height.toDp() })) {
+                starts.forEachIndexed { index, start ->
+                    val top = layout.getLineTop(layout.getLineForOffset(start)).roundToInt()
+                    Box(Modifier.offset { IntOffset(0, top) }) { LineNumber(index + 1, digits) }
+                }
+            }
+            BasicTextField(
+                value = text,
+                onValueChange = onChange,
+                modifier = Modifier.weight(1f),
+                textStyle = style.copy(color = MaterialTheme.colorScheme.onSurface),
+                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                decorationBox = { inner ->
+                    Box {
+                        if (text.isEmpty()) {
+                            Text(
+                                "No notes yet. All sessions of this agent share them.",
+                                style = style,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        inner()
                     }
                 },
-            ) { Text("Save") }
-        }
-        if (changedOnAgent) {
-            Row(
-                Modifier.fillMaxWidth().padding(start = LoomSpacing.edge, end = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    "The notes changed on the agent.",
-                    modifier = Modifier.weight(1f),
-                    color = MaterialTheme.colorScheme.error,
-                )
-                TextButton(onClick = {
-                    takeTheirs = true
-                    reload++
-                }) { Text("Load theirs") }
-            }
-        }
-        val current = text
-        if (current == null) {
-            Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }
-        } else {
-            CompactTextField(
-                value = current,
-                onValueChange = { text = it },
-                modifier = Modifier.fillMaxSize().padding(start = LoomSpacing.edge, end = LoomSpacing.edge, bottom = 8.dp),
-                textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = LoomFonts.code),
-                placeholder = "No notes yet. All sessions of this agent share them.",
             )
         }
     }

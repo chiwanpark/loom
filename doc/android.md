@@ -132,6 +132,7 @@ Tap the title to open the session list. The list shows the oracle and the host o
 
 - Each session shows an icon for what it does, its status, and its model. Tap a session or a terminal to show it.
 - Press the archive button of a session to archive the session. An empty session is deleted instead.
+- Under **Agent**, tap **Notes** to show the notes of the agent. See [Notes](#notes).
 - Under **New**, start a new session or a new terminal, or resume a session.
 - A session that starts on a different client shows in the list too.
 
@@ -142,7 +143,7 @@ The menu of the top bar has three groups:
 1. The items of the session or the terminal that shows.
    - For a terminal: **Paste**, **Copy the screen**, and **Close the terminal**.
    - For a session, use the [slash commands](sessions.md#slash-commands) instead, for example `/system-prompt`, `/compact`, `/clear`, `/rename`, and `/archive`.
-2. The panels: **Changes**, **Files**, **Ports**, **Notes**, **Tasks**, and **Jobs**. See [Panels](#panels).
+2. **Notes**, which shows the notes of the agent (see [Notes](#notes)), and the panels: **Changes**, **Files**, **Ports**, **Tasks**, and **Jobs**. See [Panels](#panels).
 3. The items of the codespace. See [Codespace menu](#codespace-menu).
 
 ### Resume a session
@@ -253,10 +254,22 @@ Images (PNG, JPEG, WebP, GIF, BMP, HEIF, and AVIF) and PDF files up to 64 MiB op
 
 Files and diffs have syntax highlights from the grammars of [bat](https://github.com/sharkdp/bat). The wrap button of the file viewer and the diff viewer wraps long lines, or lets you scroll them to the side.
 
-### Notes and tasks
+### Tasks
 
-- **Notes** shows the notes of the agent, which all its sessions share. Edit them and press **Save**. If you close the sheet before you save, the app keeps your edit until you leave the codespace. If the agent changes the notes while you edit them, press **Load theirs** to get its version.
-- **Tasks** shows the task list of the session. Tap the circle of a task to change its status. Use the menu of a task to edit or remove it, and the field at the bottom to add a task.
+**Tasks** shows the task list of the session. Tap the circle of a task to change its status. Use the menu of a task to edit or remove it, and the field at the bottom to add a task.
+
+## Notes
+
+The notes of the agent show in a tab of the codespace on the full screen, in the place of a session or a terminal. All sessions of the agent share the notes. To show them, tap the title in the top bar and choose **Notes** under **Agent**, or choose **Notes** in the menu of the top bar. To go back to a session, choose it in the session list.
+
+The notes show in an editor with line numbers, in the font of the file viewer. The line above the editor shows the size of the notes and their maximum size, and whether you have unsaved changes.
+
+The top bar has two buttons for the notes:
+
+- The save button keeps your changes.
+- The reload button reads the notes from the agent again. If you have unsaved changes, the app asks you before it deletes them.
+
+If you change to a different session or terminal before you save, the app keeps your edit until you leave the codespace. If the agent changes the notes while you have unsaved changes, the line above the editor shows **changed on the agent** and the reload button changes color. Press the reload button to get the version of the agent.
 
 ## Terminal
 

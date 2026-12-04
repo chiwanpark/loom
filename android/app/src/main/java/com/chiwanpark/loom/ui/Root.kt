@@ -60,6 +60,7 @@ fun LoomRoot(app: LoomApplication) {
                 app.links.get(loom, screen.host, screen.instance),
                 screen.session,
                 screen.terminal,
+                screen.notes,
             )
             is Screen.SystemPrompt -> SystemPromptScreen(
                 app, app.links.get(loom, screen.host, screen.instance), screen.session,

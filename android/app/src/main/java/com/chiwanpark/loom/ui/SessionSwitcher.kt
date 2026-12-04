@@ -39,8 +39,10 @@ fun SessionSwitcherSheet(
     terminals: List<SwitcherTerminal>,
     selectedSession: String?,
     selectedTerminal: Int?,
+    notesSelected: Boolean,
     onSession: (String) -> Unit,
     onTerminal: (Int) -> Unit,
+    onNotes: () -> Unit,
     onArchive: (String) -> Unit,
     onNewSession: () -> Unit,
     onNewTerminal: () -> Unit,
@@ -55,8 +57,10 @@ fun SessionSwitcherSheet(
             terminals,
             selectedSession,
             selectedTerminal,
+            notesSelected,
             onSession = { onDismiss(); onSession(it) },
             onTerminal = { onDismiss(); onTerminal(it) },
+            onNotes = { onDismiss(); onNotes() },
             onArchive = onArchive,
             onNewSession = { onDismiss(); onNewSession() },
             onNewTerminal = { onDismiss(); onNewTerminal() },
@@ -73,8 +77,10 @@ internal fun ColumnScope.SwitcherContent(
     terminals: List<SwitcherTerminal>,
     selectedSession: String?,
     selectedTerminal: Int?,
+    notesSelected: Boolean,
     onSession: (String) -> Unit,
     onTerminal: (Int) -> Unit,
+    onNotes: () -> Unit,
     onArchive: (String) -> Unit,
     onNewSession: () -> Unit,
     onNewTerminal: () -> Unit,
@@ -114,6 +120,16 @@ internal fun ColumnScope.SwitcherContent(
                 )
             }
         }
+        SwitcherLabel("Agent")
+        SwitcherRow(
+            selected = notesSelected,
+            onClick = onNotes,
+            leading = {
+                LoomIcon(LoomIcons.Notes, null, size = 20.dp, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            },
+            title = "Notes",
+            detail = "All sessions of this agent share them",
+        )
         SwitcherLabel("New")
         SwitcherAction(LoomIcons.MessageSquarePlus, "New session", onNewSession)
         SwitcherAction(LoomIcons.Terminal, "New terminal", onNewTerminal)

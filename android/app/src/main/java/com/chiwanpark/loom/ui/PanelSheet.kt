@@ -37,7 +37,6 @@ enum class CodespacePanel(val label: String, val icon: Int) {
     CHANGES("Changes", LoomIcons.GitCompare),
     FILES("Files", LoomIcons.Folder),
     PORTS("Ports", LoomIcons.Plug),
-    NOTES("Notes", LoomIcons.Notes),
     TASKS("Tasks", LoomIcons.Tasks),
     JOBS("Jobs", LoomIcons.Jobs),
 }
@@ -83,7 +82,6 @@ fun PanelSheet(
                             CodespacePanel.CHANGES -> ChangesPanel(app, link, session)
                             CodespacePanel.FILES -> FilesPanel(app, link, filesPath, onFilesPath)
                             CodespacePanel.PORTS -> PortsPanel(link, snackbar)
-                            CodespacePanel.NOTES -> NotesPanel(link, snackbar)
                             CodespacePanel.TASKS -> TasksPanel(link, session, snackbar)
                             CodespacePanel.JOBS -> JobsPanel(link, job, onJob, snackbar)
                         }

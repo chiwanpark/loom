@@ -52,10 +52,14 @@ private sealed interface CodespaceTab {
     data class Terminal(val number: Int) : CodespaceTab {
         override val key: String get() = "t:$number"
     }
+
+    data object Notes : CodespaceTab {
+        override val key: String get() = "notes"
+    }
 }
 
 @Composable
-fun CodespaceScreen(app: LoomApplication, loom: Loom, link: AgentLink, session: String?, terminal: Int?) {
+fun CodespaceScreen(app: LoomApplication, loom: Loom, link: AgentLink, session: String?, terminal: Int?, notes: Boolean) {
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
     val context = LocalContext.current
@@ -74,6 +78,7 @@ fun CodespaceScreen(app: LoomApplication, loom: Loom, link: AgentLink, session: 
     var resuming by remember { mutableStateOf(false) }
     var stopping by remember { mutableStateOf(false) }
     var closing by remember { mutableStateOf<Pair<OracleLink, Codespace>?>(null) }
+    val notesState = rememberNotesState()
     val seen = remember { mutableSetOf<String>() }
     val oracle = app.oracles.get(loom, link.host)
     val codespace = oracle.codespaces.firstOrNull { it.instance == link.instance }
@@ -82,6 +87,7 @@ fun CodespaceScreen(app: LoomApplication, loom: Loom, link: AgentLink, session: 
     val listed: List<CodespaceTab> =
         sessions.map { CodespaceTab.Session(it.id) } + terminals.map { CodespaceTab.Terminal(it) }
     val selected: CodespaceTab? = when {
+        notes -> CodespaceTab.Notes
         terminal != null -> CodespaceTab.Terminal(terminal)
         session != null -> CodespaceTab.Session(session)
         else -> listed.firstOrNull()
@@ -100,6 +106,7 @@ fun CodespaceScreen(app: LoomApplication, loom: Loom, link: AgentLink, session: 
         val screen = when (tab) {
             is CodespaceTab.Session -> Screen.Codespace(link.host, link.instance, session = tab.id)
             is CodespaceTab.Terminal -> Screen.Codespace(link.host, link.instance, terminal = tab.number)
+            CodespaceTab.Notes -> Screen.Codespace(link.host, link.instance, notes = true)
             null -> Screen.Codespace(link.host, link.instance)
         }
         if (app.navigator.current is Screen.Codespace) app.navigator.replace(screen)
@@ -167,6 +174,7 @@ fun CodespaceScreen(app: LoomApplication, loom: Loom, link: AgentLink, session: 
                     titleLabel = if (othersNeedYou) "Switch session; another session needs you" else "Switch session",
                     titleBadge = othersNeedYou,
                 ) {
+                    if (selected == CodespaceTab.Notes) NotesActions(link, notesState, snackbar)
                     IconButton(onClick = { menu = true }) { LoomIcon(LoomIcons.More, "More") }
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                         val close = { menu = false }
@@ -186,8 +194,9 @@ fun CodespaceScreen(app: LoomApplication, loom: Loom, link: AgentLink, session: 
                                 }
                                 HorizontalDivider()
                             }
-                            is CodespaceTab.Session, null -> {}
+                            is CodespaceTab.Session, CodespaceTab.Notes, null -> {}
                         }
+                        MenuEntry("Notes", LoomIcons.Notes, close) { show(CodespaceTab.Notes) }
                         for (entry in CodespacePanel.entries) {
                             MenuEntry(entry.label, entry.icon, close) { panel = entry }
                         }
@@ -244,6 +253,7 @@ fun CodespaceScreen(app: LoomApplication, loom: Loom, link: AgentLink, session: 
                             onClosed = { show(tabs.firstOrNull { it != selected }) },
                         )
                     }
+                    CodespaceTab.Notes -> NotesPanel(link, notesState, snackbar)
                     null -> CenteredMessage(
                         if (link.state == LinkState.Connected) {
                             "No open sessions. Tap the title above to start one."
@@ -265,8 +275,10 @@ fun CodespaceScreen(app: LoomApplication, loom: Loom, link: AgentLink, session: 
                 .map { SwitcherTerminal(it.number, tabTitle(link, it)) },
             selectedSession = (selected as? CodespaceTab.Session)?.id,
             selectedTerminal = (selected as? CodespaceTab.Terminal)?.number,
+            notesSelected = selected == CodespaceTab.Notes,
             onSession = { show(CodespaceTab.Session(it)) },
             onTerminal = { show(CodespaceTab.Terminal(it)) },
+            onNotes = { show(CodespaceTab.Notes) },
             onArchive = { requestArchive(it) },
             onNewSession = { newSession() },
             onNewTerminal = { show(CodespaceTab.Terminal(0)) },
@@ -350,4 +362,5 @@ private fun tabTitle(link: AgentLink, tab: CodespaceTab): String = when (tab) {
     is CodespaceTab.Terminal ->
         link.terminal(tab.number)?.frame?.title?.takeIf { it.isNotBlank() }
             ?: if (tab.number == 0) "Terminal" else "Terminal ${tab.number}"
+    CodespaceTab.Notes -> "Notes"
 }

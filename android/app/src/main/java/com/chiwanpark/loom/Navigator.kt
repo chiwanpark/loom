@@ -28,11 +28,12 @@ sealed interface Screen {
         override val instance: String,
         val session: String? = null,
         val terminal: Int? = null,
+        val notes: Boolean = false,
     ) : Screen, AgentScreen {
         val stateKey: String get() = "Codespace($host, $instance)"
 
         fun shows(host: String, session: String): Boolean =
-            this.host == host && terminal == null && this.session == session
+            this.host == host && terminal == null && !notes && this.session == session
     }
 
     /** The system prompt and the tools of the session's next model call. */
