@@ -13,15 +13,17 @@ use nix::unistd::Pid;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
-use tokio::process::Command;
+use tokio::process::{Child, ChildStderr, ChildStdout, Command};
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until};
 use tokio_util::sync::CancellationToken;
 
 use crate::env::{Redactor, StreamRedactor};
 use crate::error::{Result, ToolError};
+use crate::pty::{PtyExit, PtyOutput, PtyProcess};
 use crate::tool::{Risk, Tool, ToolContext, ToolDetails, ToolOutput, ToolSpec, lenient_opt_u64};
 use crate::truncate::{Limits, format_size, tail};
+use crate::vtext::PlainText;
 
 pub const JOB_STATUS_TOOL: &str = "job_status";
 pub const JOB_STOP_TOOL: &str = "job_stop";
@@ -31,7 +33,6 @@ const KEEP_ENDED: usize = 100;
 const STOP_GRACE: Duration = Duration::from_secs(3);
 const DRAIN_GRACE: Duration = Duration::from_millis(500);
 const READ_BUFFER_BYTES: usize = 8192;
-const MAX_WAIT_SECONDS: u64 = 600;
 const DEFAULT_STATUS_LINES: usize = 50;
 pub const NOTICE_LIMITS: Limits = Limits {
     max_lines: 20,
@@ -53,6 +54,195 @@ pub struct JobSpawn {
     pub max_jobs: usize,
     pub max_duration: Option<Duration>,
     pub max_output: Option<u64>,
+}
+
+pub struct JobAdopt {
+    pub session: SessionId,
+    pub command: String,
+    pub process: JobProcess,
+    pub ran_for: Duration,
+    pub earlier: EarlierOutput,
+    pub redaction: JobRedaction,
+    pub max_duration: Option<Duration>,
+    pub max_output: Option<u64>,
+}
+
+pub enum EarlierOutput {
+    Bytes(Vec<u8>),
+    File(PathBuf),
+}
+
+pub struct JobRedaction {
+    streams: [StreamRedactor; 2],
+    text: Option<PlainText>,
+}
+
+impl JobRedaction {
+    pub fn pipes(streams: [StreamRedactor; 2]) -> Self {
+        Self {
+            streams,
+            text: None,
+        }
+    }
+
+    pub fn pty(stream: StreamRedactor, text: PlainText, redactor: &Redactor) -> Self {
+        Self {
+            streams: [stream, redactor.stream()],
+            text: Some(text),
+        }
+    }
+}
+
+pub struct JobProcess {
+    pgid: Option<Pid>,
+    exited: bool,
+    source: Source,
+}
+
+enum Source {
+    Pipes {
+        child: Box<Child>,
+        stdout: Option<ChildStdout>,
+        stderr: Option<ChildStderr>,
+        buffers: [Vec<u8>; 2],
+    },
+    Pty {
+        _process: PtyProcess,
+        output: PtyOutput,
+        data_open: bool,
+    },
+}
+
+enum Event {
+    Data(usize, Vec<u8>),
+    End(usize),
+    Exit(PtyExit),
+}
+
+impl JobProcess {
+    pub fn pipes(child: Child, stdout: Option<ChildStdout>, stderr: Option<ChildStderr>) -> Self {
+        Self {
+            pgid: child
+                .id()
+                .and_then(|pid| i32::try_from(pid).ok())
+                .map(Pid::from_raw),
+            exited: false,
+            source: Source::Pipes {
+                child: Box::new(child),
+                stdout,
+                stderr,
+                buffers: [vec![0; READ_BUFFER_BYTES], vec![0; READ_BUFFER_BYTES]],
+            },
+        }
+    }
+
+    pub fn pty(process: PtyProcess, output: PtyOutput, data_open: bool) -> Self {
+        Self {
+            pgid: i32::try_from(process.pid()).ok().map(Pid::from_raw),
+            exited: false,
+            source: Source::Pty {
+                _process: process,
+                output,
+                data_open,
+            },
+        }
+    }
+
+    fn finished(&self) -> bool {
+        self.exited
+            && match &self.source {
+                Source::Pipes { stdout, stderr, .. } => stdout.is_none() && stderr.is_none(),
+                Source::Pty { data_open, .. } => !data_open,
+            }
+    }
+
+    async fn next(&mut self) -> Event {
+        let exited = self.exited;
+        let lost = PtyExit {
+            code: None,
+            signal: None,
+        };
+        let event = match &mut self.source {
+            Source::Pipes {
+                child,
+                stdout,
+                stderr,
+                buffers: [out_buffer, err_buffer],
+            } => tokio::select! {
+                read = read_opt(stdout, out_buffer), if stdout.is_some() => match read {
+                    Ok(n) if n > 0 => Event::Data(0, out_buffer[..n].to_vec()),
+                    _ => {
+                        *stdout = None;
+                        Event::End(0)
+                    }
+                },
+                read = read_opt(stderr, err_buffer), if stderr.is_some() => match read {
+                    Ok(n) if n > 0 => Event::Data(1, err_buffer[..n].to_vec()),
+                    _ => {
+                        *stderr = None;
+                        Event::End(1)
+                    }
+                },
+                result = child.wait(), if !exited => Event::Exit(result.map_or(lost, |status| {
+                    use std::os::unix::process::ExitStatusExt;
+                    PtyExit { code: status.code(), signal: status.signal() }
+                })),
+                else => std::future::pending().await,
+            },
+            Source::Pty {
+                output, data_open, ..
+            } => tokio::select! {
+                chunk = output.data.recv(), if *data_open => match chunk {
+                    Some(data) => Event::Data(0, data),
+                    None => {
+                        *data_open = false;
+                        Event::End(0)
+                    }
+                },
+                status = &mut output.exit, if !exited => Event::Exit(status.unwrap_or(lost)),
+                else => std::future::pending().await,
+            },
+        };
+        if matches!(event, Event::Exit(_)) {
+            self.exited = true;
+        }
+        event
+    }
+
+    fn kill(&self) {
+        if let Some(pgid) = self.pgid {
+            let _ = killpg(pgid, Signal::SIGKILL);
+        }
+    }
+}
+
+struct Launch {
+    id: JobId,
+    session: SessionId,
+    command: String,
+    started_at: u64,
+    log: PathBuf,
+    file: std::fs::File,
+    written: u64,
+    process: JobProcess,
+    redaction: JobRedaction,
+    max_duration: Option<Duration>,
+    max_output: Option<u64>,
+}
+
+fn write_earlier(log: &Path, earlier: EarlierOutput) -> std::io::Result<std::fs::File> {
+    match earlier {
+        EarlierOutput::Bytes(bytes) => {
+            let mut file = std::fs::File::create(log)?;
+            std::io::Write::write_all(&mut file, &bytes)?;
+            Ok(file)
+        }
+        EarlierOutput::File(path) => {
+            std::fs::copy(&path, log)?;
+            let _ = std::fs::remove_file(&path);
+            std::fs::OpenOptions::new().append(true).open(log)
+        }
+    }
 }
 
 pub type JobEnded = Arc<dyn Fn(&JobInfo) + Send + Sync>;
@@ -229,7 +419,7 @@ impl Jobs {
     }
 
     pub fn start(&self, spawn: JobSpawn) -> Result<JobInfo> {
-        let mut state = self.lock();
+        let state = self.lock();
         let running = state.jobs.values().filter(|j| j.info.is_running()).count();
         if running >= spawn.max_jobs {
             return Err(ToolError::failed(format!(
@@ -238,7 +428,7 @@ impl Jobs {
             )));
         }
         let id = state.next_id;
-        let log = self.inner.dir.join(format!("{id}.log"));
+        let log = self.log_path(id);
         let file = std::fs::File::create(&log)
             .map_err(|err| ToolError::io("cannot make the log of the job", err))?;
         let mut command = Command::new(&spawn.program);
@@ -258,20 +448,86 @@ impl Jobs {
                 let _ = std::fs::remove_file(&log);
                 ToolError::io(format!("cannot start {}", spawn.program.display()), err)
             })?;
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        Ok(self.launch(
+            state,
+            Launch {
+                id,
+                session: spawn.session,
+                command: spawn.command,
+                started_at: now_unix(),
+                log,
+                file,
+                written: 0,
+                process: JobProcess::pipes(child, stdout, stderr),
+                redaction: JobRedaction::pipes([spawn.redactor.stream(), spawn.redactor.stream()]),
+                max_duration: spawn.max_duration,
+                max_output: spawn.max_output,
+            },
+        ))
+    }
+
+    pub fn adopt(&self, adopt: JobAdopt) -> Result<JobInfo> {
+        let state = self.lock();
+        let id = state.next_id;
+        let log = self.log_path(id);
+        let file = match write_earlier(&log, adopt.earlier) {
+            Ok(file) => file,
+            Err(err) => {
+                adopt.process.kill();
+                let _ = std::fs::remove_file(&log);
+                return Err(ToolError::io("cannot make the log of the job", err));
+            }
+        };
+        let written = file.metadata().map_or(0, |meta| meta.len());
+        Ok(self.launch(
+            state,
+            Launch {
+                id,
+                session: adopt.session,
+                command: adopt.command,
+                started_at: now_unix().saturating_sub(adopt.ran_for.as_secs()),
+                log,
+                file,
+                written,
+                process: adopt.process,
+                redaction: adopt.redaction,
+                max_duration: adopt.max_duration,
+                max_output: adopt.max_output,
+            },
+        ))
+    }
+
+    fn log_path(&self, id: JobId) -> PathBuf {
+        self.inner.dir.join(format!("{id}.log"))
+    }
+
+    fn launch(&self, mut state: MutexGuard<'_, State>, launch: Launch) -> JobInfo {
+        let Launch {
+            id,
+            session,
+            command,
+            started_at,
+            log,
+            file,
+            written,
+            process,
+            redaction,
+            max_duration,
+            max_output,
+        } = launch;
         state.next_id += 1;
-        let leader = child
-            .id()
-            .and_then(|pid| i32::try_from(pid).ok())
-            .map(|pid| Leader {
-                pid,
-                start: process_start(pid),
-            });
+        let leader = process.pgid.map(|pgid| Leader {
+            pid: pgid.as_raw(),
+            start: process_start(pgid.as_raw()),
+        });
         let info = JobInfo {
             id,
-            session: spawn.session,
-            command: spawn.command,
+            session,
+            command,
             state: JobState::Running,
-            started_at: now_unix(),
+            started_at,
             ended_at: None,
             log,
         };
@@ -291,25 +547,15 @@ impl Jobs {
         self.save(&state);
         drop(state);
         self.changed();
-        let output = Output {
-            stdout: child.stdout.take(),
-            stderr: child.stderr.take(),
+        let log = LogWriter {
+            file: tokio::fs::File::from_std(file),
+            redaction,
+            written,
+            max: max_output,
+            cut: false,
         };
-        let log = LogWriter::new(
-            tokio::fs::File::from_std(file),
-            &spawn.redactor,
-            spawn.max_output,
-        );
-        tokio::spawn(run(
-            self.clone(),
-            id,
-            child,
-            output,
-            log,
-            stop,
-            spawn.max_duration,
-        ));
-        Ok(info)
+        tokio::spawn(run(self.clone(), id, process, log, stop, max_duration));
+        info
     }
 
     fn finish(&self, id: JobId, end: JobState) {
@@ -481,38 +727,43 @@ impl Jobs {
     }
 }
 
-struct Output {
-    stdout: Option<tokio::process::ChildStdout>,
-    stderr: Option<tokio::process::ChildStderr>,
-}
-
 struct LogWriter {
     file: tokio::fs::File,
-    streams: [StreamRedactor; 2],
+    redaction: JobRedaction,
     written: u64,
     max: Option<u64>,
     cut: bool,
 }
 
 impl LogWriter {
-    fn new(file: tokio::fs::File, redactor: &Redactor, max: Option<u64>) -> Self {
-        Self {
-            file,
-            streams: [redactor.stream(), redactor.stream()],
-            written: 0,
-            max,
-            cut: false,
-        }
-    }
-
     async fn push(&mut self, stream: usize, data: &[u8]) {
-        let data = self.streams[stream].push(data);
-        self.write(&data).await;
+        let data = self.redaction.streams[stream].push(data);
+        self.render(data).await;
     }
 
     async fn end(&mut self, stream: usize) {
-        let rest = self.streams[stream].finish();
-        self.write(&rest).await;
+        let rest = self.redaction.streams[stream].finish();
+        self.render(rest).await;
+    }
+
+    async fn close(&mut self) {
+        self.end(0).await;
+        self.end(1).await;
+        if let Some(text) = &mut self.redaction.text {
+            let rest = text.finish();
+            self.write(rest.as_bytes()).await;
+        }
+        let _ = self.file.flush().await;
+    }
+
+    async fn render(&mut self, data: Vec<u8>) {
+        match &mut self.redaction.text {
+            Some(text) => {
+                let text = text.feed(&data);
+                self.write(text.as_bytes()).await;
+            }
+            None => self.write(&data).await,
+        }
     }
 
     async fn write(&mut self, data: &[u8]) {
@@ -539,34 +790,24 @@ impl LogWriter {
 async fn run(
     jobs: Jobs,
     id: JobId,
-    mut child: tokio::process::Child,
-    output: Output,
+    mut process: JobProcess,
     mut log: LogWriter,
     stop: CancellationToken,
     max_duration: Option<Duration>,
 ) {
-    let pgid = child
-        .id()
-        .and_then(|pid| i32::try_from(pid).ok())
-        .map(Pid::from_raw);
+    let pgid = process.pgid;
     let signal = |signal: Signal| {
         if let Some(pgid) = pgid {
             let _ = killpg(pgid, signal);
         }
     };
-    let Output {
-        mut stdout,
-        mut stderr,
-    } = output;
-    let mut out_buffer = vec![0u8; READ_BUFFER_BYTES];
-    let mut err_buffer = vec![0u8; READ_BUFFER_BYTES];
     let deadline = max_duration.map(|limit| Instant::now() + limit);
     let mut ending: Option<JobState> = None;
     let mut kill_at = None;
     let mut drain = None;
-    let mut status = None;
+    let mut status: Option<PtyExit> = None;
     loop {
-        if status.is_some() && stdout.is_none() && stderr.is_none() {
+        if process.finished() {
             break;
         }
         tokio::select! {
@@ -585,46 +826,27 @@ async fn run(
                 kill_at = None;
             }
             _ = sleep_opt(drain), if drain.is_some() => break,
-            read = read_opt(&mut stdout, &mut out_buffer), if stdout.is_some() => match read {
-                Ok(0) | Err(_) => {
-                    stdout = None;
-                    log.end(0).await;
+            event = process.next() => match event {
+                Event::Data(stream, data) => log.push(stream, &data).await,
+                Event::End(stream) => log.end(stream).await,
+                Event::Exit(exit) => {
+                    if ending.is_some() {
+                        signal(Signal::SIGKILL);
+                    }
+                    status = Some(exit);
+                    drain = Some(Instant::now() + DRAIN_GRACE);
                 }
-                Ok(n) => log.push(0, &out_buffer[..n]).await,
             },
-            read = read_opt(&mut stderr, &mut err_buffer), if stderr.is_some() => match read {
-                Ok(0) | Err(_) => {
-                    stderr = None;
-                    log.end(1).await;
-                }
-                Ok(n) => log.push(1, &err_buffer[..n]).await,
-            },
-            result = child.wait(), if status.is_none() => {
-                if ending.is_some() {
-                    signal(Signal::SIGKILL);
-                }
-                status = Some(result.ok());
-                drain = Some(Instant::now() + DRAIN_GRACE);
-            }
         }
     }
-    if stdout.is_some() {
-        log.end(0).await;
-    }
-    if stderr.is_some() {
-        log.end(1).await;
-    }
-    let _ = log.file.flush().await;
-    let end = match (ending, status.flatten()) {
+    log.close().await;
+    let end = match (ending, status) {
         (Some(ending), _) => ending,
-        (None, Some(status)) => {
-            use std::os::unix::process::ExitStatusExt;
-            match (status.code(), status.signal()) {
-                (Some(code), _) => JobState::Exited { code },
-                (None, Some(signal)) => JobState::Signaled { signal },
-                (None, None) => JobState::Lost,
-            }
-        }
+        (None, Some(status)) => match (status.code, status.signal) {
+            (Some(code), _) => JobState::Exited { code },
+            (None, Some(signal)) => JobState::Signaled { signal },
+            (None, None) => JobState::Lost,
+        },
         (None, None) => JobState::Lost,
     };
     jobs.finish(id, end);
@@ -731,6 +953,8 @@ pub const JOB_NOTICE_PREFIX: &str = "[Background jobs ended]";
 
 pub const JOB_STARTED_PREFIX: &str = "Started job ";
 
+pub const JOB_MOVED_PREFIX: &str = "Moved the command to job ";
+
 pub const JOB_REMINDER_PREFIX: &str = "[Background jobs still running]";
 
 pub fn job_reminder(jobs: &[JobInfo]) -> String {
@@ -764,8 +988,6 @@ struct StatusArgs {
     #[serde(default, deserialize_with = "lenient_opt_u64")]
     id: Option<u64>,
     #[serde(default, deserialize_with = "lenient_opt_u64")]
-    wait_seconds: Option<u64>,
-    #[serde(default, deserialize_with = "lenient_opt_u64")]
     lines: Option<u64>,
 }
 
@@ -774,20 +996,13 @@ impl Tool for JobStatusTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: JOB_STATUS_TOOL.into(),
-            description: format!(
-                "Show the background jobs of this session, or one job with the end of its output. With `wait_seconds`, wait up to that long (at most {MAX_WAIT_SECONDS}) for the job to end first. You hear when a job ends without this tool, so use it only to check a job that still runs."
-            ),
+            description: "Show the background jobs of this session, or one job with the end of its output. It returns at once and does not wait for a job. You hear when a job ends without this tool, so use it only to look at a job that still runs, for example when the user asks about it. Do not call it again and again to wait for a job.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "id": {
                         "type": "integer",
                         "description": "The job to show; without it, all jobs of this session are listed"
-                    },
-                    "wait_seconds": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "description": "Wait up to this many seconds for the job to end"
                     },
                     "lines": {
                         "type": "integer",
@@ -822,21 +1037,11 @@ impl Tool for JobStatusTool {
                 details: ToolDetails::Job { id: None },
             });
         };
-        let mine = scope
+        let info = scope
             .jobs
             .get(id)
             .filter(|job| job.session == scope.session)
             .ok_or_else(|| ToolError::failed(format!("this session has no job {id}")))?;
-        let info = match args.wait_seconds.filter(|_| mine.is_running()) {
-            Some(seconds) => {
-                let wait = Duration::from_secs(seconds.min(MAX_WAIT_SECONDS));
-                tokio::select! {
-                    info = scope.jobs.wait(id, wait) => info.unwrap_or(mine),
-                    _ = ctx.cancel.cancelled() => return Err(ToolError::Cancelled),
-                }
-            }
-            None => mine,
-        };
         if !info.is_running() {
             scope.jobs.claim(id);
         }
@@ -1134,5 +1339,105 @@ mod tests {
             .call(&ctx, json!({"command": "true", "background": true}))
             .await;
         assert!(matches!(off, Err(ToolError::InvalidArguments(_))));
+        assert!(
+            JobStatusTool.spec().parameters["properties"]
+                .get("wait_seconds")
+                .is_none()
+        );
+    }
+
+    fn moving_tool(pty: bool) -> crate::ShellTool {
+        crate::ShellTool::new(crate::ShellConfig {
+            foreground_limit: Some(Duration::from_secs(1)),
+            pty,
+            background: Some(crate::BackgroundConfig::default()),
+            ..Default::default()
+        })
+    }
+
+    fn jobs_context(dir: &Path, jobs: &Jobs) -> ToolContext {
+        let workspace = Arc::new(Workspace::new(dir).unwrap());
+        ToolContext::new(workspace)
+            .with_env(Arc::new(crate::env::CommandEnv {
+                vars: vec![
+                    ("PATH".into(), std::env::var_os("PATH").unwrap()),
+                    ("TOKEN".into(), "secret-value-123".into()),
+                ],
+                redactor: Redactor::new([("TOKEN", "secret-value-123")]),
+                ..Default::default()
+            }))
+            .with_jobs(JobScope {
+                jobs: jobs.clone(),
+                session: session("a"),
+            })
+    }
+
+    #[tokio::test]
+    async fn a_command_that_runs_past_the_foreground_limit_moves_to_a_job() {
+        for pty in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let jobs = Jobs::temporary().unwrap();
+            let count = counter(&jobs);
+            let ctx = jobs_context(dir.path(), &jobs);
+            let command = "echo before $TOKEN; sleep 2; echo after $TOKEN; exit 3";
+            let started = std::time::Instant::now();
+            let moved = moving_tool(pty)
+                .call(&ctx, json!({"command": command}))
+                .await
+                .unwrap();
+            assert!(started.elapsed() < Duration::from_secs(2), "pty {pty}");
+            assert!(!moved.is_error, "pty {pty}");
+            assert!(
+                moved.content.starts_with(&format!("{JOB_MOVED_PREFIX}1:")),
+                "pty {pty}: {}",
+                moved.content
+            );
+            assert!(matches!(moved.details, ToolDetails::Job { id: Some(1) }));
+            let info = ended(&jobs, 1).await;
+            assert_eq!(info.state, JobState::Exited { code: 3 }, "pty {pty}");
+            assert_eq!(info.command, command);
+            let log = std::fs::read_to_string(&info.log).unwrap();
+            assert_eq!(
+                log.trim_end(),
+                "before [REDACTED:TOKEN]\nafter [REDACTED:TOKEN]",
+                "pty {pty}"
+            );
+            assert_eq!(count.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_timeout_still_stops_a_command_in_the_foreground_and_as_a_moved_job() {
+        let dir = tempfile::tempdir().unwrap();
+        let jobs = Jobs::temporary().unwrap();
+        let ctx = jobs_context(dir.path(), &jobs);
+        let tool = moving_tool(false);
+        let stopped = tool
+            .call(&ctx, json!({"command": "sleep 30", "timeout": 1}))
+            .await
+            .unwrap();
+        assert!(stopped.is_error);
+        assert!(stopped.content.ends_with("[Command timed out after 1s]"));
+        let moved = tool
+            .call(&ctx, json!({"command": "sleep 30", "timeout": 2}))
+            .await
+            .unwrap();
+        assert!(matches!(moved.details, ToolDetails::Job { id: Some(1) }));
+        assert_eq!(ended(&jobs, 1).await.state, JobState::TimedOut);
+    }
+
+    #[tokio::test]
+    async fn without_jobs_the_foreground_limit_is_the_longest_timeout() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = Arc::new(Workspace::new(dir.path()).unwrap());
+        let ctx = ToolContext::new(workspace);
+        let output = crate::ShellTool::new(crate::ShellConfig {
+            foreground_limit: Some(Duration::from_secs(1)),
+            ..Default::default()
+        })
+        .call(&ctx, json!({"command": "sleep 30", "timeout": 20}))
+        .await
+        .unwrap();
+        assert!(output.content.ends_with("[Command timed out after 1s]"));
     }
 }

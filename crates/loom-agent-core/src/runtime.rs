@@ -1,4 +1,5 @@
 use std::sync::{Arc, RwLock};
+use std::time::Duration;
 
 use loom_config::{AgentConfig, CommentGuardMode, Dirs};
 use loom_llm::{Auth, LlmError, LlmProvider, ModelRef, ProviderSet};
@@ -10,6 +11,8 @@ use crate::notes::{NotesEditTool, NotesReadTool, NotesWriteTool};
 use crate::skills::{SkillSources, SkillTool};
 use crate::tasks::{TasksReadTool, TasksUpdateTool};
 use crate::web_search::SearchWebTool;
+
+const DEFAULT_FOREGROUND_LIMIT: Duration = Duration::from_secs(60);
 
 #[derive(Clone)]
 pub struct Runtime {
@@ -100,7 +103,10 @@ pub fn builtin_tools(config: &AgentConfig) -> Result<BuiltinConfig, LlmError> {
         },
         shell: ShellConfig {
             shell: shell.program.clone(),
-            default_timeout: shell.timeout.map(|t| t.as_duration()),
+            foreground_limit: shell
+                .timeout
+                .map(|t| t.as_duration())
+                .or(shell.background.enabled.then_some(DEFAULT_FOREGROUND_LIMIT)),
             limits: Limits {
                 max_lines: shell.max_lines,
                 max_bytes: shell.max_bytes.as_usize(),

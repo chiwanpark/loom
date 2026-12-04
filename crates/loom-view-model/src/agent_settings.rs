@@ -209,10 +209,10 @@ pub const SECTIONS: &[Section] = &[
             ),
             hint(
                 "tools.shell.timeout",
-                "Shell: timeout",
+                "Shell: foreground time limit",
                 Kind::Duration,
-                "10m",
-                "Empty for no timeout.",
+                "1m",
+                "A command that runs longer moves to the background as a job, or stops when background jobs are off. Empty for 1m with background jobs, or no limit without them.",
             ),
             field(
                 "tools.shell.max_lines",
