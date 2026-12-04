@@ -154,22 +154,52 @@ The list shows the archived sessions of the codespace, and the sessions of the c
 In a session, you can do these steps:
 
 - Read the conversation.
-- Open tool calls to see their arguments and output.
-- Approve or deny tool calls.
+- Open tool calls to see their arguments and output. See [Tool calls](#tool-calls).
+- Approve or deny tool calls. See [Approvals](#approvals).
 - Send messages, and queue or steer a running turn with them. See [Messages during a turn](sessions.md#messages-during-a-turn).
+- Attach images to a message. See [The prompt box](#the-prompt-box).
 - Stop a turn.
 - Run [slash commands](sessions.md#slash-commands). Type `/` in the prompt box to see them. For example, compact, clear, or continue the conversation, or rename the session.
 - Rewind the conversation to one of your messages. Long-press the message, or run `/rewind`. See [Rewind a conversation](sessions.md#rewind-a-conversation).
 - Edit the notes of the agent and the tasks of the session.
 
-The row above the prompt box shows the context used and these settings:
+When you scroll up, a button at the bottom of the conversation shows the number of new items. Press it to go to the newest item.
 
-- The model. Change it with `/model`.
-- The reasoning effort. Change it with `/effort`.
-- The action for tool calls that no policy rule matches: ask, allow, allow harmful, or deny. Change it with `/policy`. See [Policy and harmful tool calls](policy.md).
-- The [comment guard](comment-guard.md). Change it with `/comment-guard`.
+#### Tool calls
 
-A new session gets these settings from the configuration of the agent, and the row shows their values. For example, if the agent has `llm.default_reasoning_effort: high`, the row shows **High**.
+Each tool call shows its name and a summary, such as the command or the path. An edit also shows the number of added and removed lines. Tap a tool call to see its arguments and output.
+
+Two or more completed tool calls in a row show as one group, for example **4 tool calls** with `edit ×2 · shell ×2`. The group shows the number of failed calls and the lines that its edits changed. Tap the group to see its tool calls.
+
+#### Approvals
+
+When a tool call waits for approval, a card above the prompt box shows it, with the command or the path and the reason. If more tool calls wait, the card shows the first one and the number of calls, for example **1 of 3**. The phone vibrates when a new tool call waits.
+
+- **Allow** runs the tool call.
+- **Always** runs the tool call, and the session then runs the calls of this tool without approval. For `shell`, this applies only to commands that start with the same command.
+- **Deny** refuses the tool call.
+
+Tap the top of the card to scroll to the tool call in the conversation.
+
+#### The prompt box
+
+The buttons below the text in the prompt box attach images, show and change the session settings, and send the message. See [Session settings](#session-settings).
+
+- Press **+** to attach images from the photo picker. A message can have a maximum of 5 images. Large images become JPEG images of a maximum of 2048 pixels on each side. To remove an image, press **×** on it.
+- Press the arrow to send the message.
+- Type `/` at the start of the prompt box to see the slash commands. Tap a command to run it. Tap the pencil of a command to add an argument, for example the focus of `/compact`.
+- During a turn, the stop button stops the turn. Tap the arrow to queue the message: the agent gets it after the turn. Touch and hold the arrow to steer the turn: the agent gets the message during the turn. Ctrl+Enter on a hardware keyboard also steers.
+- The messages that wait for the turn show above the prompt box. Press **×** on a message to edit it again.
+
+#### Session settings
+
+The prompt box shows the settings of the session and the context used. You can change a setting with its button or with a slash command:
+
+- The model and the reasoning effort. The button after **+** shows the model, and below it the reasoning effort, the context used, and the context window of the model, for example **High · 48K / 1M**. The agent compacts the context before it fills the window. The app shows the window after the first response of the model in the session. Tap the button to select the model and the reasoning effort. If the agent has more than 8 models, you can type to find a model. You can also use `/model` and `/effort`, for example `/effort high`.
+- The action for tool calls that no policy rule matches: ask, allow, allow harmful, or deny. The shield button shows it: a question mark for ask, a check mark for allow, an exclamation mark for allow harmful, and an × for deny. You can also use `/policy`. See [Policy and harmful tool calls](policy.md).
+- The [comment guard](comment-guard.md). The comment button shows it, and the button is crossed out when the comment guard is off. You can also use `/comment-guard`.
+
+A button, or a command without an argument, opens a panel at the bottom of the screen, where you select the value. A new session gets these settings from the configuration of the agent, and the prompt box shows their values. For example, if the agent has `llm.default_reasoning_effort: high`, the prompt box shows **High**.
 
 ### Host colors
 

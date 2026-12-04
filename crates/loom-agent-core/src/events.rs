@@ -2,8 +2,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use loom_proto::{
-    EventWindow, History, PendingMessage, SequencedEvent, SessionEvent, SessionId, SessionState,
-    UsageSoFar,
+    ContextWindow, EventWindow, History, PendingMessage, SequencedEvent, SessionEvent, SessionId,
+    SessionState, UsageSoFar,
 };
 
 use crate::observer::SessionObserver;
@@ -161,6 +161,10 @@ impl EventHub {
         pending_of(&self.lock().events)
     }
 
+    pub fn logged_context_window(&self) -> Option<ContextWindow> {
+        context_window_of(&self.lock().events)
+    }
+
     pub fn subscribe(&self, since_seq: Option<u64>) -> Subscription {
         self.subscribe_tail(since_seq, None)
     }
@@ -189,6 +193,7 @@ impl EventHub {
                     has_older: start > 0,
                     usage: usage_of(&events[..start]),
                     pending: pending_of(&events[..start]),
+                    context_window: context_window_of(&events[..start]),
                 };
                 (events[start..].to_vec(), Some(window))
             }
@@ -295,6 +300,13 @@ fn usage_of(events: &[SequencedEvent]) -> UsageSoFar {
         usage.apply(&event.event);
     }
     usage
+}
+
+fn context_window_of(events: &[SequencedEvent]) -> Option<ContextWindow> {
+    events.iter().rev().find_map(|e| match &e.event {
+        SessionEvent::ContextWindow { window } => Some(window.clone()),
+        _ => None,
+    })
 }
 
 #[cfg(test)]

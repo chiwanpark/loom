@@ -504,6 +504,7 @@ pub struct ConversationUpdate {
     pub comment_guard: bool,
     /// Tokens in the context after the last response.
     pub context_tokens: Option<u64>,
+    pub context_window: Option<u64>,
     pub pending_approvals: u32,
     /// Messages sent while a turn ran, waiting to be delivered, in order.
     pub waiting: Vec<WaitingMessage>,
@@ -546,6 +547,7 @@ impl ConversationUpdate {
             policy: conversation.info.policy_default.into(),
             comment_guard: conversation.info.comment_guard,
             context_tokens: conversation.last_usage.map(|u| u.context_tokens()),
+            context_window: conversation.context_window_tokens(),
             pending_approvals: conversation.pending_approvals().count() as u32,
             waiting: conversation
                 .pending

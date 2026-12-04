@@ -90,6 +90,32 @@ async fn a_change_of_model_or_effort_is_reported_before_the_next_response() {
 }
 
 #[tokio::test]
+async fn the_context_window_is_sent_again_only_for_another_model() {
+    let h = Harness::new(
+        test_config(PolicyAction::Allow),
+        vec![text("one"), text("two"), text("three")],
+    );
+    let session = h.agent.create_session(None).unwrap();
+    let mut sub = session.subscribe(None);
+    let windows = |events: &[SessionEvent]| -> Vec<String> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                SessionEvent::ContextWindow { window } => Some(window.model.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let events = run_turn(&session, &mut sub, "one").await;
+    assert_eq!(windows(&events), [MODEL_REF]);
+    let events = run_turn(&session, &mut sub, "two").await;
+    assert!(windows(&events).is_empty());
+    session.set_model("scripted/other").unwrap();
+    let events = run_turn(&session, &mut sub, "three").await;
+    assert_eq!(windows(&events), ["scripted/other"]);
+}
+
+#[tokio::test]
 async fn a_new_session_takes_the_configured_reasoning_effort() {
     let mut config = test_config(PolicyAction::Allow);
     config.llm.default_reasoning_effort = loom_config::ReasoningEffort::High;
@@ -121,8 +147,16 @@ async fn text_turn_streams_and_builds_request() {
     let events = run_turn(&session, &mut sub, "hi").await;
 
     assert!(matches!(events[0], SessionEvent::UserMessage { .. }));
+    let window = test_config(PolicyAction::Ask)
+        .context
+        .window_tokens
+        .unwrap_or(loom_config::DEFAULT_WINDOW_TOKENS);
+    assert!(matches!(
+        &events[1],
+        SessionEvent::ContextWindow { window: w } if w.model == MODEL_REF && w.tokens == window
+    ));
     assert_eq!(
-        events[1],
+        events[2],
         SessionEvent::StateChanged {
             state: SessionState::Thinking
         }

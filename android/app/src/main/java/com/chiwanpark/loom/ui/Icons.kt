@@ -26,6 +26,7 @@ object LoomIcons {
     val Archive = Lucide.drawable.lucide_ic_archive
     val ArchiveRestore = Lucide.drawable.lucide_ic_archive_restore
     val ArrowDown = Lucide.drawable.lucide_ic_arrow_down
+    val ArrowUp = Lucide.drawable.lucide_ic_arrow_up
     val Back = Lucide.drawable.lucide_ic_arrow_left
     val Ban = Lucide.drawable.lucide_ic_ban
     val Bot = Lucide.drawable.lucide_ic_bot
@@ -62,14 +63,18 @@ object LoomIcons {
     val Gauge = Lucide.drawable.lucide_ic_gauge
     val GitCompare = Lucide.drawable.lucide_ic_git_compare
     val Image = Lucide.drawable.lucide_ic_image
+    val ImagePlus = Lucide.drawable.lucide_ic_image_plus
     val Info = Lucide.drawable.lucide_ic_info
     val Jobs = Lucide.drawable.lucide_ic_square_terminal
     val Keyboard = Lucide.drawable.lucide_ic_keyboard
     val KeyRound = Lucide.drawable.lucide_ic_key_round
+    val Layers = Lucide.drawable.lucide_ic_layers
+    val ListEnd = Lucide.drawable.lucide_ic_list_end
     val Loader = Lucide.drawable.lucide_ic_loader
     val LoaderCircle = Lucide.drawable.lucide_ic_loader_circle
     val Lock = Lucide.drawable.lucide_ic_lock
     val MessageSquareCode = Lucide.drawable.lucide_ic_message_square_code
+    val MessageSquareOff = Lucide.drawable.lucide_ic_message_square_off
     val More = Lucide.drawable.lucide_ic_ellipsis_vertical
     val Notes = Lucide.drawable.lucide_ic_notebook_pen
     val Palette = Lucide.drawable.lucide_ic_palette
@@ -82,7 +87,10 @@ object LoomIcons {
     val Search = Lucide.drawable.lucide_ic_search
     val Send = Lucide.drawable.lucide_ic_send_horizontal
     val Server = Lucide.drawable.lucide_ic_server
+    val ShieldAlert = Lucide.drawable.lucide_ic_shield_alert
     val ShieldCheck = Lucide.drawable.lucide_ic_shield_check
+    val ShieldQuestion = Lucide.drawable.lucide_ic_shield_question_mark
+    val ShieldX = Lucide.drawable.lucide_ic_shield_x
     val Stop = Lucide.drawable.lucide_ic_square
     val Tasks = Lucide.drawable.lucide_ic_list_todo
     val Terminal = Lucide.drawable.lucide_ic_square_terminal

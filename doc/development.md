@@ -36,3 +36,12 @@ cargo deny check
 ```
 
 To build from source, see [Build from source](install.md#build-from-source). To build the Android app, see [Android app](android.md#build).
+
+For the Android app, run the unit tests and render the previews of `android/app/src/screenshotTest` to images:
+
+```sh
+cd android
+./gradlew :app:testDebugUnitTest :app:updateDebugScreenshotTestDefaultTestSuite
+```
+
+The images go to `android/app/src/screenshotTestDefaultDebug/reference`. Git ignores this directory.

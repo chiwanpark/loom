@@ -109,6 +109,12 @@ mod tests {
         roundtrip(SessionEvent::Cleared);
         roundtrip(SessionEvent::Rewound { seq: 12 });
         roundtrip(SessionEvent::TurnContinued);
+        roundtrip(SessionEvent::ContextWindow {
+            window: ContextWindow {
+                model: "provider/model".into(),
+                tokens: 272_000,
+            },
+        });
     }
 
     /// Events stored by an earlier agent still decode: these are the bytes
@@ -509,6 +515,10 @@ mod tests {
                     content: vec![ContentPart::text("next")],
                     delivery: Delivery::Queue,
                 }],
+                context_window: Some(ContextWindow {
+                    model: "provider/model".into(),
+                    tokens: 1_000_000,
+                }),
             }),
         });
         message_roundtrip(ServerMessage::Events {

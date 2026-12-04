@@ -9,9 +9,9 @@ use loom_llm::{
     ReasoningEffort, StopReason, ToolCall as LlmToolCall, ToolDefinition,
 };
 use loom_proto::{
-    ContentPart, Decision, Delivery, JobId, JobInfo, PendingMessage, SequencedEvent, SessionEvent,
-    SessionId, SessionInfo, SessionState, Task, TaskChange, TasksContent, ToolCall, ToolResult,
-    TurnOutcome,
+    ContentPart, ContextWindow, Decision, Delivery, JobId, JobInfo, PendingMessage, SequencedEvent,
+    SessionEvent, SessionId, SessionInfo, SessionState, Task, TaskChange, TasksContent, ToolCall,
+    ToolResult, TurnOutcome,
 };
 use loom_tools::jobs::{
     JOB_NOTICE_PREFIX, JobScope, Jobs, NOTICE_LIMITS, job_notice, job_reminder, job_report,
@@ -1114,6 +1114,13 @@ async fn turn_loop(core: &Arc<Core>, cancel: &CancellationToken) -> Result<(), T
             cancel,
         )
         .await?;
+        let window = ContextWindow {
+            model: model.to_string(),
+            tokens: window_tokens(&runtime.config.context, &capabilities),
+        };
+        if core.hub.logged_context_window().as_ref() != Some(&window) {
+            core.emit(SessionEvent::ContextWindow { window });
+        }
         let (messages, reasoning) = {
             let state = core.lock();
             (state.history.clone(), state.reasoning)
