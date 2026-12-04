@@ -927,6 +927,24 @@ pub fn compact_count(n: u64) -> String {
     }
 }
 
+fn context_label(context: u64, window: Option<u64>) -> String {
+    match window {
+        Some(window) => format!("{} / {}", compact_count(context), compact_count(window)),
+        None => compact_count(context),
+    }
+}
+
+fn context_tooltip(context: u64, window: Option<u64>) -> String {
+    let used = format!(
+        "Context: {} tokens after the last response",
+        grouped(context)
+    );
+    match window {
+        Some(window) => format!("{used}, of a context window of {} tokens", grouped(window)),
+        None => used,
+    }
+}
+
 /// Groups digits for tooltips: 75862 -> "75,862".
 fn grouped(n: u64) -> String {
     let digits = n.to_string();
@@ -1073,15 +1091,13 @@ impl SessionView {
 
         if let Some(usage) = conv.last_usage {
             let context = usage.context_tokens();
+            let window = conv.context_window_tokens();
             items.push(
                 status_item(
                     "status-context",
                     Icon::new(gpui_kit_assets::IconName::Gauge),
-                    compact_count(context),
-                    format!(
-                        "Context: {} tokens after the last response",
-                        grouped(context)
-                    ),
+                    context_label(context, window),
+                    context_tooltip(context, window),
                 )
                 .into_any_element(),
             );
@@ -1308,8 +1324,8 @@ mod tests {
     use std::rc::Rc;
 
     use super::{
-        LimitLevel, UsageState, compact_count, format_until, grouped, limit_level, limit_value,
-        limits_tooltip,
+        LimitLevel, UsageState, compact_count, context_label, context_tooltip, format_until,
+        grouped, limit_level, limit_value, limits_tooltip,
     };
     use loom_client::proto::UsageLimit;
 
@@ -1612,6 +1628,21 @@ mod tests {
         for (n, text) in cases {
             assert_eq!(compact_count(n), text, "{n}");
         }
+    }
+
+    #[test]
+    fn the_context_shows_the_context_window_when_it_is_known() {
+        assert_eq!(context_label(48_000, Some(1_000_000)), "48K / 1M");
+        assert_eq!(context_label(75_862, Some(200_000)), "75.9K / 200K");
+        assert_eq!(context_label(75_862, None), "75.9K");
+        assert_eq!(
+            context_tooltip(75_862, Some(200_000)),
+            "Context: 75,862 tokens after the last response, of a context window of 200,000 tokens"
+        );
+        assert_eq!(
+            context_tooltip(75_862, None),
+            "Context: 75,862 tokens after the last response"
+        );
     }
 
     #[test]
