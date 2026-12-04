@@ -264,7 +264,11 @@ The base is the upstream branch of the current branch, for example `origin/main`
 
 To see the diff of a file from the base to `HEAD`, click the file under **Committed since**. The diff opens in a new tab.
 
-The Android app shows only the uncommitted changes.
+A robot icon shows the files that the session also changed with its tool calls.
+
+When a session shows, two buttons at the top of the panel select the list. **Git** shows the changes in git, as above. **This session** shows the files that the session changed with its tool calls, in the order that it first changed them, with the lines added and removed. Click a file to see the diffs of all tool calls that changed it. Each button shows the number of files, and the **Changes** tab shows the number of the list that you selected. If the workspace is not a git repository, the panel shows only the changes of the session.
+
+The Android app does not show the commits.
 
 ## Jobs
 

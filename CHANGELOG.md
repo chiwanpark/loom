@@ -20,6 +20,7 @@ All notable changes to Loom are listed here, newest first. Versions follow [Sema
 - **Better terminal keys on Android.** The key row has Ctrl+C and Paste. Ctrl and Alt can lock, and the arrow keys repeat while you hold them. See [Terminal](doc/android.md#terminal).
 - **Client settings dialog.** The desktop client has a dialog that changes `client.yaml`: the theme, the fonts, the fallback fonts, the line wrap, the update check, and the key bindings. Open it with the gear button in the title bar, `ctrl-,`, or **app: settings**. The theme and the fonts change immediately, also in open terminals. See [Client configuration](doc/desktop.md#client-configuration).
 - **Context window in the desktop status bar.** The context in the status bar of the desktop client also shows the context window of the model, for example **48K / 1M**.
+- **Session changes in a git workspace on the desktop.** The Changes panel of the desktop client has **Git** and **This session** buttons, as the Android app has. **This session** shows the files that the session changed with its tool calls, also in a git repository. Before, the desktop showed them only when the workspace was not a git repository. See [Changes panel](doc/desktop.md#changes-panel).
 
 ### Changes
 

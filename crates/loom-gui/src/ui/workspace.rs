@@ -739,6 +739,7 @@ pub struct Workspace {
     show_right: bool,
     changes_cache: Option<(EntityId, u64, Rc<Vec<FileChange>>)>,
     right_tab: RightTab,
+    session_scope: bool,
     file_trees: Vec<Entity<FileTreeView>>,
     poll_ticks: u64,
     focus: FocusHandle,
@@ -798,6 +799,7 @@ impl Workspace {
             show_right: true,
             changes_cache: None,
             right_tab: RightTab::Codespaces,
+            session_scope: false,
             file_trees: Vec::new(),
             poll_ticks: 0,
             focus: cx.focus_handle(),
@@ -2943,17 +2945,37 @@ impl Workspace {
         let session = self.session_changes(cx);
         let (count, branch, body) = match (&conn, &listing) {
             (Some(conn), Some(listing)) if listing.repository => {
-                let body = self.render_git_changes(conn.clone(), listing.clone(), session, cx);
                 let committed = listing
                     .committed
                     .as_ref()
                     .map(|committed| committed.files.len())
                     .unwrap_or(0);
-                (
-                    listing.files.len() + committed,
-                    listing.branch.clone(),
-                    body,
-                )
+                let git_count = listing.files.len() + committed;
+                let session_count = session.as_ref().map(|changes| changes.len());
+                let of_session = self.session_scope && session.is_some();
+                let list = if of_session {
+                    self.render_session_changes(session.clone(), None, cx)
+                } else {
+                    self.render_git_changes(conn.clone(), listing.clone(), session.clone(), cx)
+                };
+                let (count, body) = match session_count {
+                    Some(session_count) => (
+                        if of_session { session_count } else { git_count },
+                        v_flex()
+                            .flex_1()
+                            .min_h_0()
+                            .child(self.render_changes_scope(
+                                of_session,
+                                git_count,
+                                session_count,
+                                cx,
+                            ))
+                            .child(list)
+                            .into_any_element(),
+                    ),
+                    None => (git_count, list),
+                };
+                (count, listing.branch.clone(), body)
             }
             (_, None) if error.is_none() => (
                 0,
@@ -2973,7 +2995,11 @@ impl Workspace {
                     None => "Not a git repository. Showing this session's changes.".into(),
                 };
                 let count = session.as_ref().map(|c| c.len()).unwrap_or(0);
-                (count, None, self.render_session_changes(session, note, cx))
+                (
+                    count,
+                    None,
+                    self.render_session_changes(session, Some(note), cx),
+                )
             }
         };
         let tab = self.right_tab;
@@ -3111,7 +3137,7 @@ impl Workspace {
                     .xsmall()
                     .label(changes_label)
                     .selected(tab == RightTab::Changes)
-                    .tooltip("Uncommitted changes (ctrl-shift-g)")
+                    .tooltip("Git changes and the changes of this session (ctrl-shift-g)")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.right_tab = RightTab::Changes;
                         cx.notify();
@@ -3488,7 +3514,7 @@ impl Workspace {
     fn render_session_changes(
         &mut self,
         changes: Option<Rc<Vec<FileChange>>>,
-        note: String,
+        note: Option<String>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
@@ -3544,16 +3570,56 @@ impl Workspace {
         v_flex()
             .flex_1()
             .min_h_0()
-            .child(
+            .children(note.map(|note| {
                 div()
                     .px_3()
                     .pt_2()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(note),
-            )
+                    .child(note)
+            }))
             .child(list)
             .into_any_element()
+    }
+
+    fn render_changes_scope(
+        &self,
+        of_session: bool,
+        git_count: usize,
+        session_count: usize,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let choice = |id: &'static str, label: String, session: bool, tooltip: &'static str| {
+            div().debug_selector(move || id.into()).child(
+                Button::new(id)
+                    .ghost()
+                    .xsmall()
+                    .label(label)
+                    .selected(session == of_session)
+                    .tooltip(tooltip)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.session_scope = session;
+                        cx.notify();
+                    })),
+            )
+        };
+        h_flex()
+            .flex_none()
+            .px_2()
+            .pt_1()
+            .gap_1()
+            .child(choice(
+                "changes-git",
+                format!("Git {git_count}"),
+                false,
+                "Uncommitted changes, and the commits that the base branch does not have",
+            ))
+            .child(choice(
+                "changes-session",
+                format!("This session {session_count}"),
+                true,
+                "The files that this session changed with its tool calls",
+            ))
     }
 
     fn on_new_session(&mut self, _: &NewSession, window: &mut Window, cx: &mut Context<Self>) {
@@ -4717,8 +4783,10 @@ impl ChangeRow<'_> {
             None => (String::new(), self.path.to_owned()),
         };
         let secondary = self.detail.unwrap_or(dir);
+        let ix = self.ix;
         h_flex()
             .id(("change", self.ix))
+            .debug_selector(move || format!("change-{ix}"))
             .w_full()
             .px_3()
             .py_1()
@@ -6226,6 +6294,98 @@ mod tests {
             assert_eq!(ws.host_color("local", "box-2"), None);
         });
         assert!(saved(cx).is_empty());
+    }
+
+    #[gpui::test]
+    fn the_changes_panel_switches_between_git_and_the_session(cx: &mut TestAppContext) {
+        use loom_client::proto::{
+            SequencedEvent, SessionEvent, ToolCall, ToolResult, ToolResultDetails,
+        };
+        let agent = TestAgent::start();
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .current_dir(&agent.workspace)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+        };
+        agent.write("a.txt", "one\n");
+        agent.write("b.txt", "one\n");
+        git(&["init", "-q"]);
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "init"]);
+        agent.write("a.txt", "one\ntwo\n");
+        agent.write("b.txt", "one\ntwo\n");
+
+        let (ws, conn, cx) = connected(&agent, cx);
+        ws.update(cx, |ws, cx| {
+            ws.right_tab = RightTab::Changes;
+            cx.notify();
+        });
+        conn.update(cx, |conn, cx| conn.refresh_changes(cx));
+        wait_until(cx, |cx| conn.read(cx).git.changes.is_some());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("changes-git").is_none(), "no session yet");
+
+        ws.update_in(cx, |ws, window, cx| {
+            ws.new_session(conn.clone(), window, cx)
+        });
+        wait_until(cx, |cx| {
+            ws.read(cx)
+                .active_group()
+                .is_some_and(|g| g.chat(cx).is_some())
+        });
+        let conversation = ws.read_with(cx, |ws, cx| {
+            let chat = ws.active_group().unwrap().chat(cx).unwrap();
+            chat.read(cx).conversation.clone()
+        });
+        let path = agent.workspace.join("a.txt");
+        conversation.update(cx, |conversation, cx| {
+            let call = ToolCall {
+                call_id: "c1".into(),
+                name: "edit".into(),
+                arguments: "{}".into(),
+                risk: None,
+            };
+            let finished = SessionEvent::ToolCallFinished {
+                call_id: "c1".into(),
+                result: ToolResult {
+                    content: "edited".into(),
+                    is_error: false,
+                    details: Some(ToolResultDetails::Edit {
+                        path: path.clone(),
+                        diff: "--- a.txt\n+++ a.txt\n@@ -1 +1,2 @@\n one\n+two\n".into(),
+                        first_changed_line: Some(2),
+                    }),
+                },
+            };
+            for event in [SessionEvent::ToolCallRequested { call }, finished] {
+                let seq = conversation.last_seq + 1;
+                conversation.apply(&SequencedEvent { seq, event });
+            }
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("changes-git").is_some());
+        assert!(cx.debug_bounds("change-1").is_some(), "two git changes");
+        assert!(!ws.read_with(cx, |ws, _| ws.session_scope));
+
+        click("changes-session", cx);
+        assert!(ws.read_with(cx, |ws, _| ws.session_scope));
+        assert!(cx.debug_bounds("change-1").is_none(), "one session change");
+        click("change-0", cx);
+        assert_eq!(
+            ws.read_with(cx, |ws, cx| ws.open_diff_path(DiffKind::Session, cx)),
+            Some(path)
+        );
+
+        click("changes-git", cx);
+        assert!(!ws.read_with(cx, |ws, _| ws.session_scope));
+        assert!(cx.debug_bounds("change-1").is_some());
     }
 
     /// The Changes panel lists the commits that the upstream branch does
