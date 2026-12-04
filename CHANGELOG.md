@@ -18,6 +18,7 @@ All notable changes to Loom are listed here, newest first. Versions follow [Sema
 - **Buttons on Android notifications.** A notification of a tool call has **Allow** and **Deny**, and a notification of a complete or failed turn has **Reply**. Each button asks you to unlock the phone first. See [Notifications](doc/android.md#notifications).
 - **Review changes on Android.** The Changes panel shows the number of changed files and lines. In a diff, swipe to the side or use the arrows at the bottom to go to the next file. See [Changes and files](doc/android.md#changes-and-files).
 - **Better terminal keys on Android.** The key row has Ctrl+C and Paste. Ctrl and Alt can lock, and the arrow keys repeat while you hold them. See [Terminal](doc/android.md#terminal).
+- **Client settings dialog.** The desktop client has a dialog that changes `client.yaml`: the theme, the fonts, the fallback fonts, the line wrap, the update check, and the key bindings. Open it with the gear button in the title bar, `ctrl-,`, or **app: settings**. The theme and the fonts change immediately, also in open terminals. See [Client configuration](doc/desktop.md#client-configuration).
 
 ### Changes
 

@@ -13,11 +13,16 @@ The client reads `~/.config/loom/client.yaml`. It has these sections:
 | `keymap` | Changes to the default key bindings. |
 | `check_for_updates` | Tells if the client looks for a newer release when it starts and one time each day. It is on by default. See [Updates](install.md#updates). |
 
+To change the file in the client, click the gear button at the right of the title bar, press `ctrl-,`, or run **app: settings** in the command palette. The **Client settings** dialog sets the theme, the fonts and their sizes, the fallback fonts, the line wrap, the update check, and the key bindings. Write each key binding on one line as the keys, `=`, and the action, for example `ctrl-shift-k = loom::NewTerminal`. Click **Save** to write `client.yaml`. The theme and the fonts change immediately. Changes to key bindings apply when the client starts again.
+
+The dialog does not show `hosts` and `host_colors`. Pair and remove oracles in the Codespaces panel, and set the color of a host with its palette button there. See [Host colors](#host-colors).
+
 ## Key bindings
 
 | Keys | Action |
 | --- | --- |
 | `ctrl-shift-p` | Command palette |
+| `ctrl-,` | Client settings |
 | `ctrl-n` | New session |
 | `ctrl-alt-n` | New codespace |
 | `ctrl-p` | Find a session |

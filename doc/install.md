@@ -90,7 +90,7 @@ If a step fails, the old binaries stay.
 The desktop client looks for a newer release when it starts, and then one time each day. When it finds a release, it shows a notification with an **Update** button. The update replaces `loom` and the `loom-agent` in the same directory. Then the client asks if it can restart.
 
 - To look for a release manually, choose **app: check for updates** in the command palette.
-- To stop the automatic checks, set `check_for_updates: false` in `client.yaml`.
+- To stop the automatic checks, clear **Look for a newer release** in the client settings (`ctrl-,`), or set `check_for_updates: false` in `client.yaml`.
 - `loom update` updates the desktop client and its agent without a window. `--check` only tells if a newer release is available (exit status 1 if so). `--version <version>` installs this release, and can also install an older release.
 
 Debug builds do not look for releases automatically.
