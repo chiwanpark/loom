@@ -48,6 +48,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -157,7 +158,6 @@ fun CompactTextField(
     keyboardActions: KeyboardActions = KeyboardActions.Default,
 ) {
     val interaction = remember { MutableInteractionSource() }
-    val colors = OutlinedTextFieldDefaults.colors()
     BasicTextField(
         value = value,
         onValueChange = onValueChange,
@@ -169,25 +169,67 @@ fun CompactTextField(
         keyboardActions = keyboardActions,
         interactionSource = interaction,
         decorationBox = { inner ->
-            OutlinedTextFieldDefaults.DecorationBox(
-                value = value,
-                innerTextField = inner,
+            CompactDecoration(value, inner, interaction, placeholder, trailingIcon, textStyle)
+        },
+    )
+}
+
+@Composable
+fun CompactTextField(
+    value: TextFieldValue,
+    onValueChange: (TextFieldValue) -> Unit,
+    modifier: Modifier = Modifier,
+    placeholder: String? = null,
+    trailingIcon: (@Composable () -> Unit)? = null,
+    maxLines: Int = Int.MAX_VALUE,
+    textStyle: TextStyle = MaterialTheme.typography.bodyLarge,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    keyboardActions: KeyboardActions = KeyboardActions.Default,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    BasicTextField(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = modifier.heightIn(min = 40.dp),
+        textStyle = textStyle.copy(color = MaterialTheme.colorScheme.onSurface),
+        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+        maxLines = maxLines,
+        keyboardOptions = keyboardOptions,
+        keyboardActions = keyboardActions,
+        interactionSource = interaction,
+        decorationBox = { inner ->
+            CompactDecoration(value.text, inner, interaction, placeholder, trailingIcon, textStyle)
+        },
+    )
+}
+
+@Composable
+private fun CompactDecoration(
+    value: String,
+    inner: @Composable () -> Unit,
+    interaction: MutableInteractionSource,
+    placeholder: String?,
+    trailingIcon: (@Composable () -> Unit)?,
+    textStyle: TextStyle,
+) {
+    val colors = OutlinedTextFieldDefaults.colors()
+    OutlinedTextFieldDefaults.DecorationBox(
+        value = value,
+        innerTextField = inner,
+        enabled = true,
+        singleLine = false,
+        visualTransformation = VisualTransformation.None,
+        interactionSource = interaction,
+        placeholder = placeholder?.let { { Text(it, style = textStyle) } },
+        trailingIcon = trailingIcon,
+        colors = colors,
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+        container = {
+            OutlinedTextFieldDefaults.Container(
                 enabled = true,
-                singleLine = false,
-                visualTransformation = VisualTransformation.None,
+                isError = false,
                 interactionSource = interaction,
-                placeholder = placeholder?.let { { Text(it, style = textStyle) } },
-                trailingIcon = trailingIcon,
                 colors = colors,
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                container = {
-                    OutlinedTextFieldDefaults.Container(
-                        enabled = true,
-                        isError = false,
-                        interactionSource = interaction,
-                        colors = colors,
-                    )
-                },
             )
         },
     )

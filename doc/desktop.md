@@ -27,6 +27,7 @@ The client reads `~/.config/loom/client.yaml`. It has these sections:
 | `ctrl-b` | Show or hide the Codespaces panel |
 | `ctrl-shift-b` / `ctrl-shift-n` / `ctrl-shift-t` | Codespaces panel / notes of the agent / tasks of the session |
 | `enter` / `ctrl-enter` during a turn | Queue the message for the next turn / steer the running turn with it |
+| `/` at the start of the message box | Show the [slash commands](sessions.md#slash-commands). `up` / `down` select a command, `enter` runs it, `tab` adds an argument, and `escape` closes the list. |
 | `alt-left` / `alt-right` (or `ctrl-left` / `ctrl-right`) in the message box | Move the cursor to the previous / next word. Add `shift` to select. |
 | `ctrl-shift-e` / `ctrl-shift-g` | Workspace files / git changes |
 | `ctrl-tab` / `ctrl-shift-tab` (or `ctrl-pagedown` / `ctrl-pageup`) | Next / previous tab in the pane |
@@ -83,6 +84,8 @@ Each codespace has one group of tabs: a tab for each open session, and the tabs 
 
 The icon of a session tab shows what the session does. The Changes, Tasks, and status bar items follow the session tab that is active, or the session tab that was active last.
 
+The status bar shows the model, the reasoning effort, the policy action, and the comment guard of the session, and **Archived** for an archived session. To change them, use the [slash commands](sessions.md#slash-commands), for example `/model` or `/unarchive`.
+
 The **+** button of a pane opens a menu with **New session** and **New terminal**. The context menu of a session tab has **Rename…**, **System prompt**, and **Archive**.
 
 Closing the tab of a session archives the session on the agent, and all clients close its tab. An empty session is deleted instead. To open an archived session again, see [Resume a session](#resume-a-session).
@@ -95,7 +98,7 @@ Each code block in an answer has a copy button. It copies the code without the f
 
 ### Resume a session
 
-1. Click **Resume** below the prompt box, or run **session: resume** from the command palette.
+1. Click **Resume** below the prompt box, run `/resume`, or run **session: resume** from the command palette.
 2. Select a session. You can type to find a session by its title.
 
 The list shows the archived sessions of the codespace, and the sessions of the closed codespaces of the same workspace, newest first. Each item shows when the session last changed and where it is. When you select a session of a closed codespace, the agent copies it with its conversation and tasks into the current codespace. The session then leaves the list. See [Session archive](oracle.md#session-archive).

@@ -632,9 +632,18 @@ impl Connection {
             Command::Interrupt { session: id } => {
                 Ok(Payload::Interrupted(session(&id)?.interrupt()))
             }
-            Command::CompactSession { session: id } => {
+            Command::CompactSession {
+                session: id,
+                instructions,
+            } => {
                 session(&id)?
-                    .compact()
+                    .compact(instructions)
+                    .map_err(|e| convert::api_error(&e))?;
+                Ok(Payload::Ok)
+            }
+            Command::ContinueSession { session: id } => {
+                session(&id)?
+                    .continue_turn()
                     .map_err(|e| convert::api_error(&e))?;
                 Ok(Payload::Ok)
             }

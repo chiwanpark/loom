@@ -943,10 +943,22 @@ impl AgentConnection {
         Ok(())
     }
 
-    /// Summarizes the session's earlier turns to free up context.
-    pub async fn compact_session(self: Arc<Self>, session: String) -> Result<()> {
+    /// Summarizes the session's earlier turns to free up context. The
+    /// `focus` tells the summary what to keep.
+    pub async fn compact_session(
+        self: Arc<Self>,
+        session: String,
+        focus: Option<String>,
+    ) -> Result<()> {
         with_client(&self.shared, move |client| async move {
-            Ok(client.compact_session(&session_id(session)).await?)
+            Ok(client.compact_session(&session_id(session), focus).await?)
+        })
+        .await
+    }
+
+    pub async fn continue_session(self: Arc<Self>, session: String) -> Result<()> {
+        with_client(&self.shared, move |client| async move {
+            Ok(client.continue_session(&session_id(session)).await?)
         })
         .await
     }

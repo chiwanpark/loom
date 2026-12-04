@@ -33,7 +33,7 @@ The agent allows the notes, tasks, `skill`, `job_status`, and `job_stop` tools, 
 
 Rules can also use `allow_harmful`, for example to allow `git push --force` in a workspace.
 
-`policy.default` sets the action of new sessions for calls that no rule matches. You can select a different action for one session in the desktop app and in the Android app. This includes **Allow harmful**.
+`policy.default` sets the action of new sessions for calls that no rule matches. To select a different action for one session, run `/policy` in the desktop app or in the Android app. This includes `allow-harmful`. See [Slash commands](sessions.md#slash-commands).
 
 **Allow for session** on the approval of a call that can be harmful adds an `allow` rule. Thus, the agent asks again for the next call that can be harmful.
 

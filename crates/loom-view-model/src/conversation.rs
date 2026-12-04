@@ -440,6 +440,57 @@ impl<I> Conversation<I> {
         }
     }
 
+    pub fn can_continue(&self) -> bool {
+        if self.is_busy() {
+            return false;
+        }
+        for event in self.events.iter().rev() {
+            match &event.event {
+                SessionEvent::TurnFinished { outcome } => {
+                    return *outcome != TurnOutcome::Completed;
+                }
+                SessionEvent::UserMessage { .. }
+                | SessionEvent::JobFinished { .. }
+                | SessionEvent::TurnContinued
+                | SessionEvent::Cleared
+                | SessionEvent::Rewound { .. } => return false,
+                _ => {}
+            }
+        }
+        false
+    }
+
+    pub fn rewind_targets(&self) -> Vec<(u64, String)> {
+        let from = self.rewind_from();
+        let mut targets: Vec<(u64, String)> = self
+            .items
+            .iter()
+            .zip(&self.item_keys)
+            .filter_map(|(item, key)| match item {
+                Item::User { text, images } if *key >= from => {
+                    let text = match (text.trim().is_empty(), images.len()) {
+                        (false, _) => text.clone(),
+                        (true, 1) => "1 image".to_owned(),
+                        (true, n) => format!("{n} images"),
+                    };
+                    Some((*key, text))
+                }
+                _ => None,
+            })
+            .collect();
+        targets.reverse();
+        targets
+    }
+
+    pub fn slash_status(&self) -> crate::slash::SessionStatus {
+        crate::slash::SessionStatus {
+            busy: self.is_busy(),
+            empty: self.items.is_empty(),
+            can_continue: self.can_continue(),
+            archived: self.info.archived,
+        }
+    }
+
     /// What the session is doing now, shown as the last block of the
     /// conversation; `None` while it is idle or completed.
     pub fn activity(&self) -> Option<Activity> {
@@ -656,6 +707,7 @@ impl<I> Conversation<I> {
                 };
                 self.notice(kind, job_finished(job));
             }
+            SessionEvent::TurnContinued => self.notice(NoticeKind::Info, "Continued.".into()),
             // Kept above.
             SessionEvent::PendingAdded { .. }
             | SessionEvent::PendingRemoved { .. }
@@ -1536,6 +1588,62 @@ mod tests {
             }],
         );
         assert!(!conv.can_rewind(5));
+    }
+
+    #[test]
+    fn rewind_targets_list_the_messages_newest_first() {
+        let user = |text: &str| SessionEvent::UserMessage {
+            content: vec![ContentPart::text(text)],
+        };
+        let mut conv = Conversation::new(info());
+        feed(&mut conv, vec![user("one"), user("two")]);
+        assert_eq!(
+            conv.rewind_targets(),
+            [(2, "two".to_owned()), (1, "one".to_owned())]
+        );
+        feed(
+            &mut conv,
+            vec![
+                SessionEvent::ContextCompacted {
+                    removed_messages: 2,
+                    summarized: true,
+                },
+                user("three"),
+            ],
+        );
+        assert_eq!(
+            conv.rewind_targets(),
+            [(4, "three".to_owned()), (2, "two".to_owned())]
+        );
+    }
+
+    #[test]
+    fn a_stopped_turn_can_continue() {
+        let finished = |outcome| SessionEvent::TurnFinished { outcome };
+        let user = SessionEvent::UserMessage {
+            content: vec![ContentPart::text("go")],
+        };
+        let mut conv = Conversation::new(info());
+        assert!(!conv.can_continue());
+        feed(
+            &mut conv,
+            vec![user.clone(), finished(TurnOutcome::Completed)],
+        );
+        assert!(!conv.can_continue());
+        feed(
+            &mut conv,
+            vec![user.clone(), finished(TurnOutcome::Interrupted)],
+        );
+        assert!(conv.can_continue());
+        assert!(conv.slash_status().can_continue);
+        feed(&mut conv, vec![SessionEvent::TurnContinued]);
+        assert!(!conv.can_continue());
+        assert!(matches!(
+            conv.items.last(),
+            Some(Item::Notice { text, .. }) if text == "Continued."
+        ));
+        feed(&mut conv, vec![finished(TurnOutcome::Failed)]);
+        assert!(conv.can_continue());
     }
 
     #[test]

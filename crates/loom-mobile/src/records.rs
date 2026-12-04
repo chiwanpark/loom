@@ -513,6 +513,7 @@ pub struct ConversationUpdate {
     /// The key of the first user message that `rewind_session` can go back
     /// to while the session is idle: a compaction summarized the ones before.
     pub rewind_from: u64,
+    pub slash: crate::slash::SlashStatus,
     pub reset: bool,
     pub len: u32,
     pub items: Vec<ChangedItem>,
@@ -553,6 +554,7 @@ impl ConversationUpdate {
                 .collect(),
             has_older: conversation.has_older,
             rewind_from: conversation.rewind_from(),
+            slash: conversation.slash_status().into(),
             reset,
             len: conversation.items.len() as u32,
             items,

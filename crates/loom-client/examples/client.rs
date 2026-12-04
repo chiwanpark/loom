@@ -332,6 +332,9 @@ fn render_event(
                 job.id, job.state, job.command
             );
         }
+        SessionEvent::TurnContinued => {
+            let _ = writeln!(out, "[turn continued]");
+        }
     }
     None
 }
