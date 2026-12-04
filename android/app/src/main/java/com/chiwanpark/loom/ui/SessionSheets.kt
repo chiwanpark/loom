@@ -18,11 +18,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.chiwanpark.loom.AgentLink
-import com.chiwanpark.loom.ConversationState
-import com.chiwanpark.loom.core.ConversationItem
 import com.chiwanpark.loom.core.Model
 import com.chiwanpark.loom.core.Policy
 import com.chiwanpark.loom.core.Reasoning
@@ -182,51 +179,6 @@ internal fun ColumnScope.ModelChoices(
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-fun RewindSheet(conversation: ConversationState, onPick: (Long) -> Unit, onDismiss: () -> Unit) {
-    val targets = conversation.items
-        .filter { it.key >= conversation.rewindFrom && it.item is ConversationItem.User }
-        .reversed()
-    LoomSheet(onDismiss = onDismiss) {
-        RewindPage(targets.map { it.key to it.item as ConversationItem.User }) { key ->
-            onDismiss()
-            onPick(key)
-        }
-    }
-}
-
-@Composable
-internal fun ColumnScope.RewindPage(targets: List<Pair<Long, ConversationItem.User>>, onPick: (Long) -> Unit) {
-    SheetTitle(
-        "Rewind to before a message",
-        subtitle = "The agent forgets the message and everything after it. Files in the workspace do not change.",
-    )
-    if (targets.isEmpty()) {
-        Text(
-            "There is no message to rewind to.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
-        )
-        return
-    }
-    LazyColumn(Modifier.heightIn(max = 520.dp)) {
-        items(targets, key = { it.first }) { (key, user) ->
-            val text = user.text.trim().ifEmpty {
-                if (user.images.size == 1) "1 image" else "${user.images.size} images"
-            }
-            SheetOption(
-                text.lines().joinToString(" ") { it.trim() },
-                detail = null,
-                selected = false,
-                onClick = { onPick(key) },
-                titleMaxLines = 2,
-                role = Role.Button,
-            )
         }
     }
 }
