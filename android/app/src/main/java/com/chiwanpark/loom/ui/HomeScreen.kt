@@ -52,7 +52,6 @@ fun HomeScreen(app: LoomApplication, loom: Loom) {
     var menu by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
     var choosingWorkspace by remember { mutableStateOf(false) }
-    var pullRequest by remember { mutableStateOf<Pair<OracleLink, Codespace>?>(null) }
     var closing by remember { mutableStateOf<Pair<OracleLink, Codespace>?>(null) }
 
     // Looks for codespaces when the screen opens and whenever the app comes back.
@@ -139,7 +138,6 @@ fun HomeScreen(app: LoomApplication, loom: Loom) {
                         hostColors,
                         scope,
                         snackbar,
-                        onPullRequest = { oracle, codespace -> pullRequest = oracle to codespace },
                         onClose = { oracle, codespace -> closing = oracle to codespace },
                     )
                 }
@@ -166,8 +164,6 @@ fun HomeScreen(app: LoomApplication, loom: Loom) {
         loom,
         scope,
         snackbar,
-        pullRequest = pullRequest,
-        onPullRequestDone = { pullRequest = null },
         closing = closing,
         onClosingDone = { closing = null },
     )

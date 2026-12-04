@@ -17,7 +17,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.FilterChip
@@ -42,7 +41,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -168,7 +166,6 @@ fun LazyListScope.codespaceItems(
     hostColors: Map<String, Map<String, Color?>>,
     scope: CoroutineScope,
     snackbar: SnackbarHostState,
-    onPullRequest: (OracleLink, Codespace) -> Unit,
     onClose: (OracleLink, Codespace) -> Unit,
 ) {
     val manyOracles = oracles.size > 1
@@ -195,7 +192,6 @@ fun LazyListScope.codespaceItems(
                 },
                 onNewSession = { openCodespace(app, loom, oracle, codespace, scope, snackbar, fresh = true) },
                 onProgress = { app.navigator.push(Screen.CodespaceProgress(oracle.host, codespace.id)) },
-                onPullRequest = { onPullRequest(oracle, codespace) },
                 onStop = { scope.attempt(snackbar) { oracle.connection().stopCodespace(codespace.id) } },
                 onResume = { resume(app, oracle, codespace, scope, snackbar) },
                 onClose = { onClose(oracle, codespace) },
@@ -249,7 +245,6 @@ private fun CodespaceRow(
     onOpen: () -> Unit,
     onNewSession: () -> Unit,
     onProgress: () -> Unit,
-    onPullRequest: () -> Unit,
     onStop: () -> Unit,
     onResume: () -> Unit,
     onClose: () -> Unit,
@@ -301,10 +296,7 @@ private fun CodespaceRow(
                 IconButton(onClick = { menu = true }) { LoomIcon(LoomIcons.More, "More") }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     val close = { menu = false }
-                    if (ready && codespace.step == null) {
-                        MenuEntry("New session", LoomIcons.Plus, close, onNewSession)
-                        MenuEntry("Open pull request", LoomIcons.GitPullRequest, close, onPullRequest)
-                    }
+                    if (ready && codespace.step == null) MenuEntry("New session", LoomIcons.Plus, close, onNewSession)
                     if (!ready && !stopped(codespace)) MenuEntry("Start progress", LoomIcons.ScrollText, close, onProgress)
                     if (codespace.stoppable) MenuEntry("Stop codespace", LoomIcons.Stop, close) { confirmStop = true }
                     if (stopped(codespace)) MenuEntry("Resume codespace", LoomIcons.Refresh, close, onResume)
@@ -342,45 +334,10 @@ fun CodespaceActions(
     loom: Loom,
     scope: CoroutineScope,
     snackbar: SnackbarHostState,
-    pullRequest: Pair<OracleLink, Codespace>?,
-    onPullRequestDone: () -> Unit,
     closing: Pair<OracleLink, Codespace>?,
     onClosingDone: () -> Unit,
     onClosed: () -> Unit = {},
 ) {
-    val uri = LocalUriHandler.current
-    pullRequest?.let { (oracle, codespace) ->
-        var repositories by remember(codespace.id) { mutableStateOf<List<RepositoryState>?>(null) }
-        var connection by remember(codespace.id) { mutableStateOf<AgentConnection?>(null) }
-        LaunchedEffect(codespace.id) {
-            try {
-                val conn = codespaceConnection(app, loom, oracle, codespace)
-                connection = conn
-                repositories = conn.repositories()
-            } catch (e: LoomException) {
-                snackbar.showSnackbar(e.userMessage())
-                onPullRequestDone()
-            }
-        }
-        val suggested = oracle.lists?.sessions.orEmpty()
-            .filter { it.codespace == codespace.id }
-            .maxByOrNull { it.session.createdAt }
-            ?.session?.title.orEmpty()
-        PullRequestDialog(
-            repositories = repositories,
-            initialTitle = suggested,
-            onOpen = { title, body, draft ->
-                val conn = connection ?: return@PullRequestDialog
-                onPullRequestDone()
-                scope.attempt(snackbar) {
-                    val outcomes = conn.openPullRequests(title, body, draft)
-                    snackbar.showSnackbar(outcomes.joinToString("\n") { "${it.directory}: ${it.text}" })
-                    outcomes.firstOrNull { it.url != null && !it.failed }?.url?.let { runCatching { uri.openUri(it) } }
-                }
-            },
-            onDismiss = onPullRequestDone,
-        )
-    }
     val (closeOracle, closeCodespace) = closing ?: (null to null)
     if (closeOracle != null && closeCodespace != null && closeCodespace.status != CodespaceStatus.READY) {
         val oracle = closeOracle
@@ -442,51 +399,6 @@ fun CodespaceActions(
             onDismiss = onClosingDone,
         )
     }
-}
-
-@Composable
-private fun PullRequestDialog(
-    repositories: List<RepositoryState>?,
-    initialTitle: String,
-    onOpen: (String, String, Boolean) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    var title by remember { mutableStateOf(initialTitle) }
-    var body by remember { mutableStateOf("") }
-    var draft by remember { mutableStateOf(false) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Open pull request") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (repositories == null) {
-                    LinearProgressIndicator(Modifier.fillMaxWidth())
-                } else {
-                    for (repository in repositories) {
-                        val base = repository.baseBranch ?: "the default branch"
-                        Text(
-                            repository.pullRequest?.let { "${repository.directory}: ${repository.branch} → $base · $it" }
-                                ?: "${repository.directory}: ${repository.branch} → $base · ${repository.ahead} commits",
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                }
-                OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Title") }, singleLine = true)
-                OutlinedTextField(value = body, onValueChange = { body = it }, label = { Text("Body") }, minLines = 3)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = draft, onCheckedChange = { draft = it })
-                    Text("Draft")
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(
-                enabled = repositories != null && title.isNotBlank(),
-                onClick = { onOpen(title.trim(), body, draft) },
-            ) { Text("Open") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-    )
 }
 
 private enum class Choice { Push, Discard }

@@ -61,7 +61,6 @@ object LoomIcons {
     val FoldVertical = Lucide.drawable.lucide_ic_fold_vertical
     val Gauge = Lucide.drawable.lucide_ic_gauge
     val GitCompare = Lucide.drawable.lucide_ic_git_compare
-    val GitPullRequest = Lucide.drawable.lucide_ic_git_pull_request
     val Image = Lucide.drawable.lucide_ic_image
     val Info = Lucide.drawable.lucide_ic_info
     val Jobs = Lucide.drawable.lucide_ic_square_terminal

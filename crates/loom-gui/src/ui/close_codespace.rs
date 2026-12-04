@@ -2,14 +2,13 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{
-    App, AppContext, Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled,
-    Window, div, prelude::FluentBuilder, px,
+    App, AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Window, div,
+    prelude::FluentBuilder, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::checkbox::Checkbox;
-use gpui_component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_component::input::{Input, InputState};
 use gpui_component::{ActiveTheme, Disableable, Sizable, WindowExt, h_flex, v_flex};
-use loom_client::proto::{PullRequestResult, RepositoryStatus};
+use loom_client::proto::RepositoryStatus;
 use loom_client::{CloseChoice, close_plan, needs_choice};
 use loom_view_model::codespaces::work_text;
 
@@ -205,159 +204,4 @@ pub fn open_close(
             .w(px(560.))
             .child(view.clone())
     });
-}
-
-pub type OnOpen = Rc<dyn Fn(String, String, bool, &mut Window, &mut App)>;
-
-pub struct PullRequestView {
-    statuses: Vec<RepositoryStatus>,
-    title: Entity<InputState>,
-    body: Entity<TextareaState>,
-    draft: bool,
-    error: Option<String>,
-    on_open: OnOpen,
-}
-
-impl PullRequestView {
-    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let title = self.title.read(cx).value().trim().to_owned();
-        if title.is_empty() {
-            self.error = Some("Type a title.".to_owned());
-            cx.notify();
-            return;
-        }
-        let body = self.body.read(cx).value().to_string();
-        window.close_dialog(cx);
-        (self.on_open)(title, body, self.draft, window, cx);
-    }
-}
-
-impl Render for PullRequestView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        v_flex()
-            .gap_3()
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .whitespace_normal()
-                    .child("The agent pushes the branch of each repository with commits and opens a pull request to its base branch. A repository that has a pull request gets the new title and body."),
-            )
-            .children(self.statuses.iter().map(|status| {
-                let base = status
-                    .base_branch
-                    .clone()
-                    .unwrap_or_else(|| "the default branch".to_owned());
-                let detail = match &status.pull_request {
-                    Some(url) => format!("{} → {base} · {url}", status.branch),
-                    None => format!(
-                        "{} → {base} · {} commit{}",
-                        status.branch,
-                        status.ahead,
-                        if status.ahead == 1 { "" } else { "s" }
-                    ),
-                };
-                v_flex()
-                    .child(div().text_sm().child(status.directory.clone()))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .whitespace_normal()
-                            .child(detail),
-                    )
-            }))
-            .child(
-                v_flex()
-                    .gap_1()
-                    .child(div().text_sm().child("Title"))
-                    .child(Input::new(&self.title)),
-            )
-            .child(
-                v_flex()
-                    .gap_1()
-                    .child(div().text_sm().child("Body"))
-                    .child(Textarea::new(&self.body)),
-            )
-            .child(
-                Checkbox::new("pull-request-draft")
-                    .label("Draft")
-                    .checked(self.draft)
-                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                        this.draft = *checked;
-                        cx.notify();
-                    })),
-            )
-            .when_some(self.error.clone(), |el, error| {
-                el.child(
-                    div()
-                        .text_sm()
-                        .text_color(theme.danger)
-                        .whitespace_normal()
-                        .child(error),
-                )
-            })
-            .child(
-                h_flex().justify_end().gap_2().child(
-                    Button::new("open-pull-request")
-                        .primary()
-                        .label("Open pull request")
-                        .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
-                ),
-            )
-    }
-}
-
-pub fn open_pull_request(
-    statuses: Vec<RepositoryStatus>,
-    title: String,
-    on_open: OnOpen,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let view = cx.new(|cx| PullRequestView {
-        statuses,
-        title: cx.new(|cx| {
-            let mut state = InputState::new(window, cx).placeholder("Pull request title");
-            state.set_value(title, window, cx);
-            state
-        }),
-        body: cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .auto_grow(4, 12)
-                .placeholder("Description (optional)")
-        }),
-        draft: false,
-        error: None,
-        on_open,
-    });
-    window.open_dialog(cx, move |dialog, _, _| {
-        dialog
-            .title("Open pull request")
-            .w(px(560.))
-            .child(view.clone())
-    });
-}
-
-pub fn pull_request_summary(results: &[PullRequestResult]) -> (Vec<String>, Vec<SharedString>) {
-    let mut lines = Vec::new();
-    let mut urls = Vec::new();
-    for result in results {
-        let text = match (&result.url, &result.skipped, &result.error) {
-            (_, _, Some(error)) => format!("{}: error: {error}", result.directory),
-            (Some(url), _, None) if result.created => {
-                urls.push(SharedString::from(url.clone()));
-                format!("{}: opened {url}", result.directory)
-            }
-            (Some(url), _, None) => {
-                urls.push(SharedString::from(url.clone()));
-                format!("{}: updated {url}", result.directory)
-            }
-            (None, Some(reason), None) => format!("{}: skipped: {reason}", result.directory),
-            (None, None, None) => format!("{}: nothing to do", result.directory),
-        };
-        lines.push(text);
-    }
-    (lines, urls)
 }
