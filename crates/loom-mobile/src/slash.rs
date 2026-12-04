@@ -21,11 +21,10 @@ pub enum SlashCommand {
 }
 
 impl SlashCommand {
-    fn of(command: slash::SlashCommand) -> Option<Self> {
-        Some(match command {
+    fn of(command: slash::SlashCommand) -> Self {
+        match command {
             slash::SlashCommand::Compact => Self::Compact,
             slash::SlashCommand::Clear => Self::Clear,
-            slash::SlashCommand::Rewind => return None,
             slash::SlashCommand::Continue => Self::Continue,
             slash::SlashCommand::Model => Self::Model,
             slash::SlashCommand::Effort => Self::Effort,
@@ -38,7 +37,7 @@ impl SlashCommand {
             slash::SlashCommand::Unarchive => Self::Unarchive,
             slash::SlashCommand::SystemPrompt => Self::SystemPrompt,
             slash::SlashCommand::Help => Self::Help,
-        })
+        }
     }
 }
 
@@ -101,11 +100,10 @@ pub enum SlashInvocation {
 }
 
 impl SlashInvocation {
-    fn of(invocation: Invocation) -> Option<Self> {
-        Some(match invocation {
+    fn of(invocation: Invocation) -> Self {
+        match invocation {
             Invocation::Compact { focus } => Self::Compact { focus },
             Invocation::Clear => Self::Clear,
-            Invocation::Rewind => return None,
             Invocation::Continue => Self::Continue,
             Invocation::Model => Self::Model,
             Invocation::Effort(effort) => Self::Effort {
@@ -122,7 +120,7 @@ impl SlashInvocation {
             Invocation::Unarchive => Self::Unarchive,
             Invocation::SystemPrompt => Self::SystemPrompt,
             Invocation::Help => Self::Help,
-        })
+        }
     }
 }
 
@@ -142,31 +140,19 @@ pub enum SlashParse {
 pub fn slash_suggestions(text: String, status: SlashStatus) -> Vec<SlashSuggestion> {
     slash::suggestions(&text, &status.into())
         .into_iter()
-        .filter_map(|suggestion| {
-            Some(SlashSuggestion {
-                command: SlashCommand::of(suggestion.command)?,
-                usage: suggestion.command.usage(),
-                description: suggestion.command.description().to_owned(),
-                completion: suggestion.command.completion(),
-                takes_argument: suggestion.command.argument().is_some(),
-                unavailable: suggestion.unavailable.map(str::to_owned),
-            })
+        .map(|suggestion| SlashSuggestion {
+            command: SlashCommand::of(suggestion.command),
+            usage: suggestion.command.usage(),
+            description: suggestion.command.description().to_owned(),
+            completion: suggestion.command.completion(),
+            takes_argument: suggestion.command.argument().is_some(),
+            unavailable: suggestion.unavailable.map(str::to_owned),
         })
         .collect()
 }
 
-fn left_out(text: &str) -> bool {
-    text.trim()
-        .strip_prefix('/')
-        .and_then(|rest| rest.split_whitespace().next())
-        .is_some_and(|name| name == slash::SlashCommand::Rewind.name())
-}
-
 #[uniffi::export]
 pub fn parse_slash(text: String, status: SlashStatus) -> SlashParse {
-    if left_out(&text) {
-        return SlashParse::Message;
-    }
     match slash::parse(&text) {
         Ok(None) => SlashParse::Message,
         Ok(Some(invocation)) => {
@@ -174,12 +160,9 @@ pub fn parse_slash(text: String, status: SlashStatus) -> SlashParse {
                 .command()
                 .unavailable(&status.into())
                 .map(str::to_owned);
-            match SlashInvocation::of(invocation) {
-                Some(invocation) => SlashParse::Command {
-                    invocation,
-                    unavailable,
-                },
-                None => SlashParse::Message,
+            SlashParse::Command {
+                invocation: SlashInvocation::of(invocation),
+                unavailable,
             }
         }
         Err(message) => SlashParse::Invalid { message },

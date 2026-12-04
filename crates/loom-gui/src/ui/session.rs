@@ -32,7 +32,6 @@ const PLACEHOLDER: &str =
     "Ask the agent… (Enter to send, Shift+Enter for a new line, / for commands)";
 const BUSY_PLACEHOLDER: &str =
     "Ask the agent… (Enter to queue for the next turn, Ctrl+Enter to steer this one)";
-const REWIND_LABEL_CHARS: usize = 120;
 
 /// The key that steers the running turn, as a tooltip shows it.
 fn steer_key() -> &'static str {
@@ -338,7 +337,6 @@ impl SessionView {
         match invocation {
             Invocation::Compact { focus } => self.compact(focus, window, cx),
             Invocation::Clear => self.confirm_clear(window, cx),
-            Invocation::Rewind => self.pick_rewind(window, cx),
             Invocation::Continue => self.continue_turn(window, cx),
             Invocation::Model => dialogs::open_model_picker(connection, Some(session), window, cx),
             Invocation::Effort(Some(effort)) => {
@@ -412,38 +410,6 @@ impl SessionView {
             }
             Invocation::Help => self.set_prompt("/", window, cx),
         }
-    }
-
-    fn pick_rewind(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let targets = self.conversation.read(cx).rewind_targets();
-        if targets.is_empty() {
-            notify::info(window, cx, "There is no message to rewind to.");
-            return;
-        }
-        let this = cx.entity().downgrade();
-        let items = targets
-            .into_iter()
-            .map(|(seq, text)| {
-                let this = this.clone();
-                let label: String = text
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ")
-                    .chars()
-                    .take(REWIND_LABEL_CHARS)
-                    .collect();
-                PickerItem::new(label, move |window, cx| {
-                    let _ = this.update(cx, |this, cx| this.rewind(seq, window, cx));
-                })
-            })
-            .collect();
-        open_picker(
-            "Rewind to before a message",
-            "Find a message…",
-            items,
-            window,
-            cx,
-        );
     }
 
     fn continue_turn(&mut self, window: &mut Window, cx: &mut Context<Self>) {

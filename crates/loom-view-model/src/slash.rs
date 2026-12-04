@@ -4,7 +4,6 @@ use loom_proto::{PolicyAction, ReasoningEffort};
 pub enum SlashCommand {
     Compact,
     Clear,
-    Rewind,
     Continue,
     Model,
     Effort,
@@ -19,10 +18,9 @@ pub enum SlashCommand {
     Help,
 }
 
-pub const COMMANDS: [SlashCommand; 15] = [
+pub const COMMANDS: [SlashCommand; 14] = [
     SlashCommand::Compact,
     SlashCommand::Clear,
-    SlashCommand::Rewind,
     SlashCommand::Continue,
     SlashCommand::Model,
     SlashCommand::Effort,
@@ -72,7 +70,6 @@ impl SlashCommand {
         match self {
             Self::Compact => "compact",
             Self::Clear => "clear",
-            Self::Rewind => "rewind",
             Self::Continue => "continue",
             Self::Model => "model",
             Self::Effort => "effort",
@@ -103,7 +100,6 @@ impl SlashCommand {
         match self {
             Self::Compact => "Summarize the earlier turns to free context",
             Self::Clear => "Start the conversation again",
-            Self::Rewind => "Go back to before one of your messages",
             Self::Continue => "Continue the last turn after an interrupt or a failure",
             Self::Model => "Choose the model of this session",
             Self::Effort => "Set the reasoning effort of this session",
@@ -143,10 +139,8 @@ impl SlashCommand {
 
     pub fn unavailable(self, status: &SessionStatus) -> Option<&'static str> {
         match self {
-            Self::Compact | Self::Clear | Self::Rewind | Self::Continue if status.busy => {
-                Some(BUSY)
-            }
-            Self::Compact | Self::Clear | Self::Rewind if status.empty => Some(EMPTY),
+            Self::Compact | Self::Clear | Self::Continue if status.busy => Some(BUSY),
+            Self::Compact | Self::Clear if status.empty => Some(EMPTY),
             Self::Continue if !status.can_continue => Some(NOTHING_TO_CONTINUE),
             _ => None,
         }
@@ -161,7 +155,6 @@ impl SlashCommand {
 pub enum Invocation {
     Compact { focus: Option<String> },
     Clear,
-    Rewind,
     Continue,
     Model,
     Effort(Option<ReasoningEffort>),
@@ -181,7 +174,6 @@ impl Invocation {
         match self {
             Self::Compact { .. } => SlashCommand::Compact,
             Self::Clear => SlashCommand::Clear,
-            Self::Rewind => SlashCommand::Rewind,
             Self::Continue => SlashCommand::Continue,
             Self::Model => SlashCommand::Model,
             Self::Effort(_) => SlashCommand::Effort,
@@ -243,7 +235,6 @@ pub fn parse(text: &str) -> Result<Option<Invocation>, String> {
     Ok(Some(match command {
         SlashCommand::Compact => Invocation::Compact { focus: owned },
         SlashCommand::Clear => Invocation::Clear,
-        SlashCommand::Rewind => Invocation::Rewind,
         SlashCommand::Continue => Invocation::Continue,
         SlashCommand::Model => Invocation::Model,
         SlashCommand::Effort => Invocation::Effort(value(command, &EFFORT_VALUES, argument)?),
@@ -306,6 +297,7 @@ mod tests {
             "/",
             "",
             "path /clear",
+            "/rewind",
         ] {
             assert_eq!(parse(text), Ok(None), "{text}");
         }
@@ -376,7 +368,6 @@ mod tests {
         for command in [
             SlashCommand::Compact,
             SlashCommand::Clear,
-            SlashCommand::Rewind,
             SlashCommand::Continue,
         ] {
             assert_eq!(command.unavailable(&busy), Some(BUSY));
@@ -415,10 +406,7 @@ mod tests {
             names(&suggestions("/c", &status)),
             ["compact", "clear", "continue", "comment-guard"]
         );
-        assert_eq!(
-            names(&suggestions("/RE", &status)),
-            ["rewind", "rename", "resume"]
-        );
+        assert_eq!(names(&suggestions("/RE", &status)), ["rename", "resume"]);
         assert_eq!(names(&suggestions("/arch", &status)), ["archive"]);
         let archived = SessionStatus {
             archived: true,
