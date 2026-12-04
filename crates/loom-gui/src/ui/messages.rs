@@ -1816,6 +1816,7 @@ mod view_tests {
                 has_older: true,
                 usage: Default::default(),
                 pending: Vec::new(),
+                context_window: None,
             });
             for event in turn_events(10, 30, 21) {
                 conversation.apply(&event);
