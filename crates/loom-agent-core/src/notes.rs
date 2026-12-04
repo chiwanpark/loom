@@ -253,6 +253,7 @@ fn output(content: String, bytes: usize) -> ToolOutput {
         content,
         is_error: false,
         details: ToolDetails::Notes { bytes },
+        images: Vec::new(),
     }
 }
 

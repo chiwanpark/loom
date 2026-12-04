@@ -4,7 +4,7 @@ use loom_llm::{AssistantContent, AssistantMessage, InputContent};
 use loom_proto::{
     ContentPart, OutputChunk, OutputStream, Risk, ToolResult, ToolResultDetails, Usage,
 };
-use loom_tools::{ToolDetails, ToolOutput};
+use loom_tools::{ToolDetails, ToolImage, ToolOutput};
 
 pub fn input_content(part: &ContentPart) -> InputContent {
     match part {
@@ -13,6 +13,13 @@ pub fn input_content(part: &ContentPart) -> InputContent {
             mime_type: mime_type.clone(),
             data: STANDARD.encode(data),
         },
+    }
+}
+
+pub fn tool_image(image: ToolImage) -> InputContent {
+    InputContent::Image {
+        mime_type: image.mime_type,
+        data: STANDARD.encode(image.data),
     }
 }
 
@@ -96,8 +103,8 @@ fn redact_strings(redactor: &loom_tools::env::Redactor, value: &mut serde_json::
 
 pub fn tool_result(output: ToolOutput) -> ToolResult {
     let details = match output.details {
-        // The sources are in the content; clients have no view of their own.
-        ToolDetails::WebSearch { .. } => None,
+        // The content tells the sources or the image; clients have no view of their own.
+        ToolDetails::WebSearch { .. } | ToolDetails::Image { .. } => None,
         // Not files: clients must not count them among the workspace changes.
         ToolDetails::Notes { .. } | ToolDetails::Tasks { .. } | ToolDetails::Skill { .. } => None,
         ToolDetails::Read {
@@ -423,6 +430,7 @@ mod tests {
                 created: false,
                 diff: diff.map(str::to_owned),
             },
+            images: Vec::new(),
         };
         assert!(matches!(
             tool_result(output(Some("-a\n+b\n"))).details,

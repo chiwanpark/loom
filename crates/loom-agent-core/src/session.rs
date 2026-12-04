@@ -1181,12 +1181,15 @@ async fn turn_loop(core: &Arc<Core>, cancel: &CancellationToken) -> Result<(), T
         let max_chars = runtime.config.context.max_tool_output_tokens as usize * CHARS_PER_TOKEN;
         let mut interrupted = false;
         for call in &calls {
-            let result = if interrupted {
-                convert::error_result("not run: the turn was interrupted")
+            let (result, images) = if interrupted {
+                (
+                    convert::error_result("not run: the turn was interrupted"),
+                    Vec::new(),
+                )
             } else {
-                let (result, cancelled) = run_tool_call(core, &runtime, call, cancel).await;
+                let (result, images, cancelled) = run_tool_call(core, &runtime, call, cancel).await;
                 interrupted = cancelled || cancel.is_cancelled();
-                result
+                (result, images)
             };
             // The notes are capped by their own limit, and a cut-off read
             // would lose their end if the agent wrote the notes back.
@@ -1199,10 +1202,12 @@ async fn turn_loop(core: &Arc<Core>, cancel: &CancellationToken) -> Result<(), T
             if !result.is_error && (call.name == NOTES_EDIT_TOOL || call.name == NOTES_WRITE_TOOL) {
                 state.wrote_notes = true;
             }
+            let mut content = vec![loom_llm::InputContent::text(content)];
+            content.extend(images);
             state.history.push(Message::ToolResult {
                 call_id: call.call_id.clone(),
                 tool_name: call.name.clone(),
-                content: vec![loom_llm::InputContent::text(content)],
+                content,
                 is_error: result.is_error,
             });
         }
@@ -1356,7 +1361,7 @@ async fn run_tool_call(
     runtime: &Runtime,
     call: &LlmToolCall,
     cancel: &CancellationToken,
-) -> (ToolResult, bool) {
+) -> (ToolResult, Vec<loom_llm::InputContent>, bool) {
     let environment = core.environment.snapshot(&runtime.config.environment);
     let redactor = environment.command.redactor.clone();
     let tool = runtime.tools.get(&call.name).cloned();
@@ -1375,14 +1380,16 @@ async fn run_tool_call(
             risk,
         },
     });
-    let finish = |result: ToolResult, cancelled: bool| {
+    let finish_with_images = |result: ToolResult, images, cancelled: bool| {
         let result = convert::redact_result(&redactor, result);
         core.emit(SessionEvent::ToolCallFinished {
             call_id: call_id.clone(),
             result: result.clone(),
         });
-        (result, cancelled)
+        (result, images, cancelled)
     };
+    let finish =
+        |result: ToolResult, cancelled: bool| finish_with_images(result, Vec::new(), cancelled);
     let Some(tool) = tool else {
         return finish(
             convert::error_result(format!("unknown tool: {}", call.name)),
@@ -1530,7 +1537,7 @@ async fn run_tool_call(
     };
     let (result, ()) = tokio::join!(run, forward);
     match result {
-        Ok(output) => {
+        Ok(mut output) => {
             let cancelled = matches!(
                 output.details,
                 loom_tools::ToolDetails::Shell {
@@ -1538,7 +1545,8 @@ async fn run_tool_call(
                     ..
                 }
             );
-            finish(convert::tool_result(output), cancelled)
+            let images = output.images.drain(..).map(convert::tool_image).collect();
+            finish_with_images(convert::tool_result(output), images, cancelled)
         }
         Err(ToolError::Cancelled) => finish(
             convert::error_result("the tool call was cancelled by the user"),

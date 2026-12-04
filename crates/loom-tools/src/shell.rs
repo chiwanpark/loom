@@ -159,6 +159,7 @@ impl ShellTool {
             content,
             is_error,
             details: ToolDetails::Job { id: Some(id) },
+            images: Vec::new(),
         })
     }
 
@@ -205,6 +206,7 @@ impl ShellTool {
             content,
             is_error: false,
             details: ToolDetails::Job { id: Some(info.id) },
+            images: Vec::new(),
         })
     }
 }
@@ -609,6 +611,7 @@ fn build_output(run: Run) -> ToolOutput {
             full_output_path: collected.full_output_path,
             duration_ms: duration.as_millis() as u64,
         },
+        images: Vec::new(),
     }
 }
 

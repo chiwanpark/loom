@@ -7,8 +7,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::error::{Result, ToolError};
+use crate::image_file;
 use crate::tool::{
-    Risk, Tool, ToolContext, ToolDetails, ToolOutput, ToolSpec, lenient_opt_u64, parse_args,
+    Risk, Tool, ToolContext, ToolDetails, ToolImage, ToolOutput, ToolSpec, lenient_opt_u64,
+    parse_args,
 };
 use crate::truncate::{Limits, format_size};
 use crate::workspace::{FileAccess, FileStamp};
@@ -41,9 +43,10 @@ impl Tool for ReadTool {
         ToolSpec {
             name: "read".into(),
             description: format!(
-                "Read a text file in the workspace or in the directory of a skill. Output is limited to {} lines or {} (whichever is reached first). Use offset and limit to page through large files.",
+                "Read a text file or an image (PNG, JPEG, GIF, or WebP) in the workspace or in the directory of a skill. Text output is limited to {} lines or {} (whichever is reached first). Use offset and limit to page through large text files. Images larger than {max}x{max} pixels are resized to fit.",
                 self.limits.max_lines,
-                format_size(self.limits.max_bytes as u64)
+                format_size(self.limits.max_bytes as u64),
+                max = image_file::MAX_DIMENSION,
             ),
             parameters: json!({
                 "type": "object",
@@ -92,6 +95,25 @@ impl Tool for ReadTool {
             )));
         }
 
+        // The values of a file with secrets are hidden, but its names show.
+        let masked = ctx
+            .env
+            .as_ref()
+            .filter(|env| env.is_protected(&path))
+            .map(|env| env.shown.clone());
+        if masked.is_none() {
+            let sniff_path = path.clone();
+            let format = tokio::task::spawn_blocking(move || image_file::sniff(&sniff_path))
+                .await
+                .map_err(|err| ToolError::failed(format!("read task failed: {err}")))?
+                .map_err(|err| ToolError::io(format!("cannot read {display}"), err))?;
+            if let Some(format) = format {
+                let output = read_image(&path, &display, metadata.len(), format).await?;
+                ctx.files.record(&path, FileStamp::from_metadata(&metadata));
+                return Ok(output);
+            }
+        }
+
         let start = args.offset.unwrap_or(1).max(1) as usize;
         let max_lines = args
             .limit
@@ -102,12 +124,6 @@ impl Tool for ReadTool {
             max_bytes: self.limits.max_bytes,
         };
         let read_path = path.clone();
-        // The values of a file with secrets are hidden, but its names show.
-        let masked = ctx
-            .env
-            .as_ref()
-            .filter(|env| env.is_protected(&path))
-            .map(|env| env.shown.clone());
         let page = tokio::task::spawn_blocking(move || match masked {
             Some(shown) => {
                 let text = std::fs::read_to_string(&read_path)?;
@@ -166,8 +182,59 @@ impl Tool for ReadTool {
                 total_lines: page.total_lines,
                 truncated,
             },
+            images: Vec::new(),
         })
     }
+}
+
+async fn read_image(
+    path: &Path,
+    display: &str,
+    size: u64,
+    format: image::ImageFormat,
+) -> Result<ToolOutput> {
+    if size > image_file::MAX_FILE_BYTES {
+        return Err(ToolError::failed(format!(
+            "{display} is an image of {}, which exceeds the {} image limit",
+            format_size(size),
+            format_size(image_file::MAX_FILE_BYTES)
+        )));
+    }
+    let read_path = path.to_path_buf();
+    let prepared = tokio::task::spawn_blocking(move || {
+        let data = std::fs::read(&read_path).map_err(|err| err.to_string())?;
+        image_file::prepare(data, format).map_err(|err| err.to_string())
+    })
+    .await
+    .map_err(|err| ToolError::failed(format!("read task failed: {err}")))?
+    .map_err(|err| ToolError::failed(format!("cannot read the image {display}: {err}")))?;
+
+    let mime_type = prepared.mime_type();
+    let mut content = format!(
+        "[Image {display}: {mime_type}, {}x{} pixels",
+        prepared.original_width, prepared.original_height
+    );
+    if prepared.resized() {
+        content.push_str(&format!(
+            ", resized to {}x{} pixels",
+            prepared.width, prepared.height
+        ));
+    }
+    content.push(']');
+    Ok(ToolOutput {
+        content,
+        is_error: false,
+        details: ToolDetails::Image {
+            path: path.to_path_buf(),
+            mime_type: mime_type.into(),
+            width: prepared.original_width,
+            height: prepared.original_height,
+        },
+        images: vec![ToolImage {
+            mime_type: mime_type.into(),
+            data: prepared.data,
+        }],
+    })
 }
 
 #[derive(Debug)]
@@ -421,5 +488,80 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(output.content, "안녕하세요\n");
+    }
+
+    fn png(width: u32, height: u32) -> Vec<u8> {
+        let image = image::RgbImage::from_fn(width, height, |x, y| {
+            image::Rgb([(x % 256) as u8, (y % 256) as u8, ((x * y) % 256) as u8])
+        });
+        let mut data = Vec::new();
+        image
+            .write_to(
+                &mut std::io::Cursor::new(&mut data),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        data
+    }
+
+    #[tokio::test]
+    async fn reads_small_images_unchanged() {
+        let (dir, ctx) = context();
+        let data = png(4, 3);
+        std::fs::write(dir.path().join("a.dat"), &data).unwrap();
+        let output = ReadTool::default()
+            .call(&ctx, json!({"path": "a.dat", "offset": 5}))
+            .await
+            .unwrap();
+        assert_eq!(output.content, "[Image a.dat: image/png, 4x3 pixels]");
+        assert_eq!(
+            output.images,
+            vec![ToolImage {
+                mime_type: "image/png".into(),
+                data,
+            }]
+        );
+        assert!(matches!(
+            output.details,
+            ToolDetails::Image {
+                width: 4,
+                height: 3,
+                ..
+            }
+        ));
+    }
+
+    #[tokio::test]
+    async fn resizes_large_images() {
+        let (dir, ctx) = context();
+        std::fs::write(dir.path().join("a.png"), png(3000, 1500)).unwrap();
+        let output = ReadTool::default()
+            .call(&ctx, json!({"path": "a.png"}))
+            .await
+            .unwrap();
+        assert_eq!(
+            output.content,
+            "[Image a.png: image/png, 3000x1500 pixels, resized to 2000x1000 pixels]"
+        );
+        let image = &output.images[0];
+        assert!(image.data.len() <= image_file::MAX_IMAGE_BYTES);
+        let format = image::guess_format(&image.data).unwrap();
+        assert_eq!(format.to_mime_type(), image.mime_type);
+        let decoded = image::load_from_memory(&image.data).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (2000, 1000));
+    }
+
+    #[tokio::test]
+    async fn reports_broken_images() {
+        let (dir, ctx) = context();
+        let mut data = png(10, 10);
+        data.truncate(20);
+        std::fs::write(dir.path().join("a.png"), data).unwrap();
+        let result = ReadTool::default()
+            .call(&ctx, json!({"path": "a.png"}))
+            .await;
+        assert!(
+            matches!(result, Err(ToolError::Failed(ref message)) if message.contains("cannot read the image a.png"))
+        );
     }
 }

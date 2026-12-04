@@ -11,15 +11,33 @@ const SUMMARY_FOCUS: &str = "The user asks the summary to focus on this:";
 const KEEP_TOOL_RESULTS: usize = 4;
 pub(crate) const ELIDED: &str = "[output removed to save context]";
 const CHARS_PER_TOKEN: u64 = 4;
+const IMAGE_TOKENS: u64 = 1600;
 const SKILLS_KEPT: &str =
     "The instructions of the skills that were loaded earlier, which still apply:";
 
 pub(crate) fn estimate_tokens(messages: &[Message]) -> u64 {
-    let chars: usize = messages
-        .iter()
-        .map(|m| serde_json::to_string(m).map(|s| s.len()).unwrap_or(0))
-        .sum();
-    chars as u64 / CHARS_PER_TOKEN
+    let mut chars = 0;
+    let mut images = 0;
+    for message in messages {
+        let mut length = serde_json::to_string(message).map_or(0, |s| s.len());
+        for data in image_data(message) {
+            length = length.saturating_sub(data.len());
+            images += 1;
+        }
+        chars += length as u64;
+    }
+    chars / CHARS_PER_TOKEN + images * IMAGE_TOKENS
+}
+
+fn image_data(message: &Message) -> impl Iterator<Item = &str> {
+    let content: &[InputContent] = match message {
+        Message::User { content } | Message::ToolResult { content, .. } => content,
+        _ => &[],
+    };
+    content.iter().filter_map(|part| match part {
+        InputContent::Image { data, .. } => Some(data.as_str()),
+        _ => None,
+    })
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -216,6 +234,25 @@ mod tests {
         assert!(estimate_tokens(&history) < before);
         assert_eq!(elide_tool_results(&mut history), 0);
         assert_eq!(plan(&history), Plan::Nothing);
+    }
+
+    #[test]
+    fn estimates_images_by_count_not_by_size() {
+        let image = |size: usize| Message::ToolResult {
+            call_id: "c".into(),
+            tool_name: "read".into(),
+            content: vec![
+                InputContent::text("[Image a.png]"),
+                InputContent::Image {
+                    mime_type: "image/png".into(),
+                    data: "A".repeat(size),
+                },
+            ],
+            is_error: false,
+        };
+        let small = estimate_tokens(&[image(10)]);
+        assert_eq!(small, estimate_tokens(&[image(1_000_000)]));
+        assert!(small >= IMAGE_TOKENS);
     }
 
     fn skill(id: &str, name: &str, body: &str) -> Message {

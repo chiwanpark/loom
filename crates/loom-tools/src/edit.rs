@@ -463,6 +463,7 @@ impl Tool for EditTool {
             ),
             is_error: false,
             details: ToolDetails::Patch { files },
+            images: Vec::new(),
         })
     }
 }
