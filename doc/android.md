@@ -262,11 +262,15 @@ Files and diffs have syntax highlights from the grammars of [bat](https://github
 
 **New terminal** in the session list opens a terminal on the agent host. To open the session list, tap the title in the top bar. The terminal runs your shell in the workspace of the agent.
 
-A row above the keyboard has the keys that a phone keyboard does not have: Esc, Tab, arrows, Home, End, Page Up, Page Down, some symbols, Ctrl, and Alt. Ctrl and Alt apply to the next key. A hardware keyboard also works.
+A row above the keyboard has the keys that a phone keyboard does not have: Esc, Tab, Ctrl, Alt, **^C** (Ctrl+C), arrows, Home, End, Page Up, Page Down, and some symbols. Scroll the row to the side to see all the keys. At the end of the row, the paste button pastes the clipboard and the keyboard button shows the keyboard. A hardware keyboard also works.
 
+- Tap Ctrl or Alt once to apply it to the next key. Tap it again to lock it, then it applies to all keys. Tap it a third time to release it.
+- Hold an arrow key, Page Up, or Page Down to repeat it.
+- Each key gives a short vibration when you press it.
 - Drag to scroll back.
 - Pinch to change the text size.
 - Use the menu of the top bar to paste, copy the screen, or close the terminal.
+- When the shell stops, a bar above the keys shows why, with **New** and **Close**.
 
 The terminal changes its size when the keyboard opens or closes and when the phone turns.
 

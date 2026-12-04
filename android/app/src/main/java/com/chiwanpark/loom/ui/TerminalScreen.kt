@@ -1,5 +1,6 @@
 package com.chiwanpark.loom.ui
 
+import android.content.ClipboardManager
 import android.graphics.Typeface
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -11,15 +12,10 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -37,8 +33,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFontFamilyResolver
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.chiwanpark.loom.AgentLink
@@ -48,6 +44,10 @@ import com.chiwanpark.loom.TerminalTab
 import com.chiwanpark.loom.core.KeyModifiers
 import com.chiwanpark.loom.core.TerminalKey
 import com.chiwanpark.loom.core.TerminalPlace
+import com.chiwanpark.loom.ui.components.ButtonSize
+import com.chiwanpark.loom.ui.components.ButtonStyle
+import com.chiwanpark.loom.ui.components.IconAction
+import com.chiwanpark.loom.ui.components.LoomButton
 import com.chiwanpark.loom.userMessage
 import kotlinx.coroutines.launch
 
@@ -128,13 +128,11 @@ fun TerminalScreen(
                 if (taking) {
                     CircularProgressIndicator()
                 } else {
-                    Button(onClick = { take(number) }, enabled = connected, modifier = Modifier.padding(top = 12.dp)) {
-                        Text(awayAction(place))
-                    }
+                    LoomButton(awayAction(place), { take(number) }, enabled = connected, modifier = Modifier.padding(top = 12.dp))
                 }
             }
             tab == null -> CenteredMessage("This terminal is closed.") {
-                Button(onClick = ::newTerminal) { Text("New terminal") }
+                LoomButton("New terminal", ::newTerminal, icon = LoomIcons.Plus, modifier = Modifier.padding(top = 12.dp))
             }
             else -> key(tab.number) {
                 TerminalBody(
@@ -172,19 +170,26 @@ private fun ColumnScope.TerminalBody(
     onNew: () -> Unit,
     onClose: () -> Unit,
 ) {
-    var ctrl by remember { mutableStateOf(false) }
-    var alt by remember { mutableStateOf(false) }
+    var sticky by remember { mutableStateOf(StickyModifiers()) }
     var view by remember { mutableStateOf<TerminalView?>(null) }
-    val armed by rememberUpdatedState(KeyModifiers(ctrl = ctrl, alt = alt, shift = false))
+    val armed by rememberUpdatedState(sticky)
 
     fun take(): KeyModifiers {
-        val modifiers = armed
-        ctrl = false
-        alt = false
+        val modifiers = armed.keys
+        sticky = armed.used()
         return modifiers
     }
 
     val terminal = tab.terminal
+    val context = LocalContext.current
+    val clipboard = remember(context) { context.getSystemService(ClipboardManager::class.java) }
+
+    fun paste() {
+        val text = clipboard?.primaryClip?.takeIf { it.itemCount > 0 }
+            ?.getItemAt(0)?.coerceToText(context)?.toString()
+        if (!text.isNullOrEmpty()) terminal.paste(text)
+    }
+
     val dark = isSystemInDarkTheme()
     val colors = MaterialTheme.colorScheme
     val palette = remember(dark, colors) {
@@ -235,100 +240,99 @@ private fun ColumnScope.TerminalBody(
                     if (taking) {
                         CircularProgressIndicator(Modifier.padding(top = 12.dp))
                     } else {
-                        Button(onClick = onTake, modifier = Modifier.padding(top = 12.dp)) { Text(awayAction(away)) }
+                        LoomButton(awayAction(away), onTake, modifier = Modifier.padding(top = 12.dp))
                     }
                 }
             }
         }
     }
     if (frame != null && (frame.exitStatus != null || frame.ended != null)) {
-        Row(
-            Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.secondaryContainer)
-                .padding(horizontal = 12.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                frame.ended ?: "The shell exited with status ${frame.exitStatus}.",
-                modifier = Modifier.weight(1f),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSecondaryContainer,
-            )
-            TextButton(onClick = onNew) { Text("New") }
-            TextButton(onClick = onClose) { Text("Close") }
-        }
+        TerminalEnded(frame.ended ?: "The shell exited with status ${frame.exitStatus}.", onNew, onClose)
     }
     HorizontalDivider()
     ExtraKeys(
-        ctrl = ctrl,
-        alt = alt,
-        onCtrl = { ctrl = !ctrl },
-        onAlt = { alt = !alt },
+        modifiers = sticky,
+        onCtrl = { sticky = sticky.copy(ctrl = sticky.ctrl.tapped()) },
+        onAlt = { sticky = sticky.copy(alt = sticky.alt.tapped()) },
         onKey = { key -> terminal.sendKey(key, take()) },
         onText = { text ->
             val modifiers = take()
             if (modifiers.ctrl || modifiers.alt) terminal.sendKey(TerminalKey.Char(text), modifiers) else terminal.sendText(text)
         },
+        onInterrupt = { terminal.sendKey(TerminalKey.Char("c"), KeyModifiers(ctrl = true, alt = false, shift = false)) },
+        onPaste = ::paste,
         onKeyboard = { view?.showKeyboard() },
     )
 }
 
-/** The keys a phone's keyboard lacks: Esc, Tab, Ctrl and Alt for the next key, arrows, and a few symbols. */
 @Composable
-private fun ExtraKeys(
-    ctrl: Boolean,
-    alt: Boolean,
+fun TerminalEnded(message: String, onNew: () -> Unit, onClose: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.secondaryContainer)
+            .padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            message,
+            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSecondaryContainer,
+        )
+        LoomButton("New", onNew, style = ButtonStyle.Primary, size = ButtonSize.Small)
+        LoomButton("Close", onClose, style = ButtonStyle.Outline, size = ButtonSize.Small)
+    }
+}
+
+/**
+ * The keys a phone's keyboard lacks: Esc, Tab, Ctrl and Alt (tap once for the
+ * next key, twice to lock), Ctrl+C, arrows that repeat while held, and a few
+ * symbols, with Paste and the keyboard at the end.
+ */
+@Composable
+fun ExtraKeys(
+    modifiers: StickyModifiers,
     onCtrl: () -> Unit,
     onAlt: () -> Unit,
     onKey: (TerminalKey) -> Unit,
     onText: (String) -> Unit,
+    onInterrupt: () -> Unit,
+    onPaste: () -> Unit,
     onKeyboard: () -> Unit,
 ) {
     Row(
         Modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surfaceContainer)
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 4.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+            .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        ExtraKey("Esc") { onKey(TerminalKey.Escape) }
-        ExtraKey("Tab") { onKey(TerminalKey.Tab) }
-        ExtraKey("Ctrl", on = ctrl, onClick = onCtrl)
-        ExtraKey("Alt", on = alt, onClick = onAlt)
-        ExtraKey("←") { onKey(TerminalKey.Left) }
-        ExtraKey("↓") { onKey(TerminalKey.Down) }
-        ExtraKey("↑") { onKey(TerminalKey.Up) }
-        ExtraKey("→") { onKey(TerminalKey.Right) }
-        ExtraKey("Home") { onKey(TerminalKey.Home) }
-        ExtraKey("End") { onKey(TerminalKey.End) }
-        ExtraKey("PgUp") { onKey(TerminalKey.PageUp) }
-        ExtraKey("PgDn") { onKey(TerminalKey.PageDown) }
-        for (symbol in listOf("|", "~", "/", "-", "_", "`")) {
-            ExtraKey(symbol) { onText(symbol) }
+        Row(
+            Modifier
+                .weight(1f)
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ExtraKey("Esc") { onKey(TerminalKey.Escape) }
+            ExtraKey("Tab") { onKey(TerminalKey.Tab) }
+            StickyKey("Ctrl", modifiers.ctrl, onCtrl)
+            StickyKey("Alt", modifiers.alt, onAlt)
+            ExtraKey("^C", description = "Control C", onClick = onInterrupt)
+            ExtraKey("←", description = "Left", repeat = true) { onKey(TerminalKey.Left) }
+            ExtraKey("↓", description = "Down", repeat = true) { onKey(TerminalKey.Down) }
+            ExtraKey("↑", description = "Up", repeat = true) { onKey(TerminalKey.Up) }
+            ExtraKey("→", description = "Right", repeat = true) { onKey(TerminalKey.Right) }
+            ExtraKey("Home") { onKey(TerminalKey.Home) }
+            ExtraKey("End") { onKey(TerminalKey.End) }
+            ExtraKey("PgUp", description = "Page up", repeat = true) { onKey(TerminalKey.PageUp) }
+            ExtraKey("PgDn", description = "Page down", repeat = true) { onKey(TerminalKey.PageDown) }
+            for (symbol in listOf("|", "~", "/", "-", "_", "`")) {
+                ExtraKey(symbol) { onText(symbol) }
+            }
         }
-        IconButton(onClick = onKeyboard, modifier = Modifier.height(36.dp)) {
-            LoomIcon(LoomIcons.Keyboard, "Show the keyboard", size = 20.dp)
-        }
-    }
-}
-
-@Composable
-private fun ExtraKey(label: String, on: Boolean = false, onClick: () -> Unit) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(6.dp),
-        color = if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest,
-        contentColor = if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-        modifier = Modifier.height(36.dp).widthIn(min = 40.dp),
-    ) {
-        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp)) {
-            Text(
-                label,
-                fontFamily = LoomFonts.code,
-                fontWeight = if (on) FontWeight.Bold else FontWeight.Normal,
-                style = MaterialTheme.typography.labelLarge,
-            )
-        }
+        IconAction(LoomIcons.ClipboardPaste, "Paste", onPaste, size = 44.dp)
+        IconAction(LoomIcons.Keyboard, "Show the keyboard", onKeyboard, size = 44.dp)
     }
 }

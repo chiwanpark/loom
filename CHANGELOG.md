@@ -17,6 +17,7 @@ All notable changes to Loom are listed here, newest first. Versions follow [Sema
 - **"Needs you" on the Android start screen.** The sessions that wait for approval, and the completed sessions that you did not see yet, show first on the start screen. Tap one to open it. In a codespace, tap the title in the top bar to change to a different session or terminal, or to start one. This list replaces the row of tabs. See [Codespaces](doc/android.md#codespaces) and [Sessions](doc/android.md#sessions).
 - **Buttons on Android notifications.** A notification of a tool call has **Allow** and **Deny**, and a notification of a complete or failed turn has **Reply**. Each button asks you to unlock the phone first. See [Notifications](doc/android.md#notifications).
 - **Review changes on Android.** The Changes panel shows the number of changed files and lines. In a diff, swipe to the side or use the arrows at the bottom to go to the next file. See [Changes and files](doc/android.md#changes-and-files).
+- **Better terminal keys on Android.** The key row has Ctrl+C and Paste. Ctrl and Alt can lock, and the arrow keys repeat while you hold them. See [Terminal](doc/android.md#terminal).
 
 ### Changes
 

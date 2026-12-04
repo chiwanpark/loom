@@ -166,3 +166,25 @@ fun PanelChipsLight() = PreviewTheme(dark = false) {
         DiffNavigator(page = 2, count = 7, onPage = {})
     }
 }
+
+@Composable
+private fun TerminalControls() {
+    Column(Modifier.background(MaterialTheme.colorScheme.surface)) {
+        Box(Modifier.weight(1f))
+        TerminalEnded("The shell exited with status 0.", onNew = {}, onClose = {})
+        ExtraKeys(
+            modifiers = StickyModifiers(ctrl = Sticky.ONCE, alt = Sticky.LOCKED),
+            onCtrl = {}, onAlt = {}, onKey = {}, onText = {}, onInterrupt = {}, onPaste = {}, onKeyboard = {},
+        )
+    }
+}
+
+@PreviewTest
+@Preview(name = "Terminal keys", widthDp = 392, heightDp = 160, showBackground = true)
+@Composable
+fun TerminalKeysLight() = PreviewTheme(dark = false) { TerminalControls() }
+
+@PreviewTest
+@Preview(name = "Terminal keys dark", widthDp = 392, heightDp = 160, showBackground = true)
+@Composable
+fun TerminalKeysDark() = PreviewTheme(dark = true) { TerminalControls() }
