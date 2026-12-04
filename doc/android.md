@@ -314,6 +314,15 @@ If you build the app with a Firebase project, it shows a notification in these c
 
 Tap a notification to open the session. The app does not show notifications for the session on the screen. Each type of notification has its own channel in the notification settings of the system.
 
+A notification also has buttons. Each button asks you to unlock the phone first.
+
+- **Allow** and **Deny** on a tool call that waits for approval. They allow or deny only this call.
+- **Reply** on a complete or failed turn. Type a message and send it. If a turn runs, the message waits in the queue.
+
+The app connects to the agent to do the action. If the action is complete, the notification goes away. If the app cannot do it in 20 seconds, the notification tells you why. Tap it to open the session.
+
+A notification of a tool call from an earlier agent has no **Allow** and **Deny** buttons. To get them, update the agent with **Update agent…**.
+
 When the app connects to a paired oracle, it tells the oracle where to send notifications. The agents of the codespaces encrypt each notification with the keys from the pairing. Then they send it to the relay of the oracle, which sends it through Firebase Cloud Messaging. Thus, Google sees only encrypted data.
 
 ## Fonts

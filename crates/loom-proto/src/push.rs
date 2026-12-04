@@ -5,10 +5,11 @@
 use serde::{Deserialize, Serialize};
 
 use crate::api::InstanceId;
-use crate::session::SessionId;
+use crate::codec::CodecError;
+use crate::session::{SessionId, ToolCallId};
 
 /// The version of [`PushNotice`] agents send.
-pub const PUSH_NOTICE_VERSION: u16 = 1;
+pub const PUSH_NOTICE_VERSION: u16 = 2;
 /// The most characters of each text a notice carries; push services limit
 /// the size of a message to a few kilobytes.
 pub const MAX_PUSH_TEXT: usize = 300;
@@ -35,6 +36,36 @@ pub struct PushNotice {
     pub detail: Option<String>,
     /// Seconds since the Unix epoch.
     pub at: u64,
+    pub call: Option<ToolCallId>,
+}
+
+#[derive(Deserialize)]
+struct PushNoticeV1 {
+    version: u16,
+    instance: InstanceId,
+    workspace: String,
+    session: SessionId,
+    title: Option<String>,
+    kind: PushKind,
+    detail: Option<String>,
+    at: u64,
+}
+
+pub fn decode_push(bytes: &[u8]) -> Result<PushNotice, CodecError> {
+    crate::decode(bytes).or_else(|error| {
+        let old: PushNoticeV1 = crate::decode(bytes).map_err(|_| error)?;
+        Ok(PushNotice {
+            version: old.version,
+            instance: old.instance,
+            workspace: old.workspace,
+            session: old.session,
+            title: old.title,
+            kind: old.kind,
+            detail: old.detail,
+            at: old.at,
+            call: None,
+        })
+    })
 }
 
 /// `text` cut to [`MAX_PUSH_TEXT`] characters, with an ellipsis when cut.
@@ -62,10 +93,42 @@ mod tests {
             kind: PushKind::Approval,
             detail: Some(push_text(&"한".repeat(400))),
             at: 1,
+            call: Some("c".repeat(64)),
         };
         let bytes = encode(&notice).unwrap();
         assert!(bytes.len() < 2048, "{} bytes", bytes.len());
         assert_eq!(decode::<PushNotice>(&bytes).unwrap(), notice);
+        assert_eq!(decode_push(&bytes).unwrap(), notice);
+    }
+
+    #[derive(Serialize)]
+    struct OldNotice {
+        version: u16,
+        instance: InstanceId,
+        workspace: String,
+        session: SessionId,
+        title: Option<String>,
+        kind: PushKind,
+        detail: Option<String>,
+        at: u64,
+    }
+
+    #[test]
+    fn notices_of_version_1_still_decode() {
+        let bytes = encode(&OldNotice {
+            version: 1,
+            instance: InstanceId("i".into()),
+            workspace: "/w".into(),
+            session: SessionId("s".into()),
+            title: None,
+            kind: PushKind::Approval,
+            detail: Some("shell: ls".into()),
+            at: 7,
+        })
+        .unwrap();
+        let notice = decode_push(&bytes).unwrap();
+        assert_eq!((notice.version, notice.at, notice.call), (1, 7, None));
+        assert_eq!(notice.detail.as_deref(), Some("shell: ls"));
     }
 
     #[test]

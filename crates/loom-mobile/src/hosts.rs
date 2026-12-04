@@ -178,8 +178,7 @@ impl Loom {
             .map_err(|_| LoomError::invalid("a malformed notification"))?;
         let plaintext = loom_crypto::open_push(&self.identity, &host_key, &sealed)
             .map_err(|_| LoomError::invalid("a notification that this device cannot open"))?;
-        let notice: loom_client::proto::push::PushNotice = loom_client::proto::decode(&plaintext)
-            .map_err(|_| {
+        let notice = loom_client::proto::push::decode_push(&plaintext).map_err(|_| {
             LoomError::invalid("a notification of a version this app does not know")
         })?;
         let mut notice = PushNotice::of(&key.oracle, notice);
@@ -386,6 +385,7 @@ mod tests {
             kind: Kind::Finished,
             detail: None,
             at: 5,
+            call: None,
         };
         let plaintext = loom_client::proto::encode(&notice).unwrap();
         let sealed =

@@ -957,9 +957,11 @@ async fn a_phone_is_told_about_approvals_and_ended_turns() {
             kind: PushKind::Approval,
             detail: Some("write: out.txt".into()),
             at: notice.at,
+            call_id: notice.call_id.clone(),
         }
     );
     assert!(notice.at > 0);
+    assert!(notice.call_id.is_some());
     // Only the paired phone opens it, and only as the host's.
     let stranger_dir = tempfile::tempdir().unwrap();
     let stranger = Loom::new(stranger_dir.path().to_string_lossy().into_owned()).unwrap();

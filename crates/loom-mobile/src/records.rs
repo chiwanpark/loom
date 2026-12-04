@@ -187,6 +187,7 @@ pub struct PushNotice {
     pub detail: Option<String>,
     /// Seconds since the Unix epoch.
     pub at: u64,
+    pub call_id: Option<String>,
 }
 
 impl PushNotice {
@@ -201,6 +202,7 @@ impl PushNotice {
             kind: notice.kind.into(),
             detail: notice.detail,
             at: notice.at,
+            call_id: notice.call,
         }
     }
 }
