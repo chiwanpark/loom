@@ -126,8 +126,11 @@ fun LoomTopBar(
                 IconButton(onClick = onBack) { LoomIcon(LoomIcons.Back, "Back") }
             } else {
                 // Where the back button would be, so the title lines up as on the other screens.
-                Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-                    Image(painterResource(R.drawable.logo), "Loom logo", Modifier.size(32.dp))
+                Box(
+                    Modifier.size(48.dp).padding(start = LoomSpacing.edge - 4.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    Image(painterResource(R.drawable.logo), "Loom logo", Modifier.size(28.dp))
                 }
             }
         },
@@ -281,7 +284,7 @@ fun CompactListItem(
     trailingContent: (@Composable () -> Unit)? = null,
 ) {
     Row(
-        modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+        modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = LoomSpacing.edge, end = 4.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -404,7 +407,7 @@ fun LinkBanner(state: LinkState, onRetry: () -> Unit) {
             .background(
                 if (error) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.secondaryContainer,
             )
-            .padding(horizontal = 12.dp, vertical = 4.dp),
+            .padding(start = LoomSpacing.edge, end = if (error) 4.dp else LoomSpacing.edge, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {

@@ -163,7 +163,7 @@ fun Composer(
     Column(
         Modifier
             .fillMaxWidth()
-            .padding(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 8.dp),
+            .padding(start = LoomSpacing.chatEdge, end = LoomSpacing.chatEdge, top = 4.dp, bottom = 8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         if (enabled && suggestions.isNotEmpty()) {
@@ -183,7 +183,7 @@ fun Composer(
                     onCtrlEnter = { send(if (busy) Delivery.STEER else Delivery.QUEUE) },
                 )
                 Row(
-                    Modifier.fillMaxWidth().padding(start = 4.dp, end = 6.dp, bottom = 6.dp),
+                    Modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp, bottom = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
@@ -462,7 +462,7 @@ private fun policyIcon(policy: Policy): Int = when (policy) {
 fun WaitingMessages(messages: List<WaitingMessage>, enabled: Boolean, onTakeBack: (ULong) -> Unit) {
     if (messages.isEmpty()) return
     Column(
-        Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+        Modifier.fillMaxWidth().padding(horizontal = LoomSpacing.chatEdge, vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         for (message in messages) {
@@ -474,7 +474,7 @@ fun WaitingMessages(messages: List<WaitingMessage>, enabled: Boolean, onTakeBack
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Row(
-                    Modifier.padding(start = 10.dp, end = 2.dp),
+                    Modifier.padding(start = LoomSpacing.inset, end = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {

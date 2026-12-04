@@ -21,6 +21,9 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.android.tools.screenshot.PreviewTest
 import com.chiwanpark.loom.core.CodespaceSession
+import com.chiwanpark.loom.core.Codespace
+import com.chiwanpark.loom.core.CodespaceActivity
+import com.chiwanpark.loom.core.CodespaceStatus
 import com.chiwanpark.loom.core.Reasoning
 import com.chiwanpark.loom.core.SessionStatus
 import com.chiwanpark.loom.core.SessionSummary
@@ -55,19 +58,45 @@ private val previewAge: (ULong) -> String = { then ->
     }
 }
 
+private fun codespace(id: String, branch: String, activity: CodespaceActivity?) = Codespace(
+    id = id,
+    workspace = "loom",
+    host = "devbox",
+    preset = null,
+    status = CodespaceStatus.READY,
+    state = "Ready",
+    branch = branch,
+    cpus = 4u,
+    memory = "8 GiB",
+    step = null,
+    error = null,
+    sessions = 1u,
+    title = branch,
+    detail = "1 session · 4 CPUs · 8 GiB",
+    activity = activity,
+    instance = "agent-$id",
+    repositories = emptyList(),
+    createdAt = 0u,
+    stoppable = true,
+    stopAt = null,
+    deleteAt = null,
+)
+
 @Composable
 private fun Home() {
     Column(Modifier.fillMaxSize()) {
         LoomTopBar("Loom")
         LazyColumn(Modifier.fillMaxSize()) {
             inboxItems(sampleInbox, showOracle = false, age = previewAge, onOpen = {})
-            item {
-                Text(
-                    "loom",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(start = 12.dp, top = 14.dp, bottom = 4.dp),
-                )
+            item { GroupHeader("loom") }
+            for ((id, branch, activity) in listOf(
+                Triple("a", "fix/shell", CodespaceActivity.NEEDS_APPROVAL),
+                Triple("b", "feature/jobs", CodespaceActivity.COMPLETED),
+            )) {
+                item {
+                    CodespaceRow(codespace(id, branch, activity), branch, null, 0, {}, {}, {}, {}, {}, {})
+                    HorizontalDivider()
+                }
             }
         }
     }

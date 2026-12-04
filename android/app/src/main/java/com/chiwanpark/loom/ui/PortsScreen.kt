@@ -117,7 +117,7 @@ fun PortsPanel(link: AgentLink, snackbar: SnackbarHostState) {
         LazyColumn(Modifier.fillMaxSize()) {
             item(key = "add") {
                 Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                    Modifier.fillMaxWidth().padding(horizontal = LoomSpacing.edge, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {

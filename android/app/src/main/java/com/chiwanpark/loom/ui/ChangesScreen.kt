@@ -110,7 +110,7 @@ fun ChangesPanel(app: LoomApplication, link: AgentLink, session: String?) {
                                         repository,
                                         style = MaterialTheme.typography.titleSmall,
                                         color = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 2.dp),
+                                        modifier = Modifier.padding(start = LoomSpacing.edge, end = LoomSpacing.edge, top = 10.dp, bottom = 2.dp),
                                     )
                                 }
                             }
@@ -176,7 +176,7 @@ data class ChangeTotals(val files: Int, val added: UInt, val removed: UInt, val 
 @Composable
 fun ChangeSummary(totals: ChangeTotals) {
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+        Modifier.fillMaxWidth().padding(horizontal = LoomSpacing.edge, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -191,7 +191,7 @@ private fun Truncated(text: String) {
         text,
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(12.dp),
+        modifier = Modifier.padding(horizontal = LoomSpacing.edge, vertical = 12.dp),
     )
 }
 
@@ -378,7 +378,7 @@ private fun DiffPage(app: LoomApplication, link: AgentLink, target: DiffTarget, 
     Column(Modifier.fillMaxSize()) {
         LoadedContent(diff, onRetry = onRetry) { view ->
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
+                Modifier.fillMaxWidth().padding(horizontal = LoomSpacing.edge, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {

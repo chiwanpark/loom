@@ -431,7 +431,7 @@ internal fun ConversationSkeleton() {
     Column(
         Modifier
             .fillMaxSize()
-            .padding(horizontal = 12.dp, vertical = 16.dp)
+            .padding(horizontal = LoomSpacing.chatEdge, vertical = 16.dp)
             .graphicsLayer { this.alpha = alpha }
             .semantics { contentDescription = "Loading the conversation" },
         verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Bottom),
@@ -512,7 +512,7 @@ internal fun Messages(
             state = listState,
             reverseLayout = true,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = LoomSpacing.chatEdge, vertical = 6.dp),
             verticalArrangement = Arrangement.Bottom,
         ) {
             statusRow(conversation)?.let { row ->
@@ -640,7 +640,7 @@ private fun answerStreams(conversation: ConversationState): Boolean {
 @Composable
 private fun ActivityRow(label: String) {
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp),
+        Modifier.fillMaxWidth().padding(horizontal = LoomSpacing.inset, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -736,7 +736,7 @@ private fun BlockContent(
                 .fillMaxWidth()
                 .then(if (onToggle != null) Modifier.clickable(onClick = onToggle) else Modifier)
                 .heightIn(min = 36.dp)
-                .padding(horizontal = 12.dp, vertical = 6.dp),
+                .padding(horizontal = LoomSpacing.inset, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -899,7 +899,7 @@ private fun AssistantMessage(item: ConversationItem.Assistant) {
                     content = item.text,
                     typography = answerTypography(),
                     components = answerComponents,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
         }
@@ -1286,7 +1286,7 @@ private fun Notice(item: ConversationItem.Notice) {
         modifier = Modifier.fillMaxWidth().heightIn(min = 30.dp),
     ) {
         Row(
-            Modifier.padding(start = 10.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
+            Modifier.padding(start = LoomSpacing.inset, end = LoomSpacing.inset, top = 6.dp, bottom = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             LoomIcon(icon, null, Modifier.padding(top = 2.dp), size = 14.dp)

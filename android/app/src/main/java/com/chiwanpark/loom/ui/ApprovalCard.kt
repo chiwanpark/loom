@@ -55,7 +55,7 @@ fun ApprovalCard(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 4.dp)
+            .padding(horizontal = LoomSpacing.chatEdge, vertical = 4.dp)
             .semantics { liveRegion = LiveRegionMode.Polite },
         shape = LoomShapes.large,
         color = LoomColors.attentionContainer,
@@ -63,7 +63,7 @@ fun ApprovalCard(
         border = BorderStroke(1.dp, LoomColors.attention.copy(alpha = 0.5f)),
     ) {
         Column(
-            Modifier.animateContentSize().padding(12.dp),
+            Modifier.animateContentSize().padding(LoomSpacing.inset),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(
