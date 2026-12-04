@@ -30,7 +30,7 @@ The dialog does not show `hosts` and `host_colors`. Pair and remove oracles in t
 | `ctrl-shift-m` | Select the model |
 | `` ctrl-` `` | New terminal |
 | `ctrl-b` | Show or hide the Codespaces panel |
-| `ctrl-shift-b` / `ctrl-shift-n` / `ctrl-shift-t` | Codespaces panel / notes of the agent / tasks of the session |
+| `ctrl-shift-b` / `ctrl-shift-n` / `ctrl-shift-t` | Codespaces panel / Notes tab of the agent / tasks of the session |
 | `enter` / `ctrl-enter` during a turn | Queue the message for the next turn / steer the running turn with it |
 | `/` at the start of the message box | Show the [slash commands](sessions.md#slash-commands). `up` / `down` select a command, `enter` runs it, `tab` adds an argument, and `escape` closes the list. |
 | `alt-left` / `alt-right` (or `ctrl-left` / `ctrl-right`) in the message box | Move the cursor to the previous / next word. Add `shift` to select. |
@@ -85,7 +85,7 @@ Earlier versions gave the color to the oracle, for example `devbox: '#3b82f6'`. 
 
 ### Tabs of a codespace
 
-Each codespace has one group of tabs: a tab for each open session, and the tabs of its terminals, files, and diffs. When you open a codespace, each session that is not archived gets a tab. When a session starts on a different client, it gets a tab too, but the focus does not move to it.
+Each codespace has one group of tabs: a tab for each open session, and the tabs of its terminals, files, diffs, and [notes](sessions.md#notes-and-tasks-tabs). When you open a codespace, each session that is not archived gets a tab. When a session starts on a different client, it gets a tab too, but the focus does not move to it.
 
 The icon of a session tab shows what the session does. The Changes, Tasks, and status bar items follow the session tab that is active, or the session tab that was active last.
 
@@ -93,7 +93,7 @@ The status bar shows the model, the reasoning effort, the policy action, and the
 
 After the first response, the status bar also shows the context and the tokens that the session used. The context shows the tokens after the last response and the context window of the model, for example **48K / 1M**. Before the agent tells the context window, it shows only the tokens.
 
-The **+** button of a pane opens a menu with **New session** and **New terminal**. The context menu of a session tab has **Rename…**, **System prompt**, and **Archive**.
+The **+** button of a pane opens a menu with **New session**, **New terminal**, and **Notes**. The context menu of a session tab has **Rename…**, **System prompt**, and **Archive**.
 
 Closing the tab of a session archives the session on the agent, and all clients close its tab. An empty session is deleted instead. To open an archived session again, see [Resume a session](#resume-a-session).
 

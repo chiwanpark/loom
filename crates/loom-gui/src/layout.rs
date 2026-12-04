@@ -127,6 +127,7 @@ pub enum SavedTab {
     SystemPrompt {
         session: String,
     },
+    Notes,
 }
 
 pub fn path(state_dir: &Path) -> PathBuf {
@@ -281,6 +282,7 @@ mod tests {
                     SavedTab::File {
                         path: "src/main.rs".into(),
                     },
+                    SavedTab::Notes,
                 ],
                 1,
             )),
