@@ -170,14 +170,12 @@ fun LazyListScope.codespaceItems(
 ) {
     val manyOracles = oracles.size > 1
     val all = oracles.flatMap { oracle -> oracle.lists?.codespaces.orEmpty().map { oracle to it } }
-    val (waiting, others) = all.partition { it.second.activity == CodespaceActivity.NEEDS_APPROVAL }
 
-    fun LazyListScope.row(key: String, oracle: OracleLink, codespace: Codespace, title: String, showOracle: Boolean) {
+    fun LazyListScope.row(key: String, oracle: OracleLink, codespace: Codespace, title: String) {
         item(key = key) {
             CodespaceRow(
                 codespace,
                 title = title,
-                oracle = oracle.host.takeIf { showOracle },
                 hostColor = hostColors[oracle.host]?.get(codespace.host),
                 runningJobs = app.links.all
                     .firstOrNull { it.host == oracle.host && it.instance == codespace.instance }
@@ -200,35 +198,28 @@ fun LazyListScope.codespaceItems(
         }
     }
 
-    if (waiting.isNotEmpty()) {
-        item(key = "group/approval") { GroupHeader("Needs approval", warning = true) }
-        for ((oracle, codespace) in waiting) {
-            row("approval/${oracle.host}/${codespace.id}", oracle, codespace, codespaceTitle(codespace), manyOracles)
-        }
-    }
-    for ((group, entries) in others.groupBy { (oracle, codespace) -> oracle.host to codespace.workspace }) {
+    for ((group, entries) in all.groupBy { (oracle, codespace) -> oracle.host to codespace.workspace }) {
         val (host, workspace) = group
         item(key = "group/$host/$workspace") {
             GroupHeader(if (manyOracles) "$workspace · $host" else workspace)
         }
         for ((oracle, codespace) in entries) {
-            row("codespace/${oracle.host}/${codespace.id}", oracle, codespace, codespace.branch, showOracle = false)
+            row("codespace/${oracle.host}/${codespace.id}", oracle, codespace, codespace.branch)
         }
     }
 }
 
 @Composable
-private fun GroupHeader(text: String, warning: Boolean = false) {
+private fun GroupHeader(text: String) {
     Row(
         Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 14.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        if (warning) LoomIcon(LoomIcons.TriangleAlert, null, size = 16.dp, tint = LoomColors.warning)
         Text(
             text,
             style = MaterialTheme.typography.titleSmall,
-            color = if (warning) LoomColors.warning else MaterialTheme.colorScheme.primary,
+            color = MaterialTheme.colorScheme.primary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -239,7 +230,6 @@ private fun GroupHeader(text: String, warning: Boolean = false) {
 private fun CodespaceRow(
     codespace: Codespace,
     title: String,
-    oracle: String?,
     hostColor: Color?,
     runningJobs: Int,
     onOpen: () -> Unit,
@@ -277,7 +267,6 @@ private fun CodespaceRow(
             val now = System.currentTimeMillis() / 1000
             val deletion = codespace.deleteAt?.let { " · deleted ${inTime(now.toULong(), it)}" }.orEmpty()
             val text = buildAnnotatedString {
-                if (oracle != null) append("$oracle · ")
                 val start = length
                 append(codespace.host)
                 if (hostColor != null) addStyle(SpanStyle(color = hostColor), start, length)

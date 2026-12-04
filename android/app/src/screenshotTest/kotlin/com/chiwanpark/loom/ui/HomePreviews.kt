@@ -1,0 +1,158 @@
+package com.chiwanpark.loom.ui
+
+import android.content.res.Configuration
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
+import com.android.tools.screenshot.PreviewTest
+import com.chiwanpark.loom.core.CodespaceSession
+import com.chiwanpark.loom.core.Reasoning
+import com.chiwanpark.loom.core.SessionStatus
+import com.chiwanpark.loom.core.SessionSummary
+import com.chiwanpark.loom.ui.components.SheetHandle
+
+private fun summary(id: String, title: String, status: SessionStatus, model: String = "anthropic/claude-opus-4-5") =
+    SessionSummary(id, title, model, Reasoning.HIGH, status, false, 0u)
+
+private fun codespaceSession(
+    id: String,
+    title: String,
+    status: SessionStatus,
+    workspace: String,
+    branch: String,
+    updatedAt: ULong,
+) = CodespaceSession("cs-$id", workspace, branch, "agent-$id", summary(id, title, status), updatedAt)
+
+private val sampleInbox = inboxEntries(
+    listOf(
+        "home" to codespaceSession("a", "Fix the flaky shell test", SessionStatus.WAITING_APPROVAL, "loom", "fix/shell", 900u),
+        "home" to codespaceSession("b", "Add the jobs panel", SessionStatus.COMPLETED, "loom", "feature/jobs", 600u),
+        "home" to codespaceSession("c", "Update the docs for the inbox", SessionStatus.COMPLETED, "site", "docs/inbox", 100u),
+    ),
+)
+
+private val previewAge: (ULong) -> String = { then ->
+    when (val minutes = (1000u - then) / 60u) {
+        0uL -> "just now"
+        else -> "$minutes min ago"
+    }
+}
+
+@Composable
+private fun Home() {
+    Column(Modifier.fillMaxSize()) {
+        LoomTopBar("Loom")
+        LazyColumn(Modifier.fillMaxSize()) {
+            inboxItems(sampleInbox, showOracle = false, age = previewAge, onOpen = {})
+            item {
+                Text(
+                    "loom",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(start = 12.dp, top = 14.dp, bottom = 4.dp),
+                )
+            }
+        }
+    }
+}
+
+@PreviewTest
+@Preview(name = "Home, light", widthDp = 392, heightDp = 560, showBackground = true)
+@Composable
+fun HomeLight() = PreviewTheme(dark = false) { Home() }
+
+@PreviewTest
+@Preview(
+    name = "Home, dark",
+    widthDp = 392,
+    heightDp = 560,
+    showBackground = true,
+    uiMode = Configuration.UI_MODE_NIGHT_YES,
+)
+@Composable
+fun HomeDark() = PreviewTheme(dark = true) { Home() }
+
+@Composable
+private fun SwitcherOverCodespace() {
+    Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize()) {
+            LoomTopBar(
+                "Fix the flaky shell test",
+                subtitle = "loom · fix/shell",
+                onBack = {},
+                onTitle = {},
+                titleBadge = true,
+            )
+            HorizontalDivider()
+        }
+        Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = 0.32f)))
+        Surface(
+            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+        ) {
+            Column(Modifier.padding(bottom = 12.dp)) {
+                SheetHandle()
+                SwitcherContent(
+                    title = "loom · fix/shell",
+                    subtitle = "home · server-1",
+                    sessions = listOf(
+                        summary("a", "Fix the flaky shell test", SessionStatus.IDLE),
+                        summary("b", "Add the jobs panel", SessionStatus.WAITING_APPROVAL, "openai/gpt-5.1-codex"),
+                        summary("c", "Profile the relay", SessionStatus.RUNNING_TOOL),
+                    ),
+                    terminals = listOf(SwitcherTerminal(1, "cargo test")),
+                    selectedSession = "a",
+                    selectedTerminal = null,
+                    onSession = {},
+                    onTerminal = {},
+                    onArchive = {},
+                    onNewSession = {},
+                    onNewTerminal = {},
+                    onResume = {},
+                )
+            }
+        }
+    }
+}
+
+@PreviewTest
+@Preview(name = "Session switcher, light", widthDp = 392, heightDp = 860, showBackground = true)
+@Composable
+fun SessionSwitcherLight() = PreviewTheme(dark = false) { SwitcherOverCodespace() }
+
+@PreviewTest
+@Preview(
+    name = "Session switcher, dark",
+    widthDp = 392,
+    heightDp = 860,
+    showBackground = true,
+    uiMode = Configuration.UI_MODE_NIGHT_YES,
+)
+@Composable
+fun SessionSwitcherDark() = PreviewTheme(dark = true) { SwitcherOverCodespace() }
+
+@PreviewTest
+@Preview(name = "Panel chips", widthDp = 392, heightDp = 120, showBackground = true)
+@Composable
+fun PanelChipsLight() = PreviewTheme(dark = false) {
+    Column(Modifier.background(MaterialTheme.colorScheme.surfaceContainerLow)) {
+        SheetHandle()
+        PanelChips(CodespacePanel.CHANGES, running = 2, onPanel = {})
+    }
+}

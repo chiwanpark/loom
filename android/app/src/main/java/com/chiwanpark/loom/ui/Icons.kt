@@ -35,6 +35,7 @@ object LoomIcons {
     val CheckCheck = Lucide.drawable.lucide_ic_check_check
     val ChevronRight = Lucide.drawable.lucide_ic_chevron_right
     val ChevronsUp = Lucide.drawable.lucide_ic_chevrons_up
+    val ChevronsUpDown = Lucide.drawable.lucide_ic_chevrons_up_down
     val Circle = Lucide.drawable.lucide_ic_circle
     val CircleCheck = Lucide.drawable.lucide_ic_circle_check
     val CircleDot = Lucide.drawable.lucide_ic_circle_dot
@@ -75,6 +76,7 @@ object LoomIcons {
     val Lock = Lucide.drawable.lucide_ic_lock
     val MessageSquareCode = Lucide.drawable.lucide_ic_message_square_code
     val MessageSquareOff = Lucide.drawable.lucide_ic_message_square_off
+    val MessageSquarePlus = Lucide.drawable.lucide_ic_message_square_plus
     val More = Lucide.drawable.lucide_ic_ellipsis_vertical
     val Notes = Lucide.drawable.lucide_ic_notebook_pen
     val Palette = Lucide.drawable.lucide_ic_palette

@@ -1,5 +1,7 @@
 package com.chiwanpark.loom.ui
 
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -12,13 +14,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -27,10 +29,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.chiwanpark.loom.AgentLink
 import com.chiwanpark.loom.LoomApplication
+import com.chiwanpark.loom.ui.components.LoomChip
+import com.chiwanpark.loom.ui.components.SheetHandle
 
 enum class CodespacePanel(val label: String, val icon: Int) {
     CHANGES("Changes", LoomIcons.GitCompare),
@@ -62,21 +68,15 @@ fun PanelSheet(
     LaunchedEffect(typing) {
         if (typing) sheet.expand()
     }
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheet,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        dragHandle = { SheetHandle() },
+    ) {
         Box(Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize()) {
-                PrimaryScrollableTabRow(selectedTabIndex = panel.ordinal, edgePadding = 0.dp) {
-                    for (entry in CodespacePanel.entries) {
-                        val running = if (entry == CodespacePanel.JOBS) link.runningJobs() else 0
-                        Tab(
-                            selected = entry == panel,
-                            onClick = { onPanel(entry) },
-                            text = {
-                                Text(if (running > 0) "${entry.label} $running" else entry.label, maxLines = 1)
-                            },
-                        )
-                    }
-                }
+                PanelChips(panel, running = link.runningJobs(), onPanel = onPanel)
                 LinkBanner(link.state, onRetry = link::retryNow)
                 Box(Modifier.weight(1f).fillMaxWidth()) {
                     val key = when (panel) {
@@ -96,6 +96,32 @@ fun PanelSheet(
                 }
             }
             SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
+        }
+    }
+}
+
+@Composable
+fun PanelChips(panel: CodespacePanel, running: Int, onPanel: (CodespacePanel) -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .selectableGroup()
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        for (entry in CodespacePanel.entries) {
+            val selected = entry == panel
+            val count = if (entry == CodespacePanel.JOBS && running > 0) " $running" else ""
+            LoomChip(
+                entry.label + count,
+                icon = entry.icon,
+                onClick = { onPanel(entry) },
+                container = if (selected) scheme.secondaryContainer else scheme.surfaceContainerHigh,
+                content = if (selected) scheme.onSecondaryContainer else scheme.onSurfaceVariant,
+                modifier = Modifier.heightIn(min = 36.dp).semantics { this.selected = selected },
+            )
         }
     }
 }
