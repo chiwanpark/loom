@@ -1,7 +1,5 @@
 package com.chiwanpark.loom.ui
 
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -14,8 +12,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -29,13 +25,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.chiwanpark.loom.AgentLink
 import com.chiwanpark.loom.LoomApplication
-import com.chiwanpark.loom.ui.components.LoomChip
+import com.chiwanpark.loom.ui.components.Choice
+import com.chiwanpark.loom.ui.components.ChoiceChips
 import com.chiwanpark.loom.ui.components.SheetHandle
 
 enum class CodespacePanel(val label: String, val icon: Int) {
@@ -102,28 +97,15 @@ fun PanelSheet(
 
 @Composable
 fun PanelChips(panel: CodespacePanel, running: Int, onPanel: (CodespacePanel) -> Unit) {
-    val scheme = MaterialTheme.colorScheme
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .selectableGroup()
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        for (entry in CodespacePanel.entries) {
-            val selected = entry == panel
+    val entries = CodespacePanel.entries
+    ChoiceChips(
+        entries.map { entry ->
             val count = if (entry == CodespacePanel.JOBS && running > 0) " $running" else ""
-            LoomChip(
-                entry.label + count,
-                icon = entry.icon,
-                onClick = { onPanel(entry) },
-                container = if (selected) scheme.secondaryContainer else scheme.surfaceContainerHigh,
-                content = if (selected) scheme.onSecondaryContainer else scheme.onSurfaceVariant,
-                modifier = Modifier.heightIn(min = 36.dp).semantics { this.selected = selected },
-            )
-        }
-    }
+            Choice(entry.label + count, entry.icon)
+        },
+        selected = panel.ordinal,
+        onSelect = { onPanel(entries[it]) },
+    )
 }
 
 @Composable

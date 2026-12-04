@@ -230,9 +230,13 @@ The panels show in a sheet at the bottom of the screen. The sheet covers the low
 ### Changes and files
 
 - **Changes** shows the changes in the workspace of the agent, as the Changes panel of the desktop client does.
-  - The first tab shows the uncommitted changes in git. A robot mark shows the files that the session also changed.
-  - The second tab shows the files that the session changed with its tool calls.
+  - **Uncommitted** shows the uncommitted changes in git. A robot mark shows the files that the session also changed.
+  - **This session** shows the files that the session changed with its tool calls.
+  - A line below the buttons shows the number of files and the lines added and removed, for example **3 files +120 −34**.
+  - Each file shows the lines added and removed.
   - Tap a file to open its diff, with the line numbers of the old file and the new file.
+  - In a diff, swipe to the side to go to the previous or the next file of the list. The arrows at the bottom also do this, and show the position of the file, for example **File 3 of 7**.
+    If the diff has long lines and does not wrap them, scroll to the end of the lines first.
 - **Files** shows the workspace of the agent.
   - Directories come first. Files that git ignores are dimmed.
   - Tap a directory to open it. To go to the parent directory, press the arrow before the path.

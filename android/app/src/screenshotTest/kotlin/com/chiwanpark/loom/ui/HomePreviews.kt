@@ -24,6 +24,8 @@ import com.chiwanpark.loom.core.CodespaceSession
 import com.chiwanpark.loom.core.Reasoning
 import com.chiwanpark.loom.core.SessionStatus
 import com.chiwanpark.loom.core.SessionSummary
+import com.chiwanpark.loom.ui.components.Choice
+import com.chiwanpark.loom.ui.components.ChoiceChips
 import com.chiwanpark.loom.ui.components.SheetHandle
 
 private fun summary(id: String, title: String, status: SessionStatus, model: String = "anthropic/claude-opus-4-5") =
@@ -148,11 +150,19 @@ fun SessionSwitcherLight() = PreviewTheme(dark = false) { SwitcherOverCodespace(
 fun SessionSwitcherDark() = PreviewTheme(dark = true) { SwitcherOverCodespace() }
 
 @PreviewTest
-@Preview(name = "Panel chips", widthDp = 392, heightDp = 120, showBackground = true)
+@Preview(name = "Changes panel", widthDp = 392, heightDp = 240, showBackground = true)
 @Composable
 fun PanelChipsLight() = PreviewTheme(dark = false) {
     Column(Modifier.background(MaterialTheme.colorScheme.surfaceContainerLow)) {
         SheetHandle()
         PanelChips(CodespacePanel.CHANGES, running = 2, onPanel = {})
+        ChoiceChips(
+            listOf(Choice("Uncommitted 7", LoomIcons.GitCompare), Choice("This session 3", LoomIcons.Bot)),
+            selected = 1,
+            onSelect = {},
+        )
+        ChangeSummary(ChangeTotals(3, 120u, 34u))
+        Box(Modifier.weight(1f))
+        DiffNavigator(page = 2, count = 7, onPage = {})
     }
 }

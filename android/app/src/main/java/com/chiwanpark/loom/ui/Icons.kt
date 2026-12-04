@@ -33,6 +33,7 @@ object LoomIcons {
     val Brain = Lucide.drawable.lucide_ic_brain
     val Check = Lucide.drawable.lucide_ic_check
     val CheckCheck = Lucide.drawable.lucide_ic_check_check
+    val ChevronLeft = Lucide.drawable.lucide_ic_chevron_left
     val ChevronRight = Lucide.drawable.lucide_ic_chevron_right
     val ChevronsUp = Lucide.drawable.lucide_ic_chevrons_up
     val ChevronsUpDown = Lucide.drawable.lucide_ic_chevrons_up_down
