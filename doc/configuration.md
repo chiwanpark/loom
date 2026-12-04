@@ -81,6 +81,7 @@ llm:
 | --- | --- |
 | Output limits | The output limits of the `read` and `shell` tools. |
 | Shell | The shell program of the `shell` tool. |
+| `shell.timeout` | The longest time that a `shell` command runs in the foreground. When background jobs are on, a command that runs longer moves to the background as a [job](sessions.md#background-jobs). When background jobs are off, the agent stops the command. A `timeout` in the tool call cannot make this time longer. The default is `1m` when background jobs are on. When they are off, there is no limit by default. |
 | `shell.max_saved_output` | The maximum size of the output that the `shell` tool saves to a file when the output is larger than the output limits. This is also the maximum size of the log file of a background job. The default is 1 MiB. |
 | `shell.background` | The [background jobs](sessions.md#background-jobs) of the `shell` tool. `enabled` turns them on or off. The default is on. `max_jobs` is the maximum number of jobs that run at the same time in the agent. The default is 8. `max_duration` stops a job that runs longer, for example `1h`. By default, there is no limit. A `timeout` in the tool call replaces `max_duration` for that job. |
 | `search_web` | The model, the source limits, and the timeout of the `search_web` tool. |

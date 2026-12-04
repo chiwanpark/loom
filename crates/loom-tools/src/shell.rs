@@ -15,7 +15,10 @@ use tokio::time::{Instant, sleep_until};
 
 use crate::env::{Redactor, StreamRedactor};
 use crate::error::{Result, ToolError};
-use crate::jobs::{JOB_STARTED_PREFIX, JOB_STATUS_TOOL, JOB_STOP_TOOL, JobSpawn, job_report};
+use crate::jobs::{
+    EarlierOutput, JOB_MOVED_PREFIX, JOB_STARTED_PREFIX, JOB_STATUS_TOOL, JOB_STOP_TOOL, JobAdopt,
+    JobProcess, JobRedaction, JobSpawn, NOTICE_LIMITS, job_report,
+};
 use crate::pty::{PtyExit, PtyProcess, PtySpawn};
 use crate::tool::{
     OutputChunk, OutputStream, Risk, Tool, ToolContext, ToolDetails, ToolOutput, ToolSpec,
@@ -33,7 +36,7 @@ const DRAIN_GRACE: Duration = Duration::from_millis(500);
 #[derive(Debug, Clone)]
 pub struct ShellConfig {
     pub shell: PathBuf,
-    pub default_timeout: Option<Duration>,
+    pub foreground_limit: Option<Duration>,
     pub spill_dir: PathBuf,
     pub limits: Limits,
     pub pty: bool,
@@ -67,7 +70,7 @@ impl Default for ShellConfig {
             } else {
                 PathBuf::from("/bin/sh")
             },
-            default_timeout: None,
+            foreground_limit: None,
             max_saved_output: None,
             background: None,
             spill_dir: std::env::temp_dir(),
@@ -158,6 +161,52 @@ impl ShellTool {
             details: ToolDetails::Job { id: Some(id) },
         })
     }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn move_to_job(
+        &self,
+        ctx: &ToolContext,
+        command: &str,
+        process: JobProcess,
+        earlier: EarlierOutput,
+        redaction: JobRedaction,
+        ran_for: Duration,
+        timeout: Option<Duration>,
+    ) -> Result<ToolOutput> {
+        let scope = ctx
+            .jobs
+            .as_ref()
+            .ok_or_else(|| ToolError::failed("background jobs are not available here"))?;
+        let max_duration = timeout
+            .or(self.config.background.as_ref().and_then(|b| b.max_duration))
+            .map(|limit| limit.saturating_sub(ran_for));
+        let info = scope.jobs.adopt(JobAdopt {
+            session: scope.session.clone(),
+            command: command.to_string(),
+            process,
+            ran_for,
+            earlier,
+            redaction,
+            max_duration,
+            max_output: self.config.max_saved_output,
+        })?;
+        let mut content = format!(
+            "{JOB_MOVED_PREFIX}{}: the command ran longer than {}s, so it continues in the background. Its output goes to {}. Do not wait for the job: go on with work that does not need its result, or end your turn and tell the user that the job runs. You will hear when it ends. Check it with {JOB_STATUS_TOOL}, or stop it with {JOB_STOP_TOOL}.",
+            info.id,
+            ran_for.as_secs(),
+            info.log.display()
+        );
+        let output = scope.jobs.tail(info.id, NOTICE_LIMITS);
+        if !output.is_empty() {
+            content.push_str("\nOutput so far (end):\n");
+            content.push_str(&output);
+        }
+        Ok(ToolOutput {
+            content,
+            is_error: false,
+            details: ToolDetails::Job { id: Some(info.id) },
+        })
+    }
 }
 
 #[async_trait]
@@ -175,6 +224,14 @@ impl Tool for ShellTool {
                 "Commands do not get a terminal or stdin, so avoid interactive programs."
             }
         );
+        let limit = self.config.foreground_limit.map(|limit| limit.as_secs());
+        let timeout = match (self.config.background.is_some(), limit) {
+            (true, Some(limit)) => format!(
+                "Stop the command after this many seconds. A command that runs longer than {limit}s moves to the background as a job"
+            ),
+            (false, Some(limit)) => format!("Timeout in seconds (default and maximum {limit})"),
+            (_, None) => "Timeout in seconds".to_string(),
+        };
         let mut properties = json!({
             "command": {
                 "type": "string",
@@ -183,12 +240,19 @@ impl Tool for ShellTool {
             "timeout": {
                 "type": "integer",
                 "minimum": 1,
-                "description": "Timeout in seconds"
+                "description": timeout
             }
         });
         if self.config.background.is_some() {
+            let when = match limit {
+                Some(limit) => format!(
+                    " A command that runs longer than {limit}s moves to the background as a job. Set background at the start for a command that can take longer or does not end, such as a build, a test run, or a server."
+                ),
+                None => " Set background for a command that takes long or does not end, such as a build, a test run, or a server.".to_string(),
+            };
+            description.push_str(&when);
             description.push_str(&format!(
-                " Set background to run a command that takes long or does not end, such as a server or a long build or test run, as a job: the call returns at once with the job's ID and the file its output goes to, and you can go on working. When the job ends, you hear of it in a message with the end of its output. Use {JOB_STATUS_TOOL} to check a job and {JOB_STOP_TOOL} to stop it. Do not end such a command with `&`."
+                " Then the call returns at once with the job's ID and the file its output goes to. Do not wait for a job: go on with work that does not need its result, or end your turn and tell the user that the job runs. When the job ends, you hear of it in a message with the end of its output, and the user can send you requests while it runs. Use {JOB_STATUS_TOOL} to look at a job and {JOB_STOP_TOOL} to stop it. Do not end a command with `&`."
             ));
             properties["background"] = json!({
                 "type": "boolean",
@@ -233,14 +297,28 @@ impl Tool for ShellTool {
                 )
                 .await;
         }
-        let timeout = args
+        let explicit = args
             .timeout
             .filter(|seconds| *seconds > 0)
-            .map(Duration::from_secs)
-            .or(self.config.default_timeout);
+            .map(Duration::from_secs);
+        let limit = self.config.foreground_limit;
+        let (timeout, move_after) = if self.config.background.is_some() && ctx.jobs.is_some() {
+            (
+                explicit,
+                limit.filter(|limit| explicit.is_none_or(|timeout| timeout > *limit)),
+            )
+        } else {
+            let timeout = match (explicit, limit) {
+                (Some(explicit), Some(limit)) => Some(explicit.min(limit)),
+                (explicit, limit) => explicit.or(limit),
+            };
+            (timeout, None)
+        };
         let started = Instant::now();
         if self.config.pty {
-            return self.call_pty(ctx, &args.command, timeout, started).await;
+            return self
+                .call_pty(ctx, &args.command, timeout, move_after, started)
+                .await;
         }
         let (program, argv) = self.argv(&args.command);
         let mut command = Command::new(&program);
@@ -264,10 +342,12 @@ impl Tool for ShellTool {
         let mut stderr_buffer = vec![0u8; READ_BUFFER_BYTES];
         let mut collector = OutputCollector::new(&self.config, ctx);
         let deadline = timeout.map(|timeout| started + timeout);
+        let move_at = move_after.map(|after| started + after);
         let mut drain_deadline = None;
         let mut status: Option<ExitStatus> = None;
         let mut timed_out = false;
         let mut cancelled = false;
+        let mut moving = false;
 
         loop {
             if status.is_some() && stdout.is_none() && stderr.is_none() {
@@ -281,6 +361,10 @@ impl Tool for ShellTool {
                 _ = sleep_opt(deadline), if !cancelled && !timed_out && status.is_none() => {
                     timed_out = true;
                     group.kill();
+                }
+                _ = sleep_opt(move_at), if !cancelled && !timed_out && status.is_none() => {
+                    moving = true;
+                    break;
                 }
                 _ = sleep_opt(drain_deadline), if drain_deadline.is_some() => break,
                 read = read_opt(&mut stdout, &mut stdout_buffer), if stdout.is_some() => {
@@ -310,6 +394,21 @@ impl Tool for ShellTool {
             }
         }
 
+        if moving {
+            let (earlier, streams) = collector.detach().await?;
+            group.reaped();
+            return self
+                .move_to_job(
+                    ctx,
+                    &args.command,
+                    JobProcess::pipes(child, stdout, stderr),
+                    earlier,
+                    JobRedaction::pipes(streams),
+                    started.elapsed(),
+                    timeout,
+                )
+                .await;
+        }
         collector.end(ctx, OutputStream::Stdout).await?;
         collector.end(ctx, OutputStream::Stderr).await?;
         let collected = collector.finish().await?;
@@ -331,6 +430,7 @@ impl ShellTool {
         ctx: &ToolContext,
         command: &str,
         timeout: Option<Duration>,
+        move_after: Option<Duration>,
         started: Instant,
     ) -> Result<ToolOutput> {
         let (program, argv) = self.argv(command);
@@ -360,11 +460,13 @@ impl ShellTool {
         let mut collector = OutputCollector::new(&self.config, ctx);
         let mut redact = collector.redactor.stream();
         let deadline = timeout.map(|timeout| started + timeout);
+        let move_at = move_after.map(|after| started + after);
         let mut drain_deadline = None;
         let mut exit: Option<PtyExit> = None;
         let mut data_open = true;
         let mut timed_out = false;
         let mut cancelled = false;
+        let mut moving = false;
         loop {
             if exit.is_some() && !data_open {
                 break;
@@ -377,6 +479,10 @@ impl ShellTool {
                 _ = sleep_opt(deadline), if !cancelled && !timed_out && exit.is_none() => {
                     timed_out = true;
                     process.kill();
+                }
+                _ = sleep_opt(move_at), if !cancelled && !timed_out && exit.is_none() => {
+                    moving = true;
+                    break;
                 }
                 _ = sleep_opt(drain_deadline), if drain_deadline.is_some() => break,
                 chunk = output.data.recv(), if data_open => match chunk {
@@ -392,6 +498,21 @@ impl ShellTool {
                     drain_deadline = Some(Instant::now() + DRAIN_GRACE);
                 }
             }
+        }
+        if moving {
+            let redactor = collector.redactor.clone();
+            let (earlier, _) = collector.detach().await?;
+            return self
+                .move_to_job(
+                    ctx,
+                    command,
+                    JobProcess::pty(process, output, data_open),
+                    earlier,
+                    JobRedaction::pty(redact, text, &redactor),
+                    started.elapsed(),
+                    timeout,
+                )
+                .await;
         }
         let rest = redact.finish();
         if !rest.is_empty() {
@@ -674,6 +795,19 @@ impl OutputCollector {
             .map_err(|err| ToolError::io("cannot save command output", err))?;
         self.spill = Some((file, path));
         Ok(())
+    }
+
+    async fn detach(mut self) -> Result<(EarlierOutput, [StreamRedactor; 2])> {
+        let earlier = match self.spill.take() {
+            Some((mut file, path)) => {
+                file.flush()
+                    .await
+                    .map_err(|err| ToolError::io("cannot save command output", err))?;
+                EarlierOutput::File(path)
+            }
+            None => EarlierOutput::Bytes(std::mem::take(&mut self.head)),
+        };
+        Ok((earlier, self.streams))
     }
 
     async fn finish(mut self) -> Result<Collected> {

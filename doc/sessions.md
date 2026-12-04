@@ -32,6 +32,10 @@ The agent can run a command in the background as a job, for example a server, a 
 
 The model starts a job with `background: true` in a call of the `shell` tool. The policy, the [harmful check](policy.md#harmful-tool-calls), and the environment are the same as for other shell commands. The call returns immediately with the ID of the job and the path of its log file. If the job ends in the first two seconds, the call returns its result as a usual command does.
 
+A command that runs in the foreground longer than `tools.shell.timeout` (by default one minute) moves to the background as a job. The command continues, and its earlier output goes to the start of the log file. The call returns the ID of the job, the path of its log file, and the last lines of the output. A move to the background does not count against `max_jobs`. A `timeout` in the tool call still stops the command at its time, in the foreground or as a job.
+
+The model does not wait for a job. It continues with work that does not need the result of the job, or it ends its turn and tells you that the job runs. While the job runs, you can send other requests.
+
 The output of a job goes to its log file. The agent hides secret values in the log, as it does in other output. A log file has the same size limit as other saved output (`tools.shell.max_saved_output`).
 
 When a job ends, the agent tells the session. The message has the exit code and the last lines of the output:
@@ -46,7 +50,7 @@ The model can use these tools for the jobs of its session. The agent allows them
 
 | Tool | Effect |
 | --- | --- |
-| `job_status` | Lists the jobs of the session, or shows one job and the end of its output. It can wait for the job to end. |
+| `job_status` | Lists the jobs of the session, or shows one job and the end of its output. It does not wait for the job to end. |
 | `job_stop` | Stops a job. Its processes get `SIGTERM`, and `SIGKILL` after three seconds. |
 
 When the agent compacts the context, it keeps the messages that tell which jobs started. A summary also lists the jobs that are running, with their commands and log files.

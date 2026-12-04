@@ -1,5 +1,5 @@
 use loom_llm::{CompletionRequest, InputContent, Message};
-use loom_tools::jobs::JOB_STARTED_PREFIX;
+use loom_tools::jobs::{JOB_MOVED_PREFIX, JOB_STARTED_PREFIX};
 
 use crate::skills::{CONTENT_START, loaded_instructions};
 
@@ -74,7 +74,8 @@ fn is_skill(message: &Message) -> bool {
 
 fn is_job_start(message: &Message) -> bool {
     matches!(message, Message::ToolResult { .. })
-        && texts(message).any(|text| text.starts_with(JOB_STARTED_PREFIX))
+        && texts(message)
+            .any(|text| text.starts_with(JOB_STARTED_PREFIX) || text.starts_with(JOB_MOVED_PREFIX))
 }
 
 fn elidable(history: &[Message]) -> Vec<usize> {
