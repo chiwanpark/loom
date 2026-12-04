@@ -15,13 +15,13 @@ A completed session becomes idle when you show it in a client and the window of 
 
 ## Slash commands
 
-Type `/` at the start of the prompt box to see the commands of the session. The desktop client and the Android app have the same commands.
+Type `/` at the start of the prompt box to see the commands of the session. The desktop client and the Android app have the same commands, but the Android app does not have `/rewind`.
 
 | Command | Effect |
 | --- | --- |
 | `/compact [focus]` | Summarize the earlier turns to free context. The optional focus tells the summary what to keep, for example `/compact the API changes`. |
 | `/clear` | Start the conversation again. See [Clear a conversation](#clear-a-conversation). |
-| `/rewind` | Go back to before one of your messages. See [Rewind a conversation](#rewind-a-conversation). |
+| `/rewind` | Go back to before one of your messages. See [Rewind a conversation](#rewind-a-conversation). Desktop client only. |
 | `/continue` | Continue the last turn without a new message. See [Continue a turn](#continue-a-turn). |
 | `/model` | Choose the model of the session. |
 | `/effort [none\|minimal\|low\|medium\|high\|xhigh]` | Set the reasoning effort of the session. |
@@ -114,7 +114,7 @@ The agent stops the [background jobs](#background-jobs) of the session.
 
 To go back to the point before one of your messages:
 
-- Run `/rewind` and select the message. The list shows your messages, newest first. The rewind starts immediately, with no confirmation.
+- On the desktop, run `/rewind` and select the message. The list shows your messages, newest first. The rewind starts immediately, with no confirmation.
 - On the desktop, click the rewind button on the message.
 - In the Android app, long-press the message and choose **Rewind to here**.
 

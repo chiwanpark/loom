@@ -163,7 +163,7 @@ In a session, you can do these steps:
 - Attach images to a message. See [The prompt box](#the-prompt-box).
 - Stop a turn.
 - Run [slash commands](sessions.md#slash-commands). Type `/` in the prompt box to see them. For example, compact, clear, or continue the conversation, or rename the session.
-- Rewind the conversation to one of your messages. Long-press the message, or run `/rewind`. See [Rewind a conversation](sessions.md#rewind-a-conversation).
+- Rewind the conversation to one of your messages. Long-press the message and choose **Rewind to here**. See [Rewind a conversation](sessions.md#rewind-a-conversation).
 - Edit the notes of the agent and the tasks of the session.
 
 When you scroll up, a button at the bottom of the conversation shows the number of new items. Press it to go to the newest item.

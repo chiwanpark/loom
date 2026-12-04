@@ -6,7 +6,6 @@ use crate::records::{Policy, Reasoning};
 pub enum SlashCommand {
     Compact,
     Clear,
-    Rewind,
     Continue,
     Model,
     Effort,
@@ -21,12 +20,12 @@ pub enum SlashCommand {
     Help,
 }
 
-impl From<slash::SlashCommand> for SlashCommand {
-    fn from(command: slash::SlashCommand) -> Self {
-        match command {
+impl SlashCommand {
+    fn of(command: slash::SlashCommand) -> Option<Self> {
+        Some(match command {
             slash::SlashCommand::Compact => Self::Compact,
             slash::SlashCommand::Clear => Self::Clear,
-            slash::SlashCommand::Rewind => Self::Rewind,
+            slash::SlashCommand::Rewind => return None,
             slash::SlashCommand::Continue => Self::Continue,
             slash::SlashCommand::Model => Self::Model,
             slash::SlashCommand::Effort => Self::Effort,
@@ -39,7 +38,7 @@ impl From<slash::SlashCommand> for SlashCommand {
             slash::SlashCommand::Unarchive => Self::Unarchive,
             slash::SlashCommand::SystemPrompt => Self::SystemPrompt,
             slash::SlashCommand::Help => Self::Help,
-        }
+        })
     }
 }
 
@@ -87,7 +86,6 @@ pub struct SlashSuggestion {
 pub enum SlashInvocation {
     Compact { focus: Option<String> },
     Clear,
-    Rewind,
     Continue,
     Model,
     Effort { effort: Option<Reasoning> },
@@ -102,12 +100,12 @@ pub enum SlashInvocation {
     Help,
 }
 
-impl From<Invocation> for SlashInvocation {
-    fn from(invocation: Invocation) -> Self {
-        match invocation {
+impl SlashInvocation {
+    fn of(invocation: Invocation) -> Option<Self> {
+        Some(match invocation {
             Invocation::Compact { focus } => Self::Compact { focus },
             Invocation::Clear => Self::Clear,
-            Invocation::Rewind => Self::Rewind,
+            Invocation::Rewind => return None,
             Invocation::Continue => Self::Continue,
             Invocation::Model => Self::Model,
             Invocation::Effort(effort) => Self::Effort {
@@ -124,7 +122,7 @@ impl From<Invocation> for SlashInvocation {
             Invocation::Unarchive => Self::Unarchive,
             Invocation::SystemPrompt => Self::SystemPrompt,
             Invocation::Help => Self::Help,
-        }
+        })
     }
 }
 
@@ -144,28 +142,46 @@ pub enum SlashParse {
 pub fn slash_suggestions(text: String, status: SlashStatus) -> Vec<SlashSuggestion> {
     slash::suggestions(&text, &status.into())
         .into_iter()
-        .map(|suggestion| SlashSuggestion {
-            command: suggestion.command.into(),
-            usage: suggestion.command.usage(),
-            description: suggestion.command.description().to_owned(),
-            completion: suggestion.command.completion(),
-            takes_argument: suggestion.command.argument().is_some(),
-            unavailable: suggestion.unavailable.map(str::to_owned),
+        .filter_map(|suggestion| {
+            Some(SlashSuggestion {
+                command: SlashCommand::of(suggestion.command)?,
+                usage: suggestion.command.usage(),
+                description: suggestion.command.description().to_owned(),
+                completion: suggestion.command.completion(),
+                takes_argument: suggestion.command.argument().is_some(),
+                unavailable: suggestion.unavailable.map(str::to_owned),
+            })
         })
         .collect()
 }
 
+fn left_out(text: &str) -> bool {
+    text.trim()
+        .strip_prefix('/')
+        .and_then(|rest| rest.split_whitespace().next())
+        .is_some_and(|name| name == slash::SlashCommand::Rewind.name())
+}
+
 #[uniffi::export]
 pub fn parse_slash(text: String, status: SlashStatus) -> SlashParse {
+    if left_out(&text) {
+        return SlashParse::Message;
+    }
     match slash::parse(&text) {
         Ok(None) => SlashParse::Message,
-        Ok(Some(invocation)) => SlashParse::Command {
-            unavailable: invocation
+        Ok(Some(invocation)) => {
+            let unavailable = invocation
                 .command()
                 .unavailable(&status.into())
-                .map(str::to_owned),
-            invocation: invocation.into(),
-        },
+                .map(str::to_owned);
+            match SlashInvocation::of(invocation) {
+                Some(invocation) => SlashParse::Command {
+                    invocation,
+                    unavailable,
+                },
+                None => SlashParse::Message,
+            }
+        }
         Err(message) => SlashParse::Invalid { message },
     }
 }
@@ -209,5 +225,19 @@ mod tests {
         assert_eq!(list[0].usage, "/compact [focus]");
         assert_eq!(list[0].completion, "/compact ");
         assert!(list[0].takes_argument);
+    }
+
+    #[test]
+    fn leaves_out_rewind() {
+        let list = slash_suggestions("/re".into(), SlashStatus::default());
+        assert!(list.iter().all(|s| s.usage != "/rewind"));
+        assert_eq!(
+            parse_slash("/rewind".into(), SlashStatus::default()),
+            SlashParse::Message
+        );
+        assert_eq!(
+            parse_slash("/rewind now".into(), SlashStatus::default()),
+            SlashParse::Message
+        );
     }
 }

@@ -154,7 +154,6 @@ fun ConversationScreen(
     val context = LocalContext.current
     var setting by remember { mutableStateOf<SessionSetting?>(null) }
     var rewinding by remember { mutableStateOf<Long?>(null) }
-    var pickRewind by remember { mutableStateOf(false) }
     var clearing by remember { mutableStateOf(false) }
     var showing by remember { mutableStateOf<Long?>(null) }
     var draft by rememberSaveable { mutableStateOf("") }
@@ -223,7 +222,6 @@ fun ConversationScreen(
             } else {
                 scope.attempt(snackbar) { connection().clearSession(session) }
             }
-            SlashInvocation.Rewind -> pickRewind = true
             SlashInvocation.Continue -> scope.attempt(snackbar) { connection().continueSession(session) }
             SlashInvocation.Model -> setting = SessionSetting.Model
             is SlashInvocation.Effort -> invocation.effort?.let { effort ->
@@ -365,18 +363,6 @@ fun ConversationScreen(
             onPolicy = { policy -> scope.attempt(snackbar) { link.connection().setPolicy(session, policy) } },
             onCommentGuard = { on -> scope.attempt(snackbar) { link.connection().setCommentGuard(session, on) } },
             onDismiss = { setting = null },
-        )
-    }
-    if (pickRewind) {
-        RewindSheet(
-            conversation,
-            onPick = { key ->
-                scope.attempt(snackbar) {
-                    val taken = link.connection().rewindSession(session, key.toULong())
-                    draft = listOf(draft.trimEnd(), taken.text).filter { it.isNotEmpty() }.joinToString("\n\n")
-                }
-            },
-            onDismiss = { pickRewind = false },
         )
     }
     if (clearing) {

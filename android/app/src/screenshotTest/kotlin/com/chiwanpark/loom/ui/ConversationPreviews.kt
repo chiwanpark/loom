@@ -231,7 +231,6 @@ private fun suggestion(
 private val sampleSuggestions = listOf(
     suggestion(SlashCommand.COMPACT, "compact", "Summarize the earlier turns to free context", "[focus]"),
     suggestion(SlashCommand.CLEAR, "clear", "Start the conversation again"),
-    suggestion(SlashCommand.REWIND, "rewind", "Go back to before one of your messages"),
     suggestion(
         SlashCommand.CONTINUE,
         "continue",
@@ -368,22 +367,6 @@ fun SettingSheetsLight() = PreviewTheme(dark = false) {
         ReasoningPage(Reasoning.HIGH) {}
         SheetHandle()
         PolicyPage(Policy.ASK) {}
-    }
-}
-
-@PreviewTest
-@Preview(name = "Rewind sheet", widthDp = 392, heightDp = 520, showBackground = true)
-@Composable
-fun RewindSheetLight() = PreviewTheme(dark = false) {
-    Column(Modifier.background(MaterialTheme.colorScheme.surfaceContainerLow)) {
-        SheetHandle()
-        RewindPage(
-            listOf(
-                3L to ConversationItem.User("Also update the docs, and check the links in doc/android.md.", emptyList()),
-                1L to ConversationItem.User("Make the jobs panel show how long each job ran.", emptyList()),
-            ),
-            onPick = {},
-        )
     }
 }
 
