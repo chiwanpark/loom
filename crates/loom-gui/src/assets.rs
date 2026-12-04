@@ -50,6 +50,7 @@ gpui_kit_assets::icon_assets!(
         MessageSquareCode,
         MessageSquareOff,
         MonitorSmartphone,
+        NotebookPen,
         Palette,
         Pencil,
         Plug,

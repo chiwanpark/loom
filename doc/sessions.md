@@ -202,15 +202,15 @@ The task list is the plan of the work. It has numbered tasks. The status of a ta
 
 ### Notes and Tasks tabs
 
-The **Notes** tab of the right panel shows the notes of the agent of the active session. To open it, press `ctrl-shift-n` or choose **panel: notes** in the command palette. You can edit the notes there:
+The **Notes** tab shows the notes of the agent of the active codespace. It opens as a tab of the codespace, next to the sessions and the terminals, so long notes have more space. To open it, press `ctrl-shift-n`, choose **Notes** in the **+** menu of a pane, or choose **agent: notes** in the command palette. If the tab is open already, it shows. You can edit the notes there:
 
 - **Save** (`ctrl-s`) keeps your text.
 - **Revert** deletes your changes.
 - **Clear notes** deletes all text of the notes.
 
-If a session changes the notes while you have unsaved changes, your changes stay. The tab lets you load the text of the agent or replace it with your text.
+If a session changes the notes while you have unsaved changes, your changes stay. The tab lets you load the text of the agent or replace it with your text. If you close the tab while it has unsaved changes, the client asks you to save or discard them.
 
-The **Tasks** tab shows the task list. To open it, press `ctrl-shift-t` or choose **panel: tasks**. Each task shows its number, such as `#3`. The agent uses this number to identify the task. When you remove tasks, the other tasks keep their numbers.
+The **Tasks** tab of the right panel shows the task list. To open it, press `ctrl-shift-t` or choose **panel: tasks**. Each task shows its number, such as `#3`. The agent uses this number to identify the task. When you remove tasks, the other tasks keep their numbers.
 
 - To add a task, type it in the box at the bottom and press `enter`. `shift-enter` starts a new line.
 - To change the status, click the circle of the task. The status changes from created to in progress to done.

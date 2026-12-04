@@ -128,7 +128,7 @@ actions!(
         /// Shows the Codespaces tab of the right panel.
         #[action(deprecated_aliases = ["loom::ShowSessions", "loom::ShowAgents"])]
         ShowCodespaces,
-        /// Shows the active agent's notes in the right panel.
+        /// Opens a tab with the active agent's notes, or shows it.
         ShowNotes,
         /// Shows the active session's task list in the right panel.
         ShowTasks,
@@ -251,6 +251,7 @@ enum Panel {
     File(Entity<FileView>),
     SystemPrompt(Entity<SystemPromptView>),
     Job(Entity<JobOutputView>),
+    Notes(Entity<NotesView>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -261,6 +262,7 @@ enum PanelKind {
     File,
     SystemPrompt,
     Job,
+    Notes,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -268,7 +270,6 @@ enum RightTab {
     Codespaces,
     Changes,
     Files,
-    Notes,
     Tasks,
     Jobs,
     Ports,
@@ -308,6 +309,7 @@ impl Panel {
             Panel::File(_) => PanelKind::File,
             Panel::SystemPrompt(_) => PanelKind::SystemPrompt,
             Panel::Job(_) => PanelKind::Job,
+            Panel::Notes(_) => PanelKind::Notes,
         }
     }
 
@@ -319,6 +321,7 @@ impl Panel {
             Panel::File(view) => view.clone().into(),
             Panel::SystemPrompt(view) => view.clone().into(),
             Panel::Job(view) => view.clone().into(),
+            Panel::Notes(view) => view.clone().into(),
         }
     }
 
@@ -329,6 +332,7 @@ impl Panel {
             Panel::File(view) => view.read(cx).title(),
             Panel::SystemPrompt(_) => "System prompt".into(),
             Panel::Job(view) => view.read(cx).title(cx),
+            Panel::Notes(_) => "Notes".into(),
             Panel::Terminal(view) => {
                 let view = view.read(cx);
                 let base = view.title().unwrap_or_else(|| "Terminal".into());
@@ -355,14 +359,19 @@ impl Panel {
                 let view = view.read(cx);
                 view.exited().is_some() || *view.holder() == TerminalHolder::You
             }
-            Panel::Diff(_) | Panel::File(_) | Panel::SystemPrompt(_) | Panel::Job(_) => true,
+            Panel::Diff(_)
+            | Panel::File(_)
+            | Panel::SystemPrompt(_)
+            | Panel::Job(_)
+            | Panel::Notes(_) => true,
         }
     }
 
-    /// The file view, if this is one with unsaved changes.
+    /// The file or notes view, if this is one with unsaved changes.
     fn unsaved(&self, cx: &App) -> Option<Unsaved> {
         match self {
             Panel::File(view) if view.read(cx).is_dirty() => Some(Unsaved::File(view.clone())),
+            Panel::Notes(view) if view.read(cx).is_dirty() => Some(Unsaved::Notes(view.clone())),
             _ => None,
         }
     }
@@ -378,6 +387,7 @@ impl Panel {
             Panel::File(view) => view.read(cx).editor_focus(cx).focus(window, cx),
             Panel::SystemPrompt(view) => view.read(cx).editor_focus(cx).focus(window, cx),
             Panel::Job(view) => view.read(cx).editor_focus(cx).focus(window, cx),
+            Panel::Notes(view) => view.read(cx).editor_focus(cx).focus(window, cx),
         }
     }
 }
@@ -424,7 +434,7 @@ fn palette_commands() -> Vec<(&'static str, Box<dyn Action>)> {
         ("panel: codespaces", Box::new(ShowCodespaces)),
         ("panel: changes", Box::new(ShowChanges)),
         ("panel: files", Box::new(ShowFiles)),
-        ("panel: notes", Box::new(ShowNotes)),
+        ("agent: notes", Box::new(ShowNotes)),
         ("panel: tasks", Box::new(ShowTasks)),
         ("panel: jobs", Box::new(ShowJobs)),
         ("panel: ports", Box::new(ShowPorts)),
@@ -492,6 +502,7 @@ fn panel_icon(kind: PanelKind) -> Icon {
         PanelKind::File => Icon::new(IconName::FileText).xsmall(),
         PanelKind::SystemPrompt => Icon::new(gpui_kit_assets::IconName::ScrollText).xsmall(),
         PanelKind::Job => Icon::new(gpui_kit_assets::IconName::Activity).xsmall(),
+        PanelKind::Notes => Icon::new(gpui_kit_assets::IconName::NotebookPen).xsmall(),
     }
 }
 
@@ -596,7 +607,8 @@ impl TabGroup {
                 | Panel::Diff(_)
                 | Panel::File(_)
                 | Panel::SystemPrompt(_)
-                | Panel::Job(_) => None,
+                | Panel::Job(_)
+                | Panel::Notes(_) => None,
             })
     }
 
@@ -727,9 +739,6 @@ pub struct Workspace {
     active_connection: Option<Entity<AgentConnection>>,
     groups: Vec<TabGroup>,
     active_group: Option<usize>,
-    /// Each agent's notes, by its connection's entity, once the Notes tab
-    /// has shown them.
-    notes: HashMap<EntityId, Entity<NotesView>>,
     /// Each agent's ports, by its connection's entity, once the Ports tab
     /// has shown them.
     ports: HashMap<EntityId, Entity<PortsView>>,
@@ -809,7 +818,6 @@ impl Workspace {
             pending_active: saved_layout.active.clone(),
             saved_layout,
             restoring: HashMap::new(),
-            notes: HashMap::new(),
             ports: HashMap::new(),
             jobs: HashMap::new(),
         };
@@ -977,12 +985,41 @@ impl Workspace {
     }
 
     fn on_show_notes(&mut self, _: &ShowNotes, window: &mut Window, cx: &mut Context<Self>) {
-        self.show_right = true;
-        self.right_tab = RightTab::Notes;
-        if let Some(view) = self.notes_view(window, cx) {
-            view.read(cx).editor_focus(cx).focus(window, cx);
+        self.show_notes(window, cx);
+    }
+
+    fn show_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(conn) = self.notes_connection() else {
+            notify::info(window, cx, "Connect to an agent to see its notes.");
+            return;
+        };
+        let gix = self.open_group(&conn, window, cx);
+        self.activate_group(gix, window, cx);
+        let found = self.groups[gix].panes.iter().find_map(|pane| {
+            pane.tabs
+                .find(|panel| matches!(panel, Panel::Notes(_)))
+                .map(|ix| (pane.id, ix))
+        });
+        if let Some((pane, ix)) = found {
+            self.activate_tab(pane, ix, window, cx);
+            return;
         }
+        let panel = self.notes_panel(&conn, window, cx);
+        let id = self.alloc_panel();
+        if let Some(pane) = self.groups[gix].active_mut() {
+            pane.tabs.add(id, panel, None);
+        }
+        self.focus_active_panel(window, cx);
         cx.notify();
+    }
+
+    fn notes_panel(
+        &mut self,
+        conn: &Entity<AgentConnection>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Panel {
+        Panel::Notes(cx.new(|cx| NotesView::new(conn.clone(), window, cx)))
     }
 
     fn on_show_tasks(&mut self, _: &ShowTasks, window: &mut Window, cx: &mut Context<Self>) {
@@ -1001,8 +1038,8 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The ports view of the agent the Ports tab shows, the same as the
-    /// Notes tab's, made the first time it is asked for.
+    /// The ports view of the agent of the active codespace, or of the
+    /// active agent, made the first time it is asked for.
     fn ports_view(
         &mut self,
         window: &mut Window,
@@ -1072,30 +1109,13 @@ impl Workspace {
         Some(view)
     }
 
-    /// The agent whose notes the Notes tab shows: the active session's, or
-    /// the active agent's when no session is open.
+    /// The agent whose notes, ports, and jobs to show: the active
+    /// codespace's, or the active agent's when no codespace is open.
     fn notes_connection(&self) -> Option<Entity<AgentConnection>> {
         match self.active_group() {
             Some(group) => Some(group.connection.clone()),
             None => self.active_connection.clone(),
         }
-    }
-
-    /// The notes view of the agent the Notes tab shows, made the first time
-    /// it is asked for.
-    fn notes_view(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<Entity<NotesView>> {
-        let conn = self.notes_connection()?;
-        if let Some(view) = self.notes.get(&conn.entity_id()) {
-            return Some(view.clone());
-        }
-        let id = conn.entity_id();
-        let view = cx.new(|cx| NotesView::new(conn, window, cx));
-        self.notes.insert(id, view.clone());
-        Some(view)
     }
 
     /// The active session's tasks view, made the first time it is asked for.
@@ -1516,6 +1536,7 @@ impl Workspace {
             Panel::SystemPrompt(view) => Some(SavedTab::SystemPrompt {
                 session: view.read(cx).session().0.clone(),
             }),
+            Panel::Notes(_) => Some(SavedTab::Notes),
             Panel::Job(_) => None,
         }
     }
@@ -1733,6 +1754,7 @@ impl Workspace {
                 let id = open(session)?.id.clone();
                 self.system_prompt_panel(conn, id, window, cx)
             }
+            SavedTab::Notes => self.notes_panel(conn, window, cx),
         };
         Some(panel)
     }
@@ -2168,7 +2190,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// File views with unsaved changes in the groups that match.
+    /// File and notes views with unsaved changes in the groups that match.
     fn unsaved_in(&self, pred: impl Fn(&TabGroup) -> bool, cx: &App) -> Vec<Unsaved> {
         self.groups
             .iter()
@@ -2182,22 +2204,9 @@ impl Workspace {
             .collect()
     }
 
-    /// The notes view of `conn`, or of every agent, if it has unsaved
-    /// changes.
-    fn unsaved_notes(&self, conn: Option<&Entity<AgentConnection>>, cx: &App) -> Vec<Unsaved> {
-        self.notes
-            .iter()
-            .filter(|(id, _)| conn.is_none_or(|conn| conn.entity_id() == **id))
-            .filter(|(_, view)| view.read(cx).is_dirty())
-            .map(|(_, view)| Unsaved::Notes(view.clone()))
-            .collect()
-    }
-
     /// Everything with unsaved changes: file views and notes.
     fn unsaved_everywhere(&self, cx: &App) -> Vec<Unsaved> {
-        let mut unsaved = self.unsaved_in(|_| true, cx);
-        unsaved.extend(self.unsaved_notes(None, cx));
-        unsaved
+        self.unsaved_in(|_| true, cx)
     }
 
     /// Runs `then` once the unsaved changes in `views` are taken care of:
@@ -2678,7 +2687,6 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.remove_groups(window, cx, |g| g.connection == *conn);
-        self.notes.remove(&conn.entity_id());
         self.ports.remove(&conn.entity_id());
         self.jobs.remove(&conn.entity_id());
         self.connections.retain(|c| c != conn);
@@ -2923,9 +2931,8 @@ impl Workspace {
     }
 
     /// The right panel: tabs for the codespaces, the workspace's changes,
-    /// its files, the agent's notes, and the current session's tasks.
-    /// Changes, files, and notes need a connection, and tasks a session;
-    /// codespaces need neither.
+    /// its files, and the current session's tasks. Changes and files need
+    /// a connection, and tasks a session; codespaces need neither.
     fn render_right_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let conn = self.changes_connection();
@@ -3045,15 +3052,6 @@ impl Workspace {
         }
         let body = match (tab, &tree) {
             (RightTab::Codespaces, _) => self.render_codespaces_panel(cx),
-            (RightTab::Notes, _) => match self.notes_view(window, cx) {
-                Some(view) => div().flex_1().min_h_0().child(view).into_any_element(),
-                None => div()
-                    .p_3()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child("Connect to an agent to see its notes.")
-                    .into_any_element(),
-            },
             (RightTab::Ports, _) => match self.ports_view(window, cx) {
                 Some(view) => div().flex_1().min_h_0().child(view).into_any_element(),
                 None => div()
@@ -3153,19 +3151,6 @@ impl Workspace {
                     .tooltip("Workspace files (ctrl-shift-e)")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.right_tab = RightTab::Files;
-                        cx.notify();
-                    })),
-            )
-            .child(
-                Button::new("right-notes")
-                    .debug_selector(|| "right-notes".into())
-                    .ghost()
-                    .xsmall()
-                    .label("Notes")
-                    .selected(tab == RightTab::Notes)
-                    .tooltip("The agent's notes, kept by its sessions and you (ctrl-shift-n)")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.right_tab = RightTab::Notes;
                         cx.notify();
                     })),
             )
@@ -4359,10 +4344,11 @@ impl Workspace {
                             .ghost()
                             .xsmall()
                             .icon(IconName::Plus)
-                            .tooltip("New session or terminal")
+                            .tooltip("New session or terminal, or the notes")
                             .dropdown_menu(move |menu, _, _| {
                                 let new_session = workspace.clone();
                                 let new_terminal = workspace.clone();
+                                let notes = workspace.clone();
                                 menu.item(PopupMenuItem::new("New session").on_click(
                                     move |_, window, cx| {
                                         let _ = new_session.update(cx, |ws, cx| {
@@ -4374,15 +4360,22 @@ impl Workspace {
                                         });
                                     },
                                 ))
+                                .item(PopupMenuItem::new("New terminal").on_click(
+                                    move |_, window, cx| {
+                                        let _ = new_terminal.update(cx, |ws, cx| {
+                                            ws.set_active_pane(pane_id, cx);
+                                            ws.new_terminal(None, window, cx)
+                                        });
+                                    },
+                                ))
+                                .separator()
                                 .item(
-                                    PopupMenuItem::new("New terminal").on_click(
-                                        move |_, window, cx| {
-                                            let _ = new_terminal.update(cx, |ws, cx| {
-                                                ws.set_active_pane(pane_id, cx);
-                                                ws.new_terminal(None, window, cx)
-                                            });
-                                        },
-                                    ),
+                                    PopupMenuItem::new("Notes").on_click(move |_, window, cx| {
+                                        let _ = notes.update(cx, |ws, cx| {
+                                            ws.set_active_pane(pane_id, cx);
+                                            ws.show_notes(window, cx)
+                                        });
+                                    }),
                                 )
                             }),
                     )
@@ -5667,11 +5660,17 @@ mod tests {
         });
     }
 
-    /// The active agent's notes view, once the Notes tab has shown it.
+    /// The notes view in a tab of the active group, if it has one.
     fn notes_view(ws: &Entity<Workspace>, cx: &App) -> Option<Entity<NotesView>> {
-        let ws = ws.read(cx);
-        let conn = ws.notes_connection()?;
-        ws.notes.get(&conn.entity_id()).cloned()
+        let group = ws.read(cx).active_group()?;
+        group
+            .panes
+            .iter()
+            .flat_map(|pane| pane.tabs.iter())
+            .find_map(|(_, panel)| match panel {
+                Panel::Notes(view) => Some(view.clone()),
+                _ => None,
+            })
     }
 
     /// The active session's tasks view, once the Tasks tab has shown it.
@@ -5679,13 +5678,14 @@ mod tests {
         ws.read(cx).active_group().and_then(|g| g.tasks.clone())
     }
 
-    /// Shows the Notes tab and types `text` into the notes.
+    /// Opens the notes tab and types `text` into the notes.
     fn edit_notes(
         ws: &Entity<Workspace>,
         text: &str,
         cx: &mut VisualTestContext,
     ) -> Entity<NotesView> {
-        click("right-notes", cx);
+        cx.dispatch_action(ShowNotes);
+        cx.run_until_parked();
         let view = cx
             .update(|_, cx| notes_view(ws, cx))
             .expect("no notes view");
@@ -5728,7 +5728,7 @@ mod tests {
                 .is_some_and(|g| g.session.as_ref() != Some(&session))
         });
         cx.run_until_parked();
-        // The sessions of one agent share its notes, edits and all.
+        // The sessions of one agent share its notes tab, edits and all.
         let second = cx
             .update(|_, cx| notes_view(&ws, cx))
             .expect("no notes view");
@@ -5783,6 +5783,52 @@ mod tests {
             futures::executor::block_on(task).unwrap().unwrap().text,
             "plan"
         );
+    }
+
+    #[gpui::test]
+    fn the_notes_open_in_one_tab_that_asks_before_it_closes_with_edits(cx: &mut TestAppContext) {
+        let agent = TestAgent::start();
+        agent.write("a.txt", "one\n");
+        let (ws, cx) = open_file(&agent, "a.txt", cx);
+        let notes_tabs = |cx: &mut VisualTestContext| {
+            ws.read_with(cx, |ws, cx| {
+                let group = ws.active_group().unwrap();
+                group
+                    .panes
+                    .iter()
+                    .flat_map(|pane| pane.tabs.iter())
+                    .filter(|(_, panel)| matches!(panel, Panel::Notes(_)))
+                    .map(|(_, panel)| ws.saved_tab(group, panel, cx))
+                    .collect::<Vec<_>>()
+            })
+        };
+        let view = edit_notes(&ws, "plan", cx);
+        assert_eq!(notes_tabs(cx), [Some(SavedTab::Notes)]);
+        assert_eq!(active_tabs(&ws, cx).1, 2);
+
+        ws.update_in(cx, |ws, window, cx| {
+            ws.activate_tab_in_active_pane(Some(0), window, cx)
+        });
+        cx.dispatch_action(ShowNotes);
+        cx.run_until_parked();
+        assert_eq!(notes_tabs(cx).len(), 1);
+        assert_eq!(active_tabs(&ws, cx).1, 2);
+        assert_eq!(cx.update(|_, cx| notes_view(&ws, cx)), Some(view.clone()));
+        let focused = cx.update(|window, cx| view.read(cx).editor_focus(cx).is_focused(window));
+        assert!(focused, "the notes editor has the focus");
+
+        cx.dispatch_action(CloseTab);
+        cx.run_until_parked();
+        assert!(has_dialog(cx));
+        click("unsaved-cancel", cx);
+        assert_eq!(notes_tabs(cx).len(), 1);
+        cx.dispatch_action(CloseTab);
+        cx.run_until_parked();
+        click("unsaved-discard", cx);
+        assert!(notes_tabs(cx).is_empty());
+        let task = view.read_with(cx, |view, cx| view.connection().read(cx).read_notes());
+        let notes = futures::executor::block_on(task).unwrap().unwrap();
+        assert_eq!(notes.text, "");
     }
 
     #[gpui::test]
@@ -6151,8 +6197,14 @@ mod tests {
             |cx: &mut VisualTestContext| ws.read_with(cx, |ws, _| (ws.show_right, ws.right_tab));
         cx.simulate_keystrokes("ctrl-shift-n");
         cx.run_until_parked();
-        assert!(right(cx) == (true, RightTab::Notes));
-        assert!(cx.update(|_, cx| notes_view(&ws, cx)).is_some());
+        let notes = cx
+            .update(|_, cx| notes_view(&ws, cx))
+            .expect("no notes view");
+        let shown = ws.read_with(cx, |ws, _| {
+            matches!(ws.active_group().and_then(|g| g.active_panel()), Some(Panel::Notes(view)) if *view == notes)
+        });
+        assert!(shown);
+        assert!(cx.update(|window, cx| notes.read(cx).editor_focus(cx).is_focused(window)));
         // The notes editor has the focus, and the workspace keys still work
         // from there.
         cx.simulate_keystrokes("ctrl-shift-t");
