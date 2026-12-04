@@ -7,6 +7,7 @@ pub(crate) const SUMMARY_PREFIX: &str = "Summary of the earlier conversation:\n"
 const SUMMARY_SYSTEM: &str = "You summarize a coding session so that it can continue with less context. Keep the user's goals and preferences, decisions, file paths, commands, errors, and open questions. Write concise plain text without a preamble.";
 const SUMMARY_REQUEST: &str =
     "Summarize the conversation above so that you can continue the work from the summary alone.";
+const SUMMARY_FOCUS: &str = "The user asks the summary to focus on this:";
 const KEEP_TOOL_RESULTS: usize = 4;
 pub(crate) const ELIDED: &str = "[output removed to save context]";
 const CHARS_PER_TOKEN: u64 = 4;
@@ -109,10 +110,18 @@ pub(crate) fn elide_tool_results(history: &mut [Message]) -> usize {
     targets.len()
 }
 
-pub(crate) fn summary_request(model: &str, prefix: &[Message]) -> CompletionRequest {
+pub(crate) fn summary_request(
+    model: &str,
+    prefix: &[Message],
+    focus: Option<&str>,
+) -> CompletionRequest {
     let mut messages = prefix.to_vec();
+    let request = match focus.map(str::trim).filter(|focus| !focus.is_empty()) {
+        Some(focus) => format!("{SUMMARY_REQUEST}\n\n{SUMMARY_FOCUS}\n{focus}"),
+        None => SUMMARY_REQUEST.to_owned(),
+    };
     messages.push(Message::User {
-        content: vec![InputContent::text(SUMMARY_REQUEST)],
+        content: vec![InputContent::text(request)],
     });
     CompletionRequest {
         model: model.to_owned(),
@@ -159,6 +168,28 @@ mod tests {
             content: vec![InputContent::text("x".repeat(100))],
             is_error: false,
         }
+    }
+
+    fn request_text(request: &CompletionRequest) -> String {
+        texts(request.messages.last().unwrap()).collect()
+    }
+
+    #[test]
+    fn a_summary_request_can_have_a_focus() {
+        let history = [user("a"), user("b")];
+        assert_eq!(
+            request_text(&summary_request("m", &history[..1], None)),
+            SUMMARY_REQUEST
+        );
+        assert_eq!(
+            request_text(&summary_request("m", &history[..1], Some("  "))),
+            SUMMARY_REQUEST
+        );
+        let text = request_text(&summary_request("m", &history[..1], Some(" the API ")));
+        assert_eq!(
+            text,
+            format!("{SUMMARY_REQUEST}\n\n{SUMMARY_FOCUS}\nthe API")
+        );
     }
 
     #[test]

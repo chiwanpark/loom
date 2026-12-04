@@ -14,4 +14,5 @@ pub mod host_colors;
 pub mod jobs;
 pub mod labels;
 pub mod settings;
+pub mod slash;
 pub mod tool_details;

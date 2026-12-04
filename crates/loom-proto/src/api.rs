@@ -14,7 +14,7 @@ use crate::session::{
     UsageSoFar,
 };
 
-pub const PROTOCOL_VERSION: u16 = 22;
+pub const PROTOCOL_VERSION: u16 = 23;
 pub const UPDATE_PROTOCOL_MIN: u16 = 15;
 
 pub type RequestId = u64;
@@ -259,9 +259,11 @@ pub enum Command {
         take_over: bool,
     },
     /// Compacts the session's context now instead of waiting for the threshold.
-    /// Runs in the background like a turn; the result arrives as events.
+    /// Runs in the background like a turn; the result arrives as events. The
+    /// `instructions` tell the summary what to focus on.
     CompactSession {
         session: SessionId,
+        instructions: Option<String>,
     },
     /// The provider's subscription limits (5-hour and weekly windows, credit
     /// balances). Answered with `Payload::UsageLimits(None)` for providers that
@@ -457,6 +459,9 @@ pub enum Command {
         job: JobId,
         offset: Option<u64>,
         max_bytes: u32,
+    },
+    ContinueSession {
+        session: SessionId,
     },
 }
 

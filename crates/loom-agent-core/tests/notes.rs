@@ -63,7 +63,7 @@ async fn the_notes_outlast_compaction_clearing_and_a_restart() {
         .unwrap();
     run_turn(&session, &mut sub, "second").await;
 
-    session.compact().unwrap();
+    session.compact(None).unwrap();
     collect_until(&mut sub, |e| {
         matches!(
             e,
@@ -229,7 +229,7 @@ async fn writing_all_the_notes_needs_them_read_first() {
     assert_eq!(h.agent.notes(), "after reading");
 
     run_turn(&session, &mut sub, "four").await;
-    session.compact().unwrap();
+    session.compact(None).unwrap();
     collect_until(&mut sub, |e| {
         matches!(e, SessionEvent::ContextCompacted { .. })
     })

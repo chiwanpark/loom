@@ -295,6 +295,7 @@ pub enum SessionEvent {
         job: crate::JobInfo,
         output: String,
     },
+    TurnContinued,
 }
 
 /// How a message a client sends goes into the conversation.

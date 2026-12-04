@@ -726,9 +726,22 @@ impl Client {
     }
 
     /// Starts compacting a session's context. Progress and the result arrive as
-    /// session events (`StateChanged`, `ContextCompacted`, or a `Warning`).
-    pub async fn compact_session(&self, session: &SessionId) -> Result<()> {
+    /// session events (`StateChanged`, `ContextCompacted`, or a `Warning`). The
+    /// `instructions` tell the summary what to focus on.
+    pub async fn compact_session(
+        &self,
+        session: &SessionId,
+        instructions: Option<String>,
+    ) -> Result<()> {
         self.ok(Command::CompactSession {
+            session: session.clone(),
+            instructions,
+        })
+        .await
+    }
+
+    pub async fn continue_session(&self, session: &SessionId) -> Result<()> {
+        self.ok(Command::ContinueSession {
             session: session.clone(),
         })
         .await

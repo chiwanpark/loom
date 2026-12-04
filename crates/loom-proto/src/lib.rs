@@ -108,6 +108,7 @@ mod tests {
         });
         roundtrip(SessionEvent::Cleared);
         roundtrip(SessionEvent::Rewound { seq: 12 });
+        roundtrip(SessionEvent::TurnContinued);
     }
 
     /// Events stored by an earlier agent still decode: these are the bytes
@@ -275,6 +276,11 @@ mod tests {
             Command::CloseTunnel { tunnel: 4 },
             Command::CompactSession {
                 session: session.clone(),
+                instructions: None,
+            },
+            Command::CompactSession {
+                session: session.clone(),
+                instructions: Some("the API changes".into()),
             },
             Command::WriteFile {
                 path: "src/main.rs".into(),
@@ -347,6 +353,9 @@ mod tests {
             Command::SetCommentGuard {
                 session: session.clone(),
                 enabled: false,
+            },
+            Command::ContinueSession {
+                session: session.clone(),
             },
         ] {
             message_roundtrip(ClientMessage::Request { id: 9, command });

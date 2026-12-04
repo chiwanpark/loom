@@ -18,6 +18,8 @@ pub enum CoreError {
     EmptyPrompt,
     #[error("there is nothing to compact in this session yet")]
     NothingToCompact,
+    #[error("there is nothing to continue: the last turn was not interrupted and did not fail")]
+    NothingToContinue,
     #[error("event {0} is not a user message of this conversation")]
     UnknownMessage(u64),
     #[error(

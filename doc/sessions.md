@@ -13,6 +13,38 @@
 
 A completed session becomes idle when you show it in a client and the window of the client is active. The agent tells all clients.
 
+## Slash commands
+
+Type `/` at the start of the prompt box to see the commands of the session. The desktop client and the Android app have the same commands.
+
+| Command | Effect |
+| --- | --- |
+| `/compact [focus]` | Summarize the earlier turns to free context. The optional focus tells the summary what to keep, for example `/compact the API changes`. |
+| `/clear` | Start the conversation again. See [Clear a conversation](#clear-a-conversation). |
+| `/rewind` | Go back to before one of your messages. See [Rewind a conversation](#rewind-a-conversation). |
+| `/continue` | Continue the last turn without a new message. See [Continue a turn](#continue-a-turn). |
+| `/model` | Choose the model of the session. |
+| `/effort [none\|minimal\|low\|medium\|high\|xhigh]` | Set the reasoning effort of the session. |
+| `/policy [ask\|allow\|allow-harmful\|deny]` | Set the action for tool calls that no policy rule matches. See [Policy and harmful tool calls](policy.md). |
+| `/comment-guard [on\|off]` | Turn the [comment guard](comment-guard.md) of the session on or off. |
+| `/rename [title]` | Rename the session. |
+| `/new` | Start a new session in the codespace. |
+| `/resume` | Open an archived session. |
+| `/archive` | Archive the session and close its tab. |
+| `/unarchive` | Restore an archived session to the list. Only an archived session has this command. |
+| `/system-prompt` | Show the [system prompt](#system-prompt) and the tools. |
+| `/help` | Show the commands. |
+
+A command without its optional argument opens a dialog. For example, `/effort` opens the list of efforts, and `/effort high` sets the effort immediately.
+
+The list of commands shows only the command names, not the argument values. On the desktop, use `up` and `down` to select a command, `enter` to run it, `tab` to add an argument, and `escape` to close the list. In the Android app, tap a command to run it, or tap the pencil to add an argument.
+
+A message is a command only when its first word is a known command. For example, `/etc/hosts is wrong` goes to the model as a usual message. A known command with an incorrect argument shows an error and stays in the prompt box.
+
+`/compact`, `/clear`, `/rewind`, and `/continue` are not available during a turn. The other commands are available during a turn: the agent uses a new setting at the next model call.
+
+The status bar of the desktop client and the row above the prompt box of the Android app show the settings of the session. To change a setting, use its command.
+
 ## Messages during a turn
 
 You can write a message while the agent works. During a turn, the prompt box has two send actions:
@@ -67,7 +99,7 @@ To turn off background jobs or to change their limits, see [Tools](configuration
 
 ## Clear a conversation
 
-To start a conversation again, click **Clear** below the prompt box. The agent deletes the conversation and its history permanently.
+To start a conversation again, run `/clear`. The agent deletes the conversation and its history permanently. If [background jobs](#background-jobs) of the session run, the client asks you first, because the agent stops them.
 
 These items stay:
 
@@ -82,6 +114,7 @@ The agent stops the [background jobs](#background-jobs) of the session.
 
 To go back to the point before one of your messages:
 
+- Run `/rewind` and select the message. The list shows your messages, newest first. The rewind starts immediately, with no confirmation.
 - On the desktop, click the rewind button on the message.
 - In the Android app, long-press the message and choose **Rewind to here**.
 
@@ -99,13 +132,19 @@ Limits:
 - After a compaction, you can rewind only to the last message before the summary, or to a message after the summary.
 - You cannot undo a rewind.
 
+## Continue a turn
+
+When a turn failed, when you stopped it, or when the agent restarted during it, run `/continue`. The agent starts a new turn without a new message, and the model continues from the conversation as it is. Background job messages that wait go into the new turn.
+
+You can run `/continue` only when the session is idle and its last turn did not complete.
+
 ## System prompt
 
 To see what the model gets in addition to the conversation, do one of these steps:
 
+- Run `/system-prompt`.
 - In the desktop client, right-click the tab of a session and choose **System prompt**.
 - In the command palette, choose **session: show system prompt**.
-- In the Android app, choose **System prompt** in the menu of a session.
 
 A tab shows the system prompt of the next model call of the session. It contains:
 

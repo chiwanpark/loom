@@ -108,7 +108,7 @@ async fn tasks_outlast_compaction_clearing_and_a_restart() {
     let mut sub = session.subscribe(None);
     run_turn(&session, &mut sub, "first").await;
     run_turn(&session, &mut sub, "second").await;
-    session.compact().unwrap();
+    session.compact(None).unwrap();
     collect_until(&mut sub, |e| {
         matches!(e, SessionEvent::ContextCompacted { .. })
     })

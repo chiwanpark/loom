@@ -82,7 +82,9 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
@@ -98,13 +100,21 @@ import com.chiwanpark.loom.core.Delivery
 import com.chiwanpark.loom.core.WaitingMessage
 import com.chiwanpark.loom.core.ConversationItem
 import com.chiwanpark.loom.core.JobSummary
+import com.chiwanpark.loom.core.JobsStop
 import com.chiwanpark.loom.core.Model
 import com.chiwanpark.loom.core.NoticeLevel
 import com.chiwanpark.loom.core.Policy
 import com.chiwanpark.loom.core.Reasoning
 import com.chiwanpark.loom.core.SessionStatus
+import com.chiwanpark.loom.core.SlashInvocation
+import com.chiwanpark.loom.core.SlashParse
+import com.chiwanpark.loom.core.SlashStatus
+import com.chiwanpark.loom.core.SlashSuggestion
 import com.chiwanpark.loom.core.ToolArguments
 import com.chiwanpark.loom.core.ToolState
+import com.chiwanpark.loom.core.jobsWarning
+import com.chiwanpark.loom.core.parseSlash
+import com.chiwanpark.loom.core.slashSuggestions
 import com.chiwanpark.loom.userMessage
 import com.mikepenz.markdown.compose.LocalMarkdownColors
 import com.mikepenz.markdown.compose.LocalMarkdownDimens
@@ -135,6 +145,11 @@ fun ConversationScreen(
     session: String,
     snackbar: SnackbarHostState,
     onShowJob: (ULong) -> Unit = {},
+    onNewSession: () -> Unit = {},
+    onResume: () -> Unit = {},
+    onArchive: () -> Unit = {},
+    onRename: () -> Unit = {},
+    onSystemPrompt: () -> Unit = {},
 ) {
     val conversation = link.conversation(session)
     val scope = rememberCoroutineScope()
@@ -143,6 +158,8 @@ fun ConversationScreen(
     var pickPolicy by remember { mutableStateOf(false) }
     var pickCommentGuard by remember { mutableStateOf(false) }
     var rewinding by remember { mutableStateOf<Long?>(null) }
+    var pickRewind by remember { mutableStateOf(false) }
+    var clearing by remember { mutableStateOf(false) }
     var draft by rememberSaveable { mutableStateOf("") }
 
     // Follows the conversation while it is on the back stack, also after reconnecting
@@ -181,6 +198,41 @@ fun ConversationScreen(
         }
     }
 
+    fun command(invocation: SlashInvocation) {
+        val connection = { link.connection() }
+        when (invocation) {
+            is SlashInvocation.Compact -> scope.attempt(snackbar) {
+                connection().compactSession(session, invocation.focus)
+            }
+            SlashInvocation.Clear -> if (link.runningJobs(session) > 0) {
+                clearing = true
+            } else {
+                scope.attempt(snackbar) { connection().clearSession(session) }
+            }
+            SlashInvocation.Rewind -> pickRewind = true
+            SlashInvocation.Continue -> scope.attempt(snackbar) { connection().continueSession(session) }
+            SlashInvocation.Model -> pickModel = true
+            is SlashInvocation.Effort -> invocation.effort?.let { effort ->
+                scope.attempt(snackbar) { connection().setReasoning(session, effort) }
+            } ?: run { pickReasoning = true }
+            is SlashInvocation.Policy -> invocation.policy?.let { policy ->
+                scope.attempt(snackbar) { connection().setPolicy(session, policy) }
+            } ?: run { pickPolicy = true }
+            is SlashInvocation.CommentGuard -> invocation.enabled?.let { enabled ->
+                scope.attempt(snackbar) { connection().setCommentGuard(session, enabled) }
+            } ?: run { pickCommentGuard = true }
+            is SlashInvocation.Rename -> invocation.title?.let { title ->
+                scope.attempt(snackbar) { connection().renameSession(session, title) }
+            } ?: onRename()
+            SlashInvocation.New -> onNewSession()
+            SlashInvocation.Resume -> onResume()
+            SlashInvocation.Archive -> onArchive()
+            SlashInvocation.Unarchive -> scope.attempt(snackbar) { connection().archiveSession(session, false) }
+            SlashInvocation.SystemPrompt -> onSystemPrompt()
+            SlashInvocation.Help -> draft = "/"
+        }
+    }
+
     Column(Modifier.fillMaxSize()) {
         Box(Modifier.weight(1f).fillMaxWidth()) {
             if (!conversation.loaded) {
@@ -209,6 +261,7 @@ fun ConversationScreen(
             onTextChange = { draft = it },
             busy = conversation.status != SessionStatus.IDLE && !completed,
             enabled = connected,
+            slash = conversation.slash,
             info = {
                 SessionInfo(
                     model = conversation.model,
@@ -216,16 +269,13 @@ fun ConversationScreen(
                     policy = conversation.policy,
                     commentGuard = conversation.commentGuard,
                     contextTokens = conversation.contextTokens,
-                    enabled = connected,
-                    onModel = { pickModel = true },
-                    onReasoning = { pickReasoning = true },
-                    onPolicy = { pickPolicy = true },
-                    onCommentGuard = { pickCommentGuard = true },
                 )
             },
             onSend = { text, delivery ->
                 scope.attempt(snackbar) { link.connection().sendPrompt(session, text, emptyList(), delivery) }
             },
+            onCommand = ::command,
+            onError = { message -> scope.launch { snackbar.showSnackbar(message) } },
             onStop = { scope.attempt(snackbar) { link.connection().interrupt(session) } },
         )
     }
@@ -249,6 +299,31 @@ fun ConversationScreen(
         CommentGuardDialog(current = conversation.commentGuard, onPick = { enabled ->
             scope.attempt(snackbar) { link.connection().setCommentGuard(session, enabled) }
         }, onDismiss = { pickCommentGuard = false })
+    }
+    if (pickRewind) {
+        RewindDialog(
+            conversation,
+            onPick = { key ->
+                scope.attempt(snackbar) {
+                    val taken = link.connection().rewindSession(session, key.toULong())
+                    draft = listOf(draft.trimEnd(), taken.text).filter { it.isNotEmpty() }.joinToString("\n\n")
+                }
+            },
+            onDismiss = { pickRewind = false },
+        )
+    }
+    if (clearing) {
+        val warning = jobsWarning(link.runningJobs(session).toUInt(), JobsStop.CLEAR_SESSION)
+        ConfirmDialog(
+            title = "Clear the conversation?",
+            text = listOfNotNull(
+                warning,
+                "The agent forgets the conversation. The session's tasks and the agent's notes stay.",
+            ).joinToString(" "),
+            confirm = "Clear",
+            onConfirm = { scope.attempt(snackbar) { link.connection().clearSession(session) } },
+            onDismiss = { clearing = false },
+        )
     }
     rewinding?.let { key ->
         ConfirmDialog(
@@ -921,15 +996,35 @@ private fun Composer(
     onTextChange: (String) -> Unit,
     busy: Boolean,
     enabled: Boolean,
+    slash: SlashStatus,
     info: @Composable () -> Unit = {},
     onSend: (String, Delivery) -> Unit,
+    onCommand: (SlashInvocation) -> Unit,
+    onError: (String) -> Unit,
     onStop: () -> Unit,
 ) {
     val canSend = enabled && text.isNotBlank()
+    var field by remember { mutableStateOf(TextFieldValue(text, TextRange(text.length))) }
+    if (field.text != text) field = TextFieldValue(text, TextRange(text.length))
+    val suggestions = remember(text, slash) { slashSuggestions(text, slash) }
+    fun run(invocation: SlashInvocation, unavailable: String?) {
+        if (unavailable != null) {
+            onError(unavailable)
+            return
+        }
+        onTextChange("")
+        onCommand(invocation)
+    }
     fun send(delivery: Delivery) {
         if (!canSend) return
-        onSend(text, delivery)
-        onTextChange("")
+        when (val parsed = parseSlash(text, slash)) {
+            is SlashParse.Message -> {
+                onSend(text, delivery)
+                onTextChange("")
+            }
+            is SlashParse.Command -> run(parsed.invocation, parsed.unavailable)
+            is SlashParse.Invalid -> onError(parsed.message)
+        }
     }
     HorizontalDivider()
     // The text field takes the whole width, and the buttons always have the row
@@ -938,11 +1033,26 @@ private fun Composer(
         Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
+        if (enabled && suggestions.isNotEmpty()) {
+            SlashMenu(
+                suggestions,
+                onRun = { suggestion ->
+                    when (val parsed = parseSlash(suggestion.completion.trimEnd(), slash)) {
+                        is SlashParse.Command -> run(parsed.invocation, parsed.unavailable)
+                        else -> {}
+                    }
+                },
+                onComplete = { suggestion -> onTextChange(suggestion.completion) },
+            )
+        }
         info()
         CompactTextField(
-            value = text,
-            onValueChange = onTextChange,
-            placeholder = if (busy) "Queue a message, or steer this turn" else "Message",
+            value = field,
+            onValueChange = {
+                field = it
+                onTextChange(it.text)
+            },
+            placeholder = if (busy) "Queue a message, or steer this turn" else "Message, or / for commands",
             modifier = Modifier.fillMaxWidth().onPreviewKeyEvent { event ->
                 // Ctrl+Enter on a hardware keyboard steers, as on the desktop, and sends while idle.
                 if (event.type == KeyEventType.KeyDown && event.key == Key.Enter && event.isCtrlPressed) {
@@ -978,6 +1088,60 @@ private fun Composer(
                 enabled = canSend,
                 contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
             ) { ButtonIcon(LoomIcons.Send, if (busy) "Queue" else "Send", widest = listOf("Queue", "Send")) }
+        }
+    }
+}
+
+@Composable
+private fun SlashMenu(
+    suggestions: List<SlashSuggestion>,
+    onRun: (SlashSuggestion) -> Unit,
+    onComplete: (SlashSuggestion) -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        tonalElevation = 2.dp,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState()).padding(vertical = 4.dp)) {
+            for (suggestion in suggestions) {
+                val muted = suggestion.unavailable != null
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable(onClickLabel = "Run") { onRun(suggestion) }
+                        .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            suggestion.usage,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontFamily = LocalCodeFont.current,
+                            color = if (muted) {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            listOfNotNull(suggestion.description, suggestion.unavailable).joinToString(" · "),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (suggestion.takesArgument) {
+                        IconButton(onClick = { onComplete(suggestion) }, modifier = Modifier.size(36.dp)) {
+                            LoomIcon(LoomIcons.Pencil, "Add an argument", size = 18.dp)
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -1051,6 +1215,46 @@ private fun ModelDialog(link: AgentLink, current: String?, onPick: (String) -> U
                             onDismiss()
                             onPick(model.modelRef)
                         }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun RewindDialog(conversation: ConversationState, onPick: (Long) -> Unit, onDismiss: () -> Unit) {
+    val targets = conversation.items
+        .filter { it.key >= conversation.rewindFrom && it.item is ConversationItem.User }
+        .reversed()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Rewind to before a message") },
+        text = {
+            if (targets.isEmpty()) {
+                Text("There is no message to rewind to.")
+            } else {
+                Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                    for (target in targets) {
+                        val user = target.item as ConversationItem.User
+                        val text = user.text.trim().ifEmpty {
+                            if (user.images.size == 1) "1 image" else "${user.images.size} images"
+                        }
+                        Text(
+                            text.lines().joinToString(" ") { it.trim() },
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable {
+                                    onDismiss()
+                                    onPick(target.key)
+                                }
+                                .padding(horizontal = 8.dp, vertical = 10.dp),
+                        )
                     }
                 }
             }
@@ -1170,7 +1374,8 @@ private fun formatTokens(tokens: ULong): String = when {
 
 /**
  * The session's model, reasoning effort, policy for tool calls, and context
- * used, in a row above the prompt box. All but the context open their pickers.
+ * used, in a row above the prompt box. It only shows them: slash commands
+ * change them.
  */
 @Composable
 private fun SessionInfo(
@@ -1179,11 +1384,6 @@ private fun SessionInfo(
     policy: Policy?,
     commentGuard: Boolean?,
     contextTokens: ULong?,
-    enabled: Boolean,
-    onModel: () -> Unit,
-    onReasoning: () -> Unit,
-    onPolicy: () -> Unit,
-    onCommentGuard: () -> Unit,
 ) {
     Row(
         Modifier.fillMaxWidth(),
@@ -1198,7 +1398,6 @@ private fun SessionInfo(
                 // The provider takes room the model's own name needs; the picker shows it.
                 model?.substringAfter('/') ?: "No model",
                 description = "Model",
-                onClick = onModel.takeIf { enabled },
                 modifier = Modifier.weight(1f, fill = false),
             )
             reasoning?.let {
@@ -1206,7 +1405,6 @@ private fun SessionInfo(
                     LoomIcons.Brain,
                     reasoningLabel(it),
                     description = "Reasoning effort",
-                    onClick = onReasoning.takeIf { enabled },
                 )
             }
             policy?.let {
@@ -1214,7 +1412,6 @@ private fun SessionInfo(
                     LoomIcons.ShieldCheck,
                     policyLabel(it),
                     description = "Tool calls without a rule",
-                    onClick = onPolicy.takeIf { enabled },
                 )
             }
             commentGuard?.let {
@@ -1222,34 +1419,24 @@ private fun SessionInfo(
                     LoomIcons.MessageSquareCode,
                     commentGuardLabel(it),
                     description = "Comment guard",
-                    onClick = onCommentGuard.takeIf { enabled },
                 )
             }
         }
-        contextTokens?.let { InfoItem(LoomIcons.Gauge, formatTokens(it), description = "Context used", onClick = null) }
+        contextTokens?.let { InfoItem(LoomIcons.Gauge, formatTokens(it), description = "Context used") }
     }
 }
 
-/** An icon and a short value, which opens a picker when it has `onClick`. */
+/** An icon and a short value. */
 @Composable
 private fun InfoItem(
     icon: Int,
     text: String,
     description: String,
-    onClick: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     val color = MaterialTheme.colorScheme.onSurfaceVariant
     Row(
         modifier
-            .clip(RoundedCornerShape(6.dp))
-            .then(
-                if (onClick != null) {
-                    Modifier.clickable(onClickLabel = description, onClick = onClick)
-                } else {
-                    Modifier
-                },
-            )
             .semantics(mergeDescendants = true) { contentDescription = "$description: $text" }
             .padding(horizontal = 6.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,

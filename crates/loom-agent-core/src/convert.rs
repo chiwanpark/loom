@@ -249,6 +249,7 @@ pub fn api_error(err: &crate::CoreError) -> loom_proto::ApiError {
         CoreError::NoModel
         | CoreError::EmptyPrompt
         | CoreError::NothingToCompact
+        | CoreError::NothingToContinue
         | CoreError::NotesTooLarge { .. }
         | CoreError::TooManyTasks { .. }
         | CoreError::EmptyTask => ErrorCode::BadRequest,

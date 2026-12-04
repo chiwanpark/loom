@@ -137,14 +137,14 @@ If the codespace has no open session, the app starts a new session when you open
 The menu of the top bar has three groups:
 
 1. The items of the tab that shows.
-   - For a session: **System prompt**, **Compact the context**, **Clear the conversation**, **Rename the session**, and **Archive the session**.
    - For a terminal: **Paste**, **Copy the screen**, and **Close the terminal**.
+   - For a session, use the [slash commands](sessions.md#slash-commands) instead, for example `/system-prompt`, `/compact`, `/clear`, `/rename`, and `/archive`.
 2. The panels: **Changes**, **Files**, **Ports**, **Notes**, **Tasks**, and **Jobs**. See [Panels](#panels).
 3. The items of the codespace. See [Codespace menu](#codespace-menu).
 
 ### Resume a session
 
-1. Press **+** at the end of the row of tabs, and choose **Resume a session**.
+1. Press **+** at the end of the row of tabs and choose **Resume a session**, or run `/resume`.
 2. Select a session. You can type to find a session by its title.
 
 The list shows the archived sessions of the codespace, and the sessions of the closed codespaces of the same workspace, newest first. The session opens in a new tab. See [Session archive](oracle.md#session-archive).
@@ -158,17 +158,16 @@ In a session, you can do these steps:
 - Approve or deny tool calls.
 - Send messages, and queue or steer a running turn with them. See [Messages during a turn](sessions.md#messages-during-a-turn).
 - Stop a turn.
-- Compact or clear the conversation.
-- Rewind the conversation to one of your messages. Long-press the message. See [Rewind a conversation](sessions.md#rewind-a-conversation).
-- Rename the session.
+- Run [slash commands](sessions.md#slash-commands). Type `/` in the prompt box to see them. For example, compact, clear, or continue the conversation, or rename the session.
+- Rewind the conversation to one of your messages. Long-press the message, or run `/rewind`. See [Rewind a conversation](sessions.md#rewind-a-conversation).
 - Edit the notes of the agent and the tasks of the session.
 
-The row above the prompt box shows the context used. It also lets you select these settings:
+The row above the prompt box shows the context used and these settings:
 
-- The model.
-- The reasoning effort.
-- The action for tool calls that no policy rule matches: ask, allow, allow harmful, or deny. See [Policy and harmful tool calls](policy.md).
-- The [comment guard](comment-guard.md).
+- The model. Change it with `/model`.
+- The reasoning effort. Change it with `/effort`.
+- The action for tool calls that no policy rule matches: ask, allow, allow harmful, or deny. Change it with `/policy`. See [Policy and harmful tool calls](policy.md).
+- The [comment guard](comment-guard.md). Change it with `/comment-guard`.
 
 A new session gets these settings from the configuration of the agent, and the row shows their values. For example, if the agent has `llm.default_reasoning_effort: high`, the row shows **High**.
 
@@ -262,7 +261,7 @@ The card of a `shell` call that started a job shows the job number and its state
 
 The app asks you before an action stops running jobs:
 
-- Archiving a session, also with **×** on its tab. Clearing a conversation. The clear dialog shows the number of jobs.
+- Archiving a session, also with **×** on its tab. Clearing a conversation with `/clear`. The dialog shows the number of jobs.
 - **Stop codespace** and **Close codespace**.
 
 ## Connections

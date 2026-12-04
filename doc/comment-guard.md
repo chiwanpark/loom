@@ -36,7 +36,6 @@ When the guard is on, the system prompt tells the model not to add comments.
 
 You can turn the guard on or off for one session:
 
-- In the desktop app, use **Comment guard** in the status bar.
-- In the Android app, use the comment guard item in the row above the prompt box.
+- Run `/comment-guard on` or `/comment-guard off`. `/comment-guard` without an argument opens a dialog. See [Slash commands](sessions.md#slash-commands).
 
 A new session uses the `mode` of `agent.yaml`. The status bar and the row show if the guard is on or off. If `mode` is `off`, **On** uses `block`.

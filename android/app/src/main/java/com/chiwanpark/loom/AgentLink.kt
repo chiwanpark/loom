@@ -22,6 +22,7 @@ import com.chiwanpark.loom.core.Policy
 import com.chiwanpark.loom.core.Reasoning
 import com.chiwanpark.loom.core.SessionStatus
 import com.chiwanpark.loom.core.SessionSummary
+import com.chiwanpark.loom.core.SlashStatus
 import com.chiwanpark.loom.core.TaskItem
 import com.chiwanpark.loom.core.Terminal
 import com.chiwanpark.loom.core.TerminalFrame
@@ -83,6 +84,9 @@ class ConversationState(val session: String) {
     /** The key of the first user message the conversation can go back to; a compaction summarized the ones before. */
     var rewindFrom by mutableStateOf(0L)
 
+    var slash by mutableStateOf(SlashStatus(busy = false, empty = true, canContinue = false, archived = false))
+        private set
+
     /** Counts the updates, so the screen can follow every change, also one that only grows the last item. */
     var revision by mutableStateOf(0L)
         private set
@@ -108,6 +112,7 @@ class ConversationState(val session: String) {
         pendingApprovals = update.pendingApprovals.toInt()
         waiting = update.waiting
         rewindFrom = update.rewindFrom.toLong()
+        slash = update.slash
         loaded = true
         revision++
     }

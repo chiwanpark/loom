@@ -20,6 +20,7 @@ mod oracle;
 mod ports;
 mod records;
 mod runtime;
+mod slash;
 mod terminal;
 
 pub use agent::AgentConnection;
@@ -38,6 +39,10 @@ pub use oracle::{
 };
 pub use ports::{Forward, HostPort};
 pub use records::*;
+pub use slash::{
+    SlashCommand, SlashInvocation, SlashParse, SlashStatus, SlashSuggestion, parse_slash,
+    slash_suggestions,
+};
 pub use terminal::{
     KeyModifiers, Terminal, TerminalColor, TerminalCursor, TerminalCursorShape, TerminalFrame,
     TerminalKey, TerminalPlace, TerminalRun, TerminalSummary,

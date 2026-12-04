@@ -224,13 +224,13 @@ async fn compacts_on_request_below_the_threshold() {
         ],
     );
     let session = h.agent.create_session(None).unwrap();
-    let err = session.compact().unwrap_err();
+    let err = session.compact(None).unwrap_err();
     assert!(err.to_string().contains("nothing to compact"), "{err}");
 
     let mut sub = session.subscribe(None);
     run_turn(&session, &mut sub, "hello").await;
     run_turn(&session, &mut sub, "continue").await;
-    session.compact().unwrap();
+    session.compact(Some("the greeting".into())).unwrap();
     let mut events = collect_until(&mut sub, |e| {
         matches!(e, SessionEvent::ContextCompacted { .. })
     })
@@ -269,6 +269,12 @@ async fn compacts_on_request_below_the_threshold() {
     assert!(!session.is_busy());
     let requests = h.provider.requests();
     assert!(requests[2].system.as_deref().unwrap().contains("summarize"));
+    let request = first_text(requests[2].messages.last().unwrap());
+    assert!(
+        request.starts_with("Summarize the conversation"),
+        "{request}"
+    );
+    assert!(request.ends_with("\nthe greeting"), "{request}");
 }
 
 #[tokio::test]
@@ -282,14 +288,14 @@ async fn manual_compaction_can_be_interrupted() {
     run_turn(&session, &mut sub, "one").await;
     run_turn(&session, &mut sub, "two").await;
     let before = session.history();
-    session.compact().unwrap();
+    session.compact(None).unwrap();
     assert!(session.is_busy());
     assert!(
         session
             .send_prompt(vec![loom_proto::ContentPart::text("x")])
             .is_err()
     );
-    assert!(session.compact().is_err());
+    assert!(session.compact(None).is_err());
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     assert!(session.interrupt());
     session.wait_idle().await;

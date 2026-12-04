@@ -78,7 +78,6 @@ fun CodespaceScreen(app: LoomApplication, loom: Loom, link: AgentLink, session: 
     var shownJob by rememberSaveable { mutableStateOf<Long?>(null) }
     var archiving by remember { mutableStateOf<String?>(null) }
     var renaming by remember { mutableStateOf(false) }
-    var clearing by remember { mutableStateOf(false) }
     var resuming by remember { mutableStateOf(false) }
     var stopping by remember { mutableStateOf(false) }
     var closing by remember { mutableStateOf<Pair<OracleLink, Codespace>?>(null) }
@@ -171,19 +170,6 @@ fun CodespaceScreen(app: LoomApplication, loom: Loom, link: AgentLink, session: 
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                         val close = { menu = false }
                         when (selected) {
-                            is CodespaceTab.Session -> {
-                                val id = selected.id
-                                MenuEntry("System prompt", LoomIcons.ScrollText, close) {
-                                    app.navigator.push(Screen.SystemPrompt(link.host, link.instance, id))
-                                }
-                                MenuEntry("Compact the context", LoomIcons.FoldVertical, close) {
-                                    scope.attempt(snackbar) { link.connection().compactSession(id) }
-                                }
-                                MenuEntry("Clear the conversation", LoomIcons.Eraser, close) { clearing = true }
-                                MenuEntry("Rename the session", LoomIcons.Pencil, close) { renaming = true }
-                                MenuEntry("Archive the session", LoomIcons.Archive, close) { requestArchive(id) }
-                                HorizontalDivider()
-                            }
                             is CodespaceTab.Terminal -> link.terminal(selected.number)?.let { tab ->
                                 MenuEntry("Paste", LoomIcons.ClipboardPaste, close) {
                                     val text = clipboard?.primaryClip?.takeIf { it.itemCount > 0 }
@@ -199,7 +185,7 @@ fun CodespaceScreen(app: LoomApplication, loom: Loom, link: AgentLink, session: 
                                 }
                                 HorizontalDivider()
                             }
-                            null -> {}
+                            is CodespaceTab.Session, null -> {}
                         }
                         for (entry in CodespacePanel.entries) {
                             MenuEntry(entry.label, entry.icon, close) { panel = entry }
@@ -270,6 +256,13 @@ fun CodespaceScreen(app: LoomApplication, loom: Loom, link: AgentLink, session: 
                                 shownJob = id.toLong()
                                 panel = CodespacePanel.JOBS
                             },
+                            onNewSession = { newSession() },
+                            onResume = { resuming = true },
+                            onArchive = { requestArchive(selected.id) },
+                            onRename = { renaming = true },
+                            onSystemPrompt = {
+                                app.navigator.push(Screen.SystemPrompt(link.host, link.instance, selected.id))
+                            },
                         )
                     }
                     is CodespaceTab.Terminal -> states.SaveableStateProvider(selected.key) {
@@ -331,19 +324,6 @@ fun CodespaceScreen(app: LoomApplication, loom: Loom, link: AgentLink, session: 
             confirm = "Archive",
             onConfirm = { archive(id) },
             onDismiss = { archiving = null },
-        )
-    }
-    if (clearing && shownSession != null) {
-        val warning = jobsWarning(link.runningJobs(shownSession).toUInt(), JobsStop.CLEAR_SESSION)
-        ConfirmDialog(
-            title = "Clear the conversation?",
-            text = listOfNotNull(
-                warning,
-                "The agent forgets the conversation. The session's tasks and the agent's notes stay.",
-            ).joinToString(" "),
-            confirm = "Clear",
-            onConfirm = { scope.attempt(snackbar) { link.connection().clearSession(shownSession) } },
-            onDismiss = { clearing = false },
         )
     }
     if (resuming) {

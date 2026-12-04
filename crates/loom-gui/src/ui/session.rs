@@ -8,12 +8,16 @@ use gpui::{
     StyledImage, Subscription, Window, div, img, prelude::FluentBuilder, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::input::{InputEvent, Paste, Textarea, TextareaState};
-use gpui_component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_component::input::{
+    Enter, Escape, IndentInline, InputEvent, MoveDown, MoveUp, Paste, Textarea, TextareaState,
+};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Disableable, Icon, IconName, Sizable, h_flex, v_flex};
-use loom_client::proto::{ContentPart, Decision, Delivery, SessionId, UsageLimit};
+use loom_client::proto::{
+    ContentPart, Decision, Delivery, PolicyAction, ReasoningEffort, SessionId, UsageLimit,
+};
 use loom_view_model::jobs::JobsStop;
+use loom_view_model::slash::{self, Invocation, Suggestion};
 
 use crate::attachments::{self, AttachError};
 use crate::conversation::{Conversation, delivery_label, pending_text};
@@ -21,11 +25,14 @@ use crate::state::{AgentConnection, ConnectionEvent, UsageState};
 use crate::ui::dialogs;
 use crate::ui::messages::{self, MessageList, MessagesEvent};
 use crate::ui::notify;
+use crate::ui::picker::{PickerItem, open_picker};
 
 pub(crate) const CONTEXT: &str = "Composer";
-const PLACEHOLDER: &str = "Ask the agent… (Enter to send, Shift+Enter for a new line)";
+const PLACEHOLDER: &str =
+    "Ask the agent… (Enter to send, Shift+Enter for a new line, / for commands)";
 const BUSY_PLACEHOLDER: &str =
     "Ask the agent… (Enter to queue for the next turn, Ctrl+Enter to steer this one)";
+const REWIND_LABEL_CHARS: usize = 120;
 
 /// The key that steers the running turn, as a tooltip shows it.
 fn steer_key() -> &'static str {
@@ -45,6 +52,8 @@ pub struct SessionView {
     focus: FocusHandle,
     /// Whether the prompt's placeholder is the one for a running turn.
     busy_placeholder: bool,
+    slash_selected: usize,
+    slash_dismissed: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -65,50 +74,54 @@ impl SessionView {
         let messages = cx.new(|cx| MessageList::new(conversation.clone(), cx));
         let jobs = connection.read(cx).jobs.clone();
         messages.update(cx, |messages, cx| messages.set_jobs(&jobs, cx));
-        let subscriptions = vec![
-            cx.observe_in(&conversation, window, |this, _, window, cx| {
-                this.update_placeholder(window, cx);
-                cx.notify();
-            }),
-            cx.observe(&connection, |_, _, cx| cx.notify()),
-            cx.subscribe(&connection, |this, conn, event, cx| {
-                if let ConnectionEvent::JobsChanged = event {
-                    let jobs = conn.read(cx).jobs.clone();
-                    this.messages
-                        .update(cx, |messages, cx| messages.set_jobs(&jobs, cx));
-                }
-            }),
-            cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
-                if let InputEvent::PressEnter {
-                    shift: false,
-                    secondary,
-                } = event
-                {
-                    let delivery = if *secondary {
-                        Delivery::Steer
-                    } else {
-                        Delivery::Queue
-                    };
-                    this.submit(delivery, window, cx);
-                }
-            }),
-            cx.subscribe_in(
-                &messages,
-                window,
-                |this, _, event: &MessagesEvent, window, cx| match event {
-                    MessagesEvent::Resolve { call_id, decision } => {
-                        this.resolve(call_id.clone(), *decision, window, cx)
+        let subscriptions =
+            vec![
+                cx.observe_in(&conversation, window, |this, _, window, cx| {
+                    this.update_placeholder(window, cx);
+                    cx.notify();
+                }),
+                cx.observe(&connection, |_, _, cx| cx.notify()),
+                cx.subscribe(&connection, |this, conn, event, cx| {
+                    if let ConnectionEvent::JobsChanged = event {
+                        let jobs = conn.read(cx).jobs.clone();
+                        this.messages
+                            .update(cx, |messages, cx| messages.set_jobs(&jobs, cx));
                     }
-                    MessagesEvent::LoadEarlier => {
-                        let id = this.session_id(cx);
-                        this.connection.update(cx, |conn, cx| {
-                            conn.load_earlier(&id, crate::conversation::PAGE_ITEMS, cx)
-                        });
+                }),
+                cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+                    match event {
+                        InputEvent::PressEnter {
+                            shift: false,
+                            secondary,
+                        } => {
+                            let delivery = if *secondary {
+                                Delivery::Steer
+                            } else {
+                                Delivery::Queue
+                            };
+                            this.submit(delivery, window, cx);
+                        }
+                        InputEvent::Change => this.reset_slash(cx),
+                        _ => {}
                     }
-                    MessagesEvent::Rewind { seq } => this.confirm_rewind(*seq, window, cx),
-                },
-            ),
-        ];
+                }),
+                cx.subscribe_in(
+                    &messages,
+                    window,
+                    |this, _, event: &MessagesEvent, window, cx| match event {
+                        MessagesEvent::Resolve { call_id, decision } => {
+                            this.resolve(call_id.clone(), *decision, window, cx)
+                        }
+                        MessagesEvent::LoadEarlier => {
+                            let id = this.session_id(cx);
+                            this.connection.update(cx, |conn, cx| {
+                                conn.load_earlier(&id, crate::conversation::PAGE_ITEMS, cx)
+                            });
+                        }
+                        MessagesEvent::Rewind { seq } => this.confirm_rewind(*seq, window, cx),
+                    },
+                ),
+            ];
         Self {
             connection,
             conversation,
@@ -117,6 +130,8 @@ impl SessionView {
             attachments: Vec::new(),
             focus: cx.focus_handle(),
             busy_placeholder: false,
+            slash_selected: 0,
+            slash_dismissed: false,
             _subscriptions: subscriptions,
         }
     }
@@ -220,10 +235,314 @@ impl SessionView {
         self.add_images(images, window, cx);
     }
 
+    fn set_prompt(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.input.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+            input.insert(text.to_owned(), window, cx);
+            input.focus(window, cx);
+        });
+        self.reset_slash(cx);
+    }
+
+    fn reset_slash(&mut self, cx: &mut Context<Self>) {
+        self.slash_selected = 0;
+        self.slash_dismissed = false;
+        cx.notify();
+    }
+
+    fn slash_suggestions(&self, cx: &App) -> Vec<Suggestion> {
+        if self.slash_dismissed {
+            return Vec::new();
+        }
+        let text = self.input.read(cx).value();
+        slash::suggestions(&text, &self.conversation.read(cx).slash_status())
+    }
+
+    fn selected_slash(&self, cx: &App) -> Option<Suggestion> {
+        let suggestions = self.slash_suggestions(cx);
+        let last = suggestions.len().checked_sub(1)?;
+        suggestions.get(self.slash_selected.min(last)).copied()
+    }
+
+    fn move_slash(&mut self, up: bool, cx: &mut Context<Self>) {
+        let count = self.slash_suggestions(cx).len();
+        if count == 0 {
+            return;
+        }
+        cx.stop_propagation();
+        let current = self.slash_selected.min(count - 1);
+        self.slash_selected = if up {
+            (current + count - 1) % count
+        } else {
+            (current + 1) % count
+        };
+        cx.notify();
+    }
+
+    fn on_slash_up(&mut self, _: &MoveUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_slash(true, cx);
+    }
+
+    fn on_slash_down(&mut self, _: &MoveDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_slash(false, cx);
+    }
+
+    fn on_slash_escape(&mut self, _: &Escape, _: &mut Window, cx: &mut Context<Self>) {
+        if self.slash_suggestions(cx).is_empty() {
+            return;
+        }
+        cx.stop_propagation();
+        self.slash_dismissed = true;
+        cx.notify();
+    }
+
+    fn on_slash_tab(&mut self, _: &IndentInline, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(suggestion) = self.selected_slash(cx) else {
+            return;
+        };
+        cx.stop_propagation();
+        self.set_prompt(&suggestion.command.completion(), window, cx);
+    }
+
+    fn on_slash_enter(&mut self, action: &Enter, window: &mut Window, cx: &mut Context<Self>) {
+        if action.shift || self.selected_slash(cx).is_none() {
+            return;
+        }
+        cx.stop_propagation();
+        self.accept_slash(window, cx);
+    }
+
+    fn accept_slash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(suggestion) = self.selected_slash(cx) else {
+            return;
+        };
+        if let Some(reason) = suggestion.unavailable {
+            notify::error(window, cx, reason);
+            return;
+        }
+        let Ok(Some(invocation)) = slash::parse(&format!("/{}", suggestion.command.name())) else {
+            return;
+        };
+        self.set_prompt("", window, cx);
+        self.run_command(invocation, window, cx);
+    }
+
+    fn click_slash(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.slash_selected = index;
+        self.accept_slash(window, cx);
+    }
+
+    fn run_command(&mut self, invocation: Invocation, window: &mut Window, cx: &mut Context<Self>) {
+        let connection = self.connection.clone();
+        let session = self.session_id(cx);
+        match invocation {
+            Invocation::Compact { focus } => self.compact(focus, window, cx),
+            Invocation::Clear => self.confirm_clear(window, cx),
+            Invocation::Rewind => self.pick_rewind(window, cx),
+            Invocation::Continue => self.continue_turn(window, cx),
+            Invocation::Model => dialogs::open_model_picker(connection, Some(session), window, cx),
+            Invocation::Effort(Some(effort)) => {
+                connection.update(cx, |conn, cx| conn.set_reasoning(session, effort, cx));
+            }
+            Invocation::Effort(None) => {
+                let current = self.conversation.read(cx).info.reasoning;
+                pick_setting(
+                    "Reasoning effort",
+                    &REASONING_CHOICES,
+                    current,
+                    (connection, session),
+                    |conn, session, effort: ReasoningEffort, cx| {
+                        conn.set_reasoning(session, effort, cx)
+                    },
+                    window,
+                    cx,
+                );
+            }
+            Invocation::Policy(Some(policy)) => {
+                connection.update(cx, |conn, cx| conn.set_policy(session, policy, cx));
+            }
+            Invocation::Policy(None) => {
+                let current = self.conversation.read(cx).info.policy_default;
+                pick_setting(
+                    "Default action for tool calls",
+                    &POLICY_CHOICES,
+                    current,
+                    (connection, session),
+                    |conn, session, policy: PolicyAction, cx| conn.set_policy(session, policy, cx),
+                    window,
+                    cx,
+                );
+            }
+            Invocation::CommentGuard(Some(enabled)) => {
+                connection.update(cx, |conn, cx| conn.set_comment_guard(session, enabled, cx));
+            }
+            Invocation::CommentGuard(None) => {
+                let current = self.conversation.read(cx).info.comment_guard;
+                pick_setting(
+                    "Comment guard",
+                    &COMMENT_GUARD_CHOICES,
+                    current,
+                    (connection, session),
+                    |conn, session, enabled: bool, cx| conn.set_comment_guard(session, enabled, cx),
+                    window,
+                    cx,
+                );
+            }
+            Invocation::Rename(Some(title)) => {
+                connection.update(cx, |conn, cx| conn.rename(session, Some(title), cx));
+            }
+            Invocation::Rename(None) => {
+                let title = self.title(cx);
+                open_rename(connection, session, title, window, cx);
+            }
+            Invocation::New => {
+                window.dispatch_action(Box::new(crate::ui::workspace::NewSession), cx)
+            }
+            Invocation::Resume => {
+                window.dispatch_action(Box::new(crate::ui::workspace::ResumeSession), cx)
+            }
+            Invocation::Archive => {
+                window.dispatch_action(Box::new(crate::ui::workspace::ArchiveSession), cx)
+            }
+            Invocation::Unarchive => {
+                connection.update(cx, |conn, cx| conn.set_archived(session, false, cx));
+            }
+            Invocation::SystemPrompt => {
+                window.dispatch_action(Box::new(crate::ui::workspace::ShowSystemPrompt), cx)
+            }
+            Invocation::Help => self.set_prompt("/", window, cx),
+        }
+    }
+
+    fn pick_rewind(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let targets = self.conversation.read(cx).rewind_targets();
+        if targets.is_empty() {
+            notify::info(window, cx, "There is no message to rewind to.");
+            return;
+        }
+        let this = cx.entity().downgrade();
+        let items = targets
+            .into_iter()
+            .map(|(seq, text)| {
+                let this = this.clone();
+                let label: String = text
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .chars()
+                    .take(REWIND_LABEL_CHARS)
+                    .collect();
+                PickerItem::new(label, move |window, cx| {
+                    let _ = this.update(cx, |this, cx| this.rewind(seq, window, cx));
+                })
+            })
+            .collect();
+        open_picker(
+            "Rewind to before a message",
+            "Find a message…",
+            items,
+            window,
+            cx,
+        );
+    }
+
+    fn continue_turn(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let conn = self.connection.read(cx);
+        let client = conn.client.clone();
+        let session = self.session_id(cx);
+        let task = conn
+            .backend
+            .run(async move { client.continue_session(&session).await });
+        self.messages.update(cx, |messages, cx| messages.follow(cx));
+        cx.spawn_in(window, async move |_, cx: &mut AsyncWindowContext| {
+            if let Some(Err(err)) = task.await {
+                let _ = cx.update(|window, cx| {
+                    notify::error(window, cx, format!("Could not continue the turn: {err}"))
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn render_slash(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let suggestions = self.slash_suggestions(cx);
+        let last = suggestions.len().checked_sub(1)?;
+        let selected = self.slash_selected.min(last);
+        let theme = cx.theme().clone();
+        let rows = suggestions.into_iter().enumerate().map(|(ix, suggestion)| {
+            let command = suggestion.command;
+            let muted = suggestion.unavailable.is_some();
+            h_flex()
+                .id(("slash", ix))
+                .debug_selector(move || format!("slash-{}", command.name()))
+                .w_full()
+                .px_2()
+                .py_1()
+                .gap_3()
+                .rounded_sm()
+                .cursor_pointer()
+                .when(ix == selected, |el| el.bg(theme.list_active))
+                .hover(|style| style.bg(theme.list_hover))
+                .on_click(cx.listener(move |this, _, window, cx| this.click_slash(ix, window, cx)))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_sm()
+                        .font_family(theme.mono_font_family.clone())
+                        .when(muted, |el| el.text_color(theme.muted_foreground))
+                        .child(command.usage()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child(match suggestion.unavailable {
+                            Some(reason) => format!("{} ({reason})", command.description()),
+                            None => command.description().to_owned(),
+                        }),
+                )
+        });
+        Some(
+            v_flex()
+                .id("slash-menu")
+                .w_full()
+                .max_h(px(280.))
+                .overflow_y_scroll()
+                .p_1()
+                .rounded_md()
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.popover)
+                .children(rows),
+        )
+    }
+
     /// Sends the prompt: it starts a turn when none runs, and otherwise waits
     /// as `delivery` says.
     fn submit(&mut self, delivery: Delivery, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.input.read(cx).value().trim().to_owned();
+        match slash::parse(&text) {
+            Ok(None) => {}
+            Ok(Some(invocation)) => {
+                let status = self.conversation.read(cx).slash_status();
+                if let Some(reason) = invocation.command().unavailable(&status) {
+                    self.set_prompt(&text, window, cx);
+                    notify::error(window, cx, reason);
+                    return;
+                }
+                self.set_prompt("", window, cx);
+                self.run_command(invocation, window, cx);
+                return;
+            }
+            Err(message) => {
+                self.set_prompt(&text, window, cx);
+                notify::error(window, cx, message);
+                return;
+            }
+        }
         if text.is_empty() && self.attachments.is_empty() {
             return;
         }
@@ -361,13 +680,13 @@ impl SessionView {
         Some(v_flex().w_full().gap_1().children(rows))
     }
 
-    fn compact(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn compact(&mut self, focus: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let conn = self.connection.read(cx);
         let client = conn.client.clone();
         let session = self.session_id(cx);
         let task = conn
             .backend
-            .run(async move { client.compact_session(&session).await });
+            .run(async move { client.compact_session(&session, focus).await });
         cx.spawn_in(window, async move |_, cx: &mut AsyncWindowContext| {
             if let Some(Err(err)) = task.await {
                 let _ = cx.update(|window, cx| notify::error(window, cx, err.to_string()));
@@ -395,18 +714,19 @@ impl SessionView {
     }
 
     fn confirm_clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let this = cx.entity().downgrade();
         let session = self.session_id(cx);
         let running = self.connection.read(cx).running_jobs(Some(&session));
-        let mut description =
-            "The agent forgets everything in this session so far and starts over. \
+        let Some(warning) = loom_view_model::jobs::stop_warning(running, JobsStop::ClearSession)
+        else {
+            self.clear(window, cx);
+            return;
+        };
+        let this = cx.entity().downgrade();
+        let description = format!(
+            "{warning} The agent forgets everything in this session so far and starts over. \
              The session keeps its name, model, reasoning effort, and approvals. \
              This cannot be undone."
-                .to_string();
-        if let Some(warning) = loom_view_model::jobs::stop_warning(running, JobsStop::ClearSession)
-        {
-            description = format!("{warning} {description}");
-        }
+        );
         dialogs::confirm(
             "Clear this conversation?",
             description,
@@ -521,6 +841,32 @@ pub fn open_rename(
         window,
         cx,
     );
+}
+
+type ApplySetting<T> = fn(&mut AgentConnection, SessionId, T, &mut Context<AgentConnection>);
+
+fn pick_setting<T: Copy + PartialEq + 'static>(
+    title: &str,
+    choices: &[(T, &'static str)],
+    current: T,
+    target: (Entity<AgentConnection>, SessionId),
+    apply: ApplySetting<T>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let (connection, session) = target;
+    let items = choices
+        .iter()
+        .map(|&(value, label)| {
+            let (connection, session) = (connection.clone(), session.clone());
+            PickerItem::new(label, move |_, cx| {
+                let session = session.clone();
+                connection.update(cx, |conn, cx| apply(conn, session, value, cx));
+            })
+            .hint((value == current).then(|| "Current".to_owned()))
+        })
+        .collect();
+    open_picker(title, "Filter…", items, window, cx);
 }
 
 pub use loom_view_model::labels::{
@@ -713,117 +1059,50 @@ impl SessionView {
         let theme = cx.theme();
         let this = view.read(cx);
         let conv = this.conversation.read(cx);
-        let weak = view.downgrade();
         let mut items = Vec::new();
 
         let model = conv.info.model.clone().unwrap_or_else(|| "no model".into());
-        let picker = weak.clone();
         items.push(
-            Button::new("status-model")
-                .ghost()
-                .xsmall()
-                .icon(IconName::Bot)
-                .label(model)
-                .tooltip("Model for this session (click to change)")
-                .on_click(move |_, window, cx| {
-                    let Some(view) = picker.upgrade() else {
-                        return;
-                    };
-                    let view = view.read(cx);
-                    let (connection, session) = (view.connection.clone(), view.session_id(cx));
-                    dialogs::open_model_picker(connection, Some(session), window, cx);
-                })
-                .into_any_element(),
+            status_item(
+                "status-model",
+                IconName::Bot,
+                model,
+                "Model of this session. Change it with /model.",
+            )
+            .into_any_element(),
         );
 
-        let current = conv.info.reasoning;
-        let menu_view = weak.clone();
         items.push(
-            Button::new("status-effort")
-                .ghost()
-                .xsmall()
-                .icon(Icon::new(gpui_kit_assets::IconName::Brain))
-                .label(reasoning_label(current))
-                .tooltip("Reasoning effort for this session")
-                .dropdown_menu(move |mut menu, _, _| {
-                    for (value, label) in REASONING_CHOICES {
-                        let view = menu_view.clone();
-                        menu = menu.item(
-                            PopupMenuItem::new(label)
-                                .checked(value == current)
-                                .on_click(move |_, _, cx| {
-                                    let _ = view.update(cx, |this, cx| {
-                                        let session = this.session_id(cx);
-                                        this.connection.update(cx, |conn, cx| {
-                                            conn.set_reasoning(session, value, cx)
-                                        });
-                                    });
-                                }),
-                        );
-                    }
-                    menu
-                })
-                .into_any_element(),
+            status_item(
+                "status-effort",
+                Icon::new(gpui_kit_assets::IconName::Brain),
+                reasoning_label(conv.info.reasoning),
+                "Reasoning effort of this session. Change it with /effort.",
+            )
+            .into_any_element(),
         );
 
-        let current = conv.info.policy_default;
-        let menu_view = weak.clone();
         items.push(
-            Button::new("status-policy")
-                .ghost()
-                .xsmall()
-                .icon(Icon::new(gpui_kit_assets::IconName::ShieldCheck))
-                .label(policy_label(current))
-                .tooltip("Default action for tool calls without a matching policy rule")
-                .dropdown_menu(move |mut menu, _, _| {
-                    for (value, label) in POLICY_CHOICES {
-                        let view = menu_view.clone();
-                        menu = menu.item(
-                            PopupMenuItem::new(label)
-                                .checked(value == current)
-                                .on_click(move |_, _, cx| {
-                                    let _ = view.update(cx, |this, cx| {
-                                        let session = this.session_id(cx);
-                                        this.connection.update(cx, |conn, cx| {
-                                            conn.set_policy(session, value, cx)
-                                        });
-                                    });
-                                }),
-                        );
-                    }
-                    menu
-                })
-                .into_any_element(),
+            status_item(
+                "status-policy",
+                Icon::new(gpui_kit_assets::IconName::ShieldCheck),
+                policy_label(conv.info.policy_default),
+                "Default action for tool calls without a matching policy rule. Change it with /policy.",
+            )
+            .into_any_element(),
         );
 
-        let current = conv.info.comment_guard;
-        let menu_view = weak.clone();
         items.push(
-            Button::new("status-comment-guard")
-                .ghost()
-                .xsmall()
-                .icon(Icon::new(gpui_kit_assets::IconName::MessageSquareCode))
-                .label(format!("Comment guard: {}", comment_guard_label(current)))
-                .tooltip("Whether the edit and write tools of this session check changes for new comments")
-                .dropdown_menu(move |mut menu, _, _| {
-                    for (value, label) in COMMENT_GUARD_CHOICES {
-                        let view = menu_view.clone();
-                        menu = menu.item(
-                            PopupMenuItem::new(label)
-                                .checked(value == current)
-                                .on_click(move |_, _, cx| {
-                                    let _ = view.update(cx, |this, cx| {
-                                        let session = this.session_id(cx);
-                                        this.connection.update(cx, |conn, cx| {
-                                            conn.set_comment_guard(session, value, cx)
-                                        });
-                                    });
-                                }),
-                        );
-                    }
-                    menu
-                })
-                .into_any_element(),
+            status_item(
+                "status-comment-guard",
+                Icon::new(gpui_kit_assets::IconName::MessageSquareCode),
+                format!(
+                    "Comment guard: {}",
+                    comment_guard_label(conv.info.comment_guard)
+                ),
+                "Whether the edit and write tools of this session check changes for new comments. Change it with /comment-guard.",
+            )
+            .into_any_element(),
         );
 
         if let Some(usage) = conv.last_usage {
@@ -882,22 +1161,14 @@ impl SessionView {
         }
 
         if conv.info.archived {
-            let restore = weak;
             items.push(
-                Button::new("status-restore")
-                    .ghost()
-                    .xsmall()
-                    .icon(Icon::new(gpui_kit_assets::IconName::ArchiveRestore))
-                    .label("Archived")
-                    .tooltip("Restore this session to the list")
-                    .on_click(move |_, _, cx| {
-                        let _ = restore.update(cx, |this, cx| {
-                            let session = this.session_id(cx);
-                            this.connection
-                                .update(cx, |conn, cx| conn.set_archived(session, false, cx));
-                        });
-                    })
-                    .into_any_element(),
+                status_item(
+                    "status-archived",
+                    Icon::new(gpui_kit_assets::IconName::ArchiveRestore),
+                    "Archived",
+                    "This session is archived. Restore it with /unarchive.",
+                )
+                .into_any_element(),
             );
         }
         items
@@ -957,15 +1228,6 @@ impl Render for SessionView {
         let theme = cx.theme().clone();
         let conversation = self.conversation.read(cx);
         let busy = conversation.is_busy();
-        let empty = conversation.items.is_empty();
-        let compact_tooltip: SharedString = match conversation.last_usage {
-            Some(usage) => format!(
-                "Summarize earlier turns to free context (now {} tokens)",
-                compact_count(usage.context_tokens())
-            )
-            .into(),
-            None => "Summarize earlier turns to free context".into(),
-        };
         v_flex()
             .id("session")
             .size_full()
@@ -984,10 +1246,16 @@ impl Render for SessionView {
                     .border_t_1()
                     .border_color(theme.border)
                     .capture_action(cx.listener(Self::on_paste))
+                    .capture_action(cx.listener(Self::on_slash_enter))
+                    .capture_action(cx.listener(Self::on_slash_up))
+                    .capture_action(cx.listener(Self::on_slash_down))
+                    .capture_action(cx.listener(Self::on_slash_escape))
+                    .capture_action(cx.listener(Self::on_slash_tab))
                     .children(self.render_pending(cx))
                     .when(!self.attachments.is_empty(), |el| {
                         el.child(self.render_attachments(cx))
                     })
+                    .children(self.render_slash(cx))
                     // Large is the size whose text matches the chat text (1 rem);
                     // the default size uses the smaller `text_sm`.
                     .child(Textarea::new(&self.input).large())
@@ -1005,32 +1273,6 @@ impl Render for SessionView {
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.pick_images(window, cx)
                                     })),
-                            )
-                            .child(
-                                Button::new("compact")
-                                    .ghost()
-                                    .small()
-                                    .icon(Icon::new(gpui_kit_assets::IconName::FoldVertical))
-                                    .label("Compact")
-                                    .tooltip(compact_tooltip)
-                                    .disabled(busy || empty)
-                                    .on_click(
-                                        cx.listener(|this, _, window, cx| this.compact(window, cx)),
-                                    ),
-                            )
-                            .child(
-                                div().debug_selector(|| "clear-button".into()).child(
-                                    Button::new("clear")
-                                        .ghost()
-                                        .small()
-                                        .icon(Icon::new(gpui_kit_assets::IconName::Eraser))
-                                        .label("Clear")
-                                        .tooltip("Start the conversation over")
-                                        .disabled(busy || empty)
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.confirm_clear(window, cx)
-                                        })),
-                                ),
                             )
                             .child(
                                 div().debug_selector(|| "resume-button".into()).child(
@@ -1171,21 +1413,99 @@ mod tests {
             conversation.read_with(cx, |conversation, _| conversation.generation)
         }
 
+        fn type_in(view: &Entity<SessionView>, text: &str, cx: &mut VisualTestContext) {
+            let input = view.read_with(cx, |view, _| view.input.clone());
+            input.update_in(cx, |input, window, cx| input.focus(window, cx));
+            cx.run_until_parked();
+            cx.simulate_input(text);
+            cx.run_until_parked();
+        }
+
+        fn prompt(view: &Entity<SessionView>, cx: &mut VisualTestContext) -> String {
+            let input = view.read_with(cx, |view, _| view.input.clone());
+            input.read_with(cx, |input, _| input.value().to_string())
+        }
+
         #[gpui::test]
-        fn the_clear_button_asks_first(cx: &mut TestAppContext) {
+        fn slash_clear_clears_at_once_when_no_job_runs(cx: &mut TestAppContext) {
             let agent = TestAgent::start();
-            let (_, conversation, cx) = open(&agent, cx);
+            let (view, conversation, cx) = open(&agent, cx);
             say(&conversation, cx);
             // Opening the session started its window: one generation already.
             let before = generation(&conversation, cx);
-            let button = cx.debug_bounds("clear-button").expect("no clear button");
-            cx.simulate_click(button.center(), gpui::Modifiers::default());
+            type_in(&view, "/cl", cx);
+            assert!(cx.debug_bounds("slash-clear").is_some());
+            assert!(cx.debug_bounds("slash-compact").is_none());
+            cx.simulate_keystrokes("enter");
+            wait_until(cx, |cx| conversation.read(cx).generation == before + 1);
+            assert!(!cx.update(|window, cx| window.has_active_dialog(cx)));
+            assert!(conversation.read_with(cx, |c, _| c.items.is_empty()));
+            assert_eq!(prompt(&view, cx), "");
+        }
+
+        #[gpui::test]
+        fn slash_clear_asks_first_while_a_job_runs(cx: &mut TestAppContext) {
+            let agent = TestAgent::start();
+            let (view, conversation, cx) = open(&agent, cx);
+            say(&conversation, cx);
+            let before = generation(&conversation, cx);
+            let (conn, session) = view.read_with(cx, |view, cx| {
+                (view.connection.clone(), view.session_id(cx))
+            });
+            agent.start_job(&session, "sleep 30");
+            wait_until(cx, |cx| conn.read(cx).running_jobs(Some(&session)) == 1);
+            type_in(&view, "/clear", cx);
+            cx.simulate_keystrokes("enter");
             cx.run_until_parked();
             assert!(cx.update(|window, cx| window.has_active_dialog(cx)));
             assert_eq!(generation(&conversation, cx), before);
             cx.simulate_keystrokes("enter");
             wait_until(cx, |cx| conversation.read(cx).generation == before + 1);
             assert!(!cx.update(|window, cx| window.has_active_dialog(cx)));
+        }
+
+        #[gpui::test]
+        fn the_slash_menu_completes_and_runs_commands(cx: &mut TestAppContext) {
+            let agent = TestAgent::start();
+            let (view, conversation, cx) = open(&agent, cx);
+            type_in(&view, "/com", cx);
+            assert!(cx.debug_bounds("slash-compact").is_some());
+            assert!(cx.debug_bounds("slash-comment-guard").is_some());
+            cx.simulate_keystrokes("down tab");
+            cx.run_until_parked();
+            assert_eq!(prompt(&view, cx), "/comment-guard ");
+            assert!(cx.debug_bounds("slash-comment-guard").is_none());
+            cx.simulate_input("off");
+            cx.simulate_keystrokes("enter");
+            wait_until(cx, |cx| !conversation.read(cx).info.comment_guard);
+            assert_eq!(prompt(&view, cx), "");
+
+            type_in(&view, "/co", cx);
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("slash-compact").is_none());
+            assert_eq!(prompt(&view, cx), "/co");
+        }
+
+        #[gpui::test]
+        fn unavailable_and_wrong_commands_stay_in_the_prompt(cx: &mut TestAppContext) {
+            let agent = TestAgent::start();
+            let (view, conversation, cx) = open(&agent, cx);
+            type_in(&view, "/compact", cx);
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+            assert_eq!(prompt(&view, cx), "/compact");
+            type_in(&view, " now", cx);
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+            assert_eq!(prompt(&view, cx), "/compact now");
+
+            let input = view.read_with(cx, |view, _| view.input.clone());
+            input.update_in(cx, |input, window, cx| input.set_value("", window, cx));
+            type_in(&view, "/effort extreme", cx);
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+            assert_eq!(prompt(&view, cx), "/effort extreme");
             assert!(conversation.read_with(cx, |c, _| c.items.is_empty()));
         }
 

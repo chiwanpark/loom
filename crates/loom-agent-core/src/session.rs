@@ -42,6 +42,8 @@ use loom_config::{CommentGuardMode, PolicyAction};
 
 const CHARS_PER_TOKEN: usize = 4;
 const OUTPUT_CHANNEL: usize = 64;
+const CONTINUE_NOTE: &str =
+    "The last turn stopped before it was complete. Continue the work from where it stopped.";
 
 struct Turn {
     cancel: CancellationToken,
@@ -721,8 +723,9 @@ impl Session {
     }
 
     /// Compacts the context now, whatever its size. Like a turn it runs in the
-    /// background, makes the session busy, and stops on `interrupt`.
-    pub fn compact(&self) -> Result<()> {
+    /// background, makes the session busy, and stops on `interrupt`. The
+    /// `instructions` tell the summary what to focus on.
+    pub fn compact(&self, instructions: Option<String>) -> Result<()> {
         let runtime = self.core.runtime.current();
         let model = self.core.model()?;
         runtime.providers.get(&model.provider)?;
@@ -734,11 +737,38 @@ impl Session {
             return Err(CoreError::NothingToCompact);
         }
         let cancel = CancellationToken::new();
-        let task = tokio::spawn(run_compaction(self.core.clone(), cancel.clone()));
+        let task = tokio::spawn(run_compaction(
+            self.core.clone(),
+            cancel.clone(),
+            instructions,
+        ));
         state.turn = Some(Turn {
             cancel,
             task: Some(task),
         });
+        Ok(())
+    }
+
+    pub fn continue_turn(&self) -> Result<()> {
+        let runtime = self.core.runtime.current();
+        let model = self.core.model()?;
+        runtime.providers.get(&model.provider)?;
+        let mut state = self.core.lock();
+        if state.turn.is_some() {
+            return Err(CoreError::Busy);
+        }
+        if state.history.is_empty() || !can_continue(&self.core.hub.events()) {
+            return Err(CoreError::NothingToContinue);
+        }
+        if matches!(state.history.last(), Some(Message::Assistant(_))) {
+            state.history.push(Message::User {
+                content: vec![loom_llm::InputContent::text(CONTINUE_NOTE)],
+            });
+        }
+        self.core.deliver_jobs(&mut state);
+        self.core.persist_state(&state);
+        self.core.emit(SessionEvent::TurnContinued);
+        self.core.spawn_turn(&mut state);
         Ok(())
     }
 
@@ -805,6 +835,7 @@ impl Session {
                 matches!(m, Message::User { .. })
                     && !(*i == 0 && compaction::is_summary(m))
                     && !is_job_notice(m)
+                    && !is_continue_note(m)
             })
             .map(|(i, _)| i)
             .collect();
@@ -955,7 +986,7 @@ async fn run_turn(core: Arc<Core>, cancel: CancellationToken) {
     }
 }
 
-async fn run_compaction(core: Arc<Core>, cancel: CancellationToken) {
+async fn run_compaction(core: Arc<Core>, cancel: CancellationToken, instructions: Option<String>) {
     let result = async {
         let runtime = core.runtime.current();
         let model = core.model()?;
@@ -967,7 +998,15 @@ async fn run_compaction(core: Arc<Core>, cancel: CancellationToken) {
             .models
             .capabilities(provider.as_ref(), &model.model)
             .await;
-        compact(&core, &model, &capabilities, provider.as_ref(), &cancel).await
+        compact(
+            &core,
+            &model,
+            &capabilities,
+            provider.as_ref(),
+            &cancel,
+            instructions.as_deref(),
+        )
+        .await
     }
     .await;
     match &result {
@@ -1188,7 +1227,7 @@ async fn maybe_compact(
     if (used as f64) < limit {
         return Ok(());
     }
-    compact(core, model, capabilities, provider, cancel).await
+    compact(core, model, capabilities, provider, cancel, None).await
 }
 
 /// The context window to compact against: the configured one, else the one
@@ -1208,6 +1247,7 @@ async fn compact(
     capabilities: &ModelCapabilities,
     provider: &dyn loom_llm::LlmProvider,
     cancel: &CancellationToken,
+    focus: Option<&str>,
 ) -> Result<(), TurnError> {
     let history = core.lock().history.clone();
     match compaction::plan(&history) {
@@ -1230,7 +1270,7 @@ async fn compact(
         }
         compaction::Plan::Summarize { split } => {
             core.hub.set_state(SessionState::Responding);
-            let mut request = compaction::summary_request(&model.model, &history[..split]);
+            let mut request = compaction::summary_request(&model.model, &history[..split], focus);
             request.capabilities = capabilities.clone();
             let summary = tokio::select! {
                 result = async {
@@ -1526,7 +1566,7 @@ const TITLE_CHARS: usize = 80;
 
 pub(crate) fn title(history: &[Message]) -> Option<String> {
     history.iter().find_map(|message| match message {
-        Message::User { content } if !is_job_notice(message) => {
+        Message::User { content } if !is_job_notice(message) && !is_continue_note(message) => {
             content.iter().find_map(|part| match part {
                 loom_llm::InputContent::Text { text } => {
                     let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
@@ -1549,11 +1589,38 @@ fn is_job_notice(message: &Message) -> bool {
     }
 }
 
+fn is_continue_note(message: &Message) -> bool {
+    match message {
+        Message::User { content } => content.iter().any(|part| match part {
+            loom_llm::InputContent::Text { text } => text == CONTINUE_NOTE,
+            _ => false,
+        }),
+        _ => false,
+    }
+}
+
+fn can_continue(events: &[SequencedEvent]) -> bool {
+    for event in events.iter().rev() {
+        match &event.event {
+            SessionEvent::TurnFinished { outcome } => return *outcome != TurnOutcome::Completed,
+            SessionEvent::UserMessage { .. }
+            | SessionEvent::JobFinished { .. }
+            | SessionEvent::TurnContinued
+            | SessionEvent::Cleared
+            | SessionEvent::Rewound { .. } => return false,
+            _ => {}
+        }
+    }
+    false
+}
+
 fn turn_unfinished(events: &[SequencedEvent]) -> bool {
     let last_user = events.iter().rposition(|e| {
         matches!(
             e.event,
-            SessionEvent::UserMessage { .. } | SessionEvent::JobFinished { .. }
+            SessionEvent::UserMessage { .. }
+                | SessionEvent::JobFinished { .. }
+                | SessionEvent::TurnContinued
         )
     });
     let last_finish = events
