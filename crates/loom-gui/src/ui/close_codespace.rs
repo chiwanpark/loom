@@ -198,7 +198,7 @@ pub fn open_close(
         error: None,
         on_close,
     });
-    window.open_dialog(cx, move |dialog, _, _| {
+    crate::ui::dialogs::open_dialog(window, cx, move |dialog, _, _| {
         dialog
             .title("Close codespace")
             .w(px(560.))

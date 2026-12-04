@@ -471,7 +471,7 @@ pub fn open(
         view
     });
     let dialog_view = view.clone();
-    window.open_dialog(cx, move |dialog, _, _| {
+    crate::ui::dialogs::open_dialog(window, cx, move |dialog, _, _| {
         dialog
             .title("New codespace")
             .w(px(600.))

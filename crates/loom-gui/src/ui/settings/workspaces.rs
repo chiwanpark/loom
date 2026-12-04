@@ -327,7 +327,7 @@ fn open_search(link: Entity<OracleLink>, add: AddRepository, window: &mut Window
         }
     });
     let query = view.read(cx).query.clone();
-    window.open_dialog(cx, move |dialog, _, _| {
+    crate::ui::dialogs::open_dialog(window, cx, move |dialog, _, _| {
         dialog
             .title("Add repository")
             .w(px(640.))
