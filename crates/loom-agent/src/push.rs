@@ -26,6 +26,7 @@ pub struct PushEvent {
     pub session: SessionId,
     pub kind: PushKind,
     pub detail: Option<String>,
+    pub call: Option<ToolCallId>,
 }
 
 /// What a session's events said so far that a notification needs.
@@ -64,10 +65,11 @@ impl SessionObserver for PushObserver {
     fn event(&self, session: &SessionId, event: &SessionEvent) {
         let mut tracks = self.tracks.lock().unwrap_or_else(|e| e.into_inner());
         let track = tracks.entry(session.clone()).or_default();
-        let push = |kind, detail| PushEvent {
+        let push = |kind, detail, call| PushEvent {
             session: session.clone(),
             kind,
             detail,
+            call,
         };
         match event {
             SessionEvent::ToolCallRequested { call } => {
@@ -78,7 +80,7 @@ impl SessionObserver for PushObserver {
             }
             SessionEvent::ApprovalRequired { call_id, .. } => {
                 let detail = track.tools.get(call_id).cloned();
-                self.send(push(PushKind::Approval, detail));
+                self.send(push(PushKind::Approval, detail, Some(call_id.clone())));
             }
             SessionEvent::AssistantMessage { text, .. } if !text.trim().is_empty() => {
                 track.answer = Some(text.clone());
@@ -87,8 +89,10 @@ impl SessionObserver for PushObserver {
             SessionEvent::TurnFinished { outcome } => {
                 let track = std::mem::take(track);
                 match outcome {
-                    TurnOutcome::Completed => self.send(push(PushKind::Finished, track.answer)),
-                    TurnOutcome::Failed => self.send(push(PushKind::Failed, track.error)),
+                    TurnOutcome::Completed => {
+                        self.send(push(PushKind::Finished, track.answer, None))
+                    }
+                    TurnOutcome::Failed => self.send(push(PushKind::Failed, track.error, None)),
                     // The user stopped it.
                     TurnOutcome::Interrupted => {}
                 }
@@ -145,6 +149,7 @@ fn notice(agent: &Agent, info: &AgentInfo, event: PushEvent) -> PushNotice {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or_default(),
+        call: event.call,
     }
 }
 
@@ -280,17 +285,22 @@ mod tests {
 
         let mut got = Vec::new();
         while let Ok(event) = events.try_recv() {
-            got.push((event.kind, event.detail));
+            got.push((event.kind, event.detail, event.call));
         }
         assert_eq!(
             got,
             [
-                (PushKind::Approval, Some("shell: cargo test".into())),
+                (
+                    PushKind::Approval,
+                    Some("shell: cargo test".into()),
+                    Some("1".into())
+                ),
                 (
                     PushKind::Finished,
-                    Some("\nAll tests pass.\nDetails follow.".into())
+                    Some("\nAll tests pass.\nDetails follow.".into()),
+                    None
                 ),
-                (PushKind::Failed, Some("the provider is down".into())),
+                (PushKind::Failed, Some("the provider is down".into()), None),
             ]
         );
         assert_eq!(first_line("\n  All tests pass.\nmore"), "All tests pass.");
