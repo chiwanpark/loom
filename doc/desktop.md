@@ -161,7 +161,7 @@ When the host of a codespace has an SSH destination, the client connects to the 
 
 ### Oracle settings
 
-You do all configuration of an oracle in the desktop client. Click the gear button next to the oracle under **Oracles**, or run **oracle: settings** in the command palette. The settings replace the panes until you open a codespace or click the close button. Unsaved changes stay when you close the settings. Below the name of the oracle, the settings show its status and its version.
+You do all configuration of an oracle in the desktop client. Click the gear button next to the oracle under **Oracles**, or run **oracle: settings** in the command palette. The settings open in a dialog. Close it with Escape or the close button. If the dialog has unsaved changes, the client asks you before it discards them. Below the name of the oracle, the settings show its status and its version.
 
 | Page | Contents |
 | --- | --- |

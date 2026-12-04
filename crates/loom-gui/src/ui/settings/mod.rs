@@ -198,10 +198,6 @@ impl SettingsView {
         &self.link
     }
 
-    pub fn oracle_name(&self, cx: &App) -> String {
-        self.link.read(cx).name().to_owned()
-    }
-
     pub fn page(&self) -> Page {
         self.page
     }
