@@ -547,6 +547,17 @@ async fn a_codespace_pushes_and_opens_pull_requests_with_workspace_credentials()
         .mount(&api)
         .await;
     for (name, number) in [("app", 1), ("lib", 2)] {
+        Mock::given(method("GET"))
+            .and(path(format!("/repos/acme/{name}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "name": name,
+                "owner": {"login": "acme"},
+                "default_branch": "main",
+                "html_url": format!("{private_url}/acme/{name}"),
+                "clone_url": format!("{private_url}/acme/{name}.git"),
+            })))
+            .mount(&api)
+            .await;
         let pull = serde_json::json!({
             "number": number,
             "html_url": format!("{private_url}/acme/{name}/pull/{number}"),
@@ -608,11 +619,16 @@ async fn a_codespace_pushes_and_opens_pull_requests_with_workspace_credentials()
         )
         .await
         .unwrap();
-    assert!(saved.warnings.is_empty());
+    assert_eq!(saved.warnings.len(), 1, "{:?}", saved.warnings);
+    assert!(saved.warnings[0].contains("tools.git"));
     let workspace = saved.workspace;
     assert_eq!(workspace.repositories[0].provider.as_deref(), Some("files"));
     assert_eq!(workspace.repositories[1].provider.as_deref(), Some("files"));
     assert_eq!(workspace.repositories[2].provider, None);
+    let base: Vec<Option<&str>> = (workspace.repositories.iter())
+        .map(|r| r.base_branch.as_deref())
+        .collect();
+    assert_eq!(base, [Some("main"), Some("main"), None]);
     let created = device
         .create_codespace(NewCodespace {
             workspace: "acme".into(),

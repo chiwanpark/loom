@@ -708,7 +708,7 @@ impl Oracle {
 
     #[allow(clippy::too_many_arguments)]
     pub async fn create_workspace(
-        &self,
+        self: &Arc<Self>,
         name: &str,
         host: &str,
         environment: Option<&str>,
@@ -734,7 +734,7 @@ impl Oracle {
 
     #[allow(clippy::too_many_arguments)]
     pub async fn create_workspace_with_access(
-        &self,
+        self: &Arc<Self>,
         name: &str,
         host: &str,
         environment: Option<&str>,
@@ -763,8 +763,11 @@ impl Oracle {
         let volumes =
             self.resolve_volumes(host.peer.id, &host.peer.label, &repositories, volumes)?;
         self.check_defaults(&host, defaults)?;
-        let warnings = self.check_access(name, &repositories, access)?;
+        let mut warnings = self.check_access(name, &repositories, access)?;
         self.check_host(&host, &repositories, &volumes, false)
+            .await?;
+        let repositories = self
+            .with_default_branches(repositories, &mut warnings)
             .await?;
         let row = self.store.create_workspace_in(
             name,
@@ -788,7 +791,7 @@ impl Oracle {
 
     #[allow(clippy::too_many_arguments)]
     pub async fn update_workspace(
-        &self,
+        self: &Arc<Self>,
         name: &str,
         host: Option<&str>,
         environment: Option<Option<&str>>,
@@ -814,7 +817,7 @@ impl Oracle {
 
     #[allow(clippy::too_many_arguments)]
     pub async fn update_workspace_with_access(
-        &self,
+        self: &Arc<Self>,
         name: &str,
         host: Option<&str>,
         environment: Option<Option<&str>>,
@@ -851,8 +854,15 @@ impl Oracle {
         if defaults.is_some() || host.peer.id != current.host {
             self.check_defaults(&host, defaults.unwrap_or(&current.defaults))?;
         }
-        let warnings = self.check_access(name, checked, access.unwrap_or(&current.access))?;
+        let mut warnings = self.check_access(name, checked, access.unwrap_or(&current.access))?;
         self.check_host(&host, checked, &mounts, false).await?;
+        let repositories = match repositories {
+            Some(repositories) => Some(
+                self.with_default_branches(repositories, &mut warnings)
+                    .await?,
+            ),
+            None => None,
+        };
         let row = self
             .store
             .update_workspace_in(

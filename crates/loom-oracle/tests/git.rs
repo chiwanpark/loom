@@ -406,6 +406,14 @@ async fn providers_credentials_and_presets_set_up_the_git_of_a_codespace() {
             .any(|r| r.url.path() == "/search/repositories")
     );
 
+    let mut app = repo("team", "app", &ghe.uri());
+    app["default_branch"] = json!("trunk");
+    Mock::given(method("GET"))
+        .and(path("/repos/team/app"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(app))
+        .mount(&ghe)
+        .await;
+
     let err = laptop
         .create_workspace("acme", "box", vec![repository("far:acme/server")])
         .await
@@ -444,6 +452,14 @@ async fn providers_credentials_and_presets_set_up_the_git_of_a_codespace() {
     );
     assert_eq!(workspace.repositories[1].provider.as_deref(), Some("ghe"));
     assert_eq!(workspace.repositories[1].directory.as_deref(), Some("app"));
+    assert_eq!(
+        workspace.repositories[0].base_branch.as_deref(),
+        Some("main")
+    );
+    assert_eq!(
+        workspace.repositories[1].base_branch.as_deref(),
+        Some("trunk")
+    );
     let hosts = laptop.hosts().await.unwrap();
     let reach = &hosts[0].reach;
     assert!(reach.iter().any(|r| r.name == "far" && r.error.is_some()));
@@ -502,7 +518,7 @@ async fn providers_credentials_and_presets_set_up_the_git_of_a_codespace() {
         created.repositories[1].base_branch.as_deref(),
         Some("release")
     );
-    laptop
+    let updated = laptop
         .update_workspace(
             "acme",
             None,
@@ -511,6 +527,7 @@ async fn providers_credentials_and_presets_set_up_the_git_of_a_codespace() {
         )
         .await
         .unwrap();
+    assert_eq!(updated.repositories[0].base_branch.as_deref(), Some("main"));
     let bundle = agent.bundle().await.unwrap();
     assert_eq!(bundle.preset.as_deref(), Some("dev"));
     assert_eq!(
@@ -1127,7 +1144,10 @@ async fn model_accounts_secrets_and_presets_reach_the_codespace() {
         )
         .await
         .unwrap();
-    assert!(saved.warnings.is_empty());
+    assert_eq!(saved.warnings.len(), 1, "{:?}", saved.warnings);
+    assert!(saved.warnings[0].contains("cannot find the default branch"));
+    assert!(saved.warnings[0].contains("has no Git provider"));
+    assert_eq!(saved.workspace.repositories[0].base_branch, None);
     assert_eq!(saved.workspace.access.secrets["NODE_AUTH_TOKEN"], "npm");
     let listing = serde_json::to_string(&laptop.workspaces().await.unwrap()).unwrap();
     assert!(!listing.contains("npm-1") && !listing.contains("kube-token-1"));

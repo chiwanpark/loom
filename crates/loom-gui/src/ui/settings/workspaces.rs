@@ -16,7 +16,8 @@ use loom_client::oracle_proto::{
 };
 use loom_view_model::codespaces::{directory, format_memory, parse_memory};
 use loom_view_model::settings::{
-    age, defaults_label, mount_label, repository_label, suggest_name, volumes_on_host,
+    age, defaults_label, mount_label, picked_repository, repository_label, suggest_name,
+    volumes_on_host,
 };
 
 use super::form::{self, Field};
@@ -190,12 +191,7 @@ impl Render for RepositorySearch {
         let mut list = v_flex().gap_1();
         for (ix, repository) in self.results.iter().enumerate() {
             let add = self.add.clone();
-            let picked = Repository {
-                url: repository.url.clone(),
-                provider: Some(self.provider.clone()),
-                directory: None,
-                base_branch: None,
-            };
+            let picked = picked_repository(repository, &self.provider);
             list = list.child(
                 h_flex()
                     .gap_2()
@@ -635,7 +631,7 @@ impl SettingsView {
                 Field::text("Base branch")
                     .value(repository.base_branch.clone().unwrap_or_default())
                     .placeholder("main")
-                    .help("Empty for the default branch of the repository."),
+                    .help("The branch that codespaces start from. Empty for the default branch of the repository: the oracle sets it when you save the workspace."),
             ],
             "Save",
             move |values, done, window, cx| {
