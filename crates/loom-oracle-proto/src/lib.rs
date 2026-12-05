@@ -99,6 +99,14 @@ pub enum Command {
         #[serde(default)]
         environment: Option<String>,
     },
+    ListFeatures,
+    SetFeature {
+        name: String,
+        feature: Feature,
+    },
+    DeleteFeature {
+        name: String,
+    },
     ListWorkspaces,
     CreateWorkspace {
         name: String,
@@ -654,6 +662,12 @@ pub enum Event {
         skill: Skill,
     },
     SkillRemoved {
+        name: String,
+    },
+    FeatureChanged {
+        feature: NamedFeature,
+    },
+    FeatureRemoved {
         name: String,
     },
     #[serde(other)]

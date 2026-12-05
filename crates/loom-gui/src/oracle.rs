@@ -5,8 +5,8 @@ use gpui::{AsyncApp, Context, EventEmitter, Task};
 use loom_client::OracleClient;
 use loom_client::oracle_proto::{
     Codespace, CodespaceSession, CodespaceState, Device, ErrorCode, Event, GitCredential,
-    GitProvider, Host, ModelAccount, NamedEnvironment, Pairing, Preset, SecretInfo, SessionSummary,
-    Skill, Volume, Workspace,
+    GitProvider, Host, ModelAccount, NamedEnvironment, NamedFeature, Pairing, Preset, SecretInfo,
+    SessionSummary, Skill, Volume, Workspace,
 };
 use loom_config::HostEntry;
 use loom_view_model::codespaces::is_listed;
@@ -55,7 +55,9 @@ pub struct ConfigLists {
     pub volumes: Vec<Volume>,
     pub skills: Vec<Skill>,
     pub environments: Vec<NamedEnvironment>,
+    pub features: Vec<NamedFeature>,
     pub skills_supported: bool,
+    pub features_supported: bool,
     pub me: Option<u64>,
 }
 
@@ -297,6 +299,7 @@ impl OracleLink {
         config.volumes.sort_by(|a, b| a.name.cmp(&b.name));
         config.skills.sort_by(|a, b| a.name.cmp(&b.name));
         config.environments.sort_by(|a, b| a.name.cmp(&b.name));
+        config.features.sort_by(|a, b| a.name.cmp(&b.name));
     }
 
     pub fn upsert_codespace(&mut self, codespace: Codespace, cx: &mut Context<Self>) {
@@ -353,6 +356,10 @@ impl OracleLink {
             Event::EnvironmentRemoved { name } => {
                 self.config.environments.retain(|e| e.name != name)
             }
+            Event::FeatureChanged { feature } => {
+                upsert(&mut self.config.features, feature, |a, b| a.name == b.name)
+            }
+            Event::FeatureRemoved { name } => self.config.features.retain(|f| f.name != name),
             Event::DeviceChanged { device } => {
                 upsert(&mut self.config.devices, device, |a, b| a.id == b.id)
             }
@@ -438,6 +445,13 @@ async fn load(client: &OracleClient) -> Result<Lists, String> {
         }
         Err(err) => return Err(text(err)),
     };
+    let (features, features_supported) = match client.features().await {
+        Ok(features) => (features, true),
+        Err(loom_client::ClientError::Oracle(err)) if err.code == ErrorCode::UnknownCommand => {
+            (Vec::new(), false)
+        }
+        Err(err) => return Err(text(err)),
+    };
     Ok(Lists {
         workspaces: client.workspaces().await.map_err(text)?,
         codespaces: client.codespaces().await.map_err(text)?,
@@ -454,7 +468,9 @@ async fn load(client: &OracleClient) -> Result<Lists, String> {
             volumes: client.volumes().await.map_err(text)?,
             skills,
             environments: client.environments().await.map_err(text)?,
+            features,
             skills_supported,
+            features_supported,
             me: Some(client.hello().peer.id),
         },
     })

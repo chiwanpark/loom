@@ -2,6 +2,16 @@
 
 All notable changes to Loom are listed here, newest first. Versions follow [Semantic Versioning](https://semver.org). While Loom is on 0.x, a minor version may include breaking changes.
 
+## Unreleased
+
+### New features
+
+- **Environment features.** A feature is a setup script and environment variables that many environments can use, for example the installation of zsh, btop, Rust, Java, or Python. Define the features below the environments on the **Environments** page of the oracle settings, and select the features of an environment in its **Edit…** form. The image build runs the setup scripts of the features in their sequence, and then the setup script of the environment. Update the oracle before you use features: an earlier oracle does not know them, and the desktop client then does not show them. See [Features](doc/host.md#features).
+
+### Changes
+
+- **The setup script of an environment is in its Edit… form.** The **Setup script** button of an environment is removed. **New environment…** and **Edit…** show the setup script in a code editor below the other settings.
+
 ## 0.11.0
 
 ### Upgrade notes

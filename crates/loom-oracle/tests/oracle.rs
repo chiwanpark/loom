@@ -7,7 +7,7 @@ use base64::engine::general_purpose::STANDARD;
 use bytes::Bytes;
 use loom_client::oracle_proto::{
     AgentAddress, ArchiveFile, Codespace, CodespaceConnection, CodespaceMetrics, CodespaceState,
-    Environment, ErrorCode, Event, HostCall, HostEnvironment, HostLimits, HostReport,
+    Environment, ErrorCode, Event, Feature, HostCall, HostEnvironment, HostLimits, HostReport,
     InstanceReport, OracleError, Repository, Role, SavedNotes, SessionSummary, SharedNotes,
     WorkspaceDefaults, ssh_command,
 };
@@ -2058,6 +2058,7 @@ async fn workspaces_combine_named_environments_and_host_settings_and_prebuild() 
         base_image: Some("images:debian/13".into()),
         setup_script: Some("apt-get update".into()),
         variables: BTreeMap::from([("RUSTUP_HOME".into(), "/usr/local/rustup".into())]),
+        features: Vec::new(),
     };
     let saved = laptop.set_environment("rust", rust.clone()).await.unwrap();
     assert_eq!(saved.environment, rust);
@@ -2115,5 +2116,117 @@ async fn workspaces_combine_named_environments_and_host_settings_and_prebuild() 
         .unwrap();
     laptop.delete_environment("rust").await.unwrap();
     let _ = events.try_recv();
+    oracle.shutdown.cancel();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn environments_compose_features_into_the_image_setup() {
+    let oracle = start_oracle().await;
+    let (laptop, _events) = oracle.device("laptop").await;
+    let link = laptop.create_host_pairing(None).await.unwrap();
+    let host_key = ClientIdentity::generate().unwrap();
+    let endpoint = pair_oracle(&link.link, &host_key, "box", None)
+        .await
+        .unwrap();
+    let (host, _host_events, mut calls) =
+        OracleClient::connect_with_calls(&endpoint, &host_key, "test-host")
+            .await
+            .unwrap();
+    host.host_report(HostReport::default()).await.unwrap();
+
+    let java = Environment {
+        setup_script: Some("echo project".into()),
+        features: vec!["rust".into(), "btop".into()],
+        ..Environment::default()
+    };
+    assert_eq!(
+        code(
+            laptop
+                .set_environment("java", java.clone())
+                .await
+                .unwrap_err()
+        ),
+        ErrorCode::NotFound
+    );
+    let rust = Feature {
+        setup_script: Some("echo rust".into()),
+        variables: BTreeMap::from([("CARGO_HOME".into(), "/opt/cargo".into())]),
+    };
+    laptop.set_feature("rust", rust).await.unwrap();
+    let btop = Feature {
+        setup_script: Some("apt-get install -y btop".into()),
+        ..Feature::default()
+    };
+    laptop.set_feature("btop", btop).await.unwrap();
+    assert_eq!(
+        laptop
+            .features()
+            .await
+            .unwrap()
+            .iter()
+            .map(|f| f.name.as_str())
+            .collect::<Vec<_>>(),
+        ["btop", "rust"]
+    );
+    let saved = laptop.set_environment("java", java.clone()).await.unwrap();
+    assert_eq!(saved.environment, java);
+    assert_eq!(
+        code(laptop.delete_feature("rust").await.unwrap_err()),
+        ErrorCode::Conflict
+    );
+    let duplicate = Environment {
+        features: vec!["rust".into(), "rust".into()],
+        ..Environment::default()
+    };
+    assert_eq!(
+        code(
+            laptop
+                .set_environment("twice", duplicate)
+                .await
+                .unwrap_err()
+        ),
+        ErrorCode::BadRequest
+    );
+
+    let prebuild = tokio::spawn({
+        let laptop = laptop.clone();
+        async move { laptop.prebuild_environment("box", Some("java")).await }
+    });
+    let (call_id, call) = next_call(&mut calls).await;
+    let HostCall::PrebuildImage(req) = call else {
+        panic!("expected prebuild call, got {call:?}");
+    };
+    let sent = &req.environment.environment;
+    assert!(sent.features.is_empty());
+    assert_eq!(sent.variables["CARGO_HOME"], "/opt/cargo");
+    let script = sent.setup_script.as_deref().unwrap();
+    let order: Vec<usize> = ["echo rust", "apt-get install -y btop", "echo project"]
+        .iter()
+        .map(|part| script.find(part).unwrap())
+        .collect();
+    assert!(order.is_sorted());
+    host.reply(
+        call_id,
+        Ok(serde_json::json!({"hash": "abcd1234", "built": true})),
+    )
+    .await
+    .unwrap();
+    prebuild.await.unwrap().unwrap();
+
+    laptop
+        .set_environment(
+            "java",
+            Environment {
+                features: vec!["btop".into()],
+                ..java
+            },
+        )
+        .await
+        .unwrap();
+    laptop.delete_feature("rust").await.unwrap();
+    assert_eq!(
+        code(laptop.delete_feature("rust").await.unwrap_err()),
+        ErrorCode::NotFound
+    );
     oracle.shutdown.cancel();
 }

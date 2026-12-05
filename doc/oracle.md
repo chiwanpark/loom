@@ -374,6 +374,9 @@ Commands of devices:
 | `set_environment` | `name`, `environment` | `environment` |
 | `delete_environment` | `name` | |
 | `prebuild_environment` | `host`, optional `environment` | `hash`, `built` |
+| `list_features` | | `features` |
+| `set_feature` | `name`, `feature` | `feature` |
+| `delete_feature` | `name` | |
 | `set_host_ssh` | `name`, optional `destination` | `host` |
 | `check_host` | `name`, optional `docker` | `host` with `checks` and `checked_at` |
 | `update_oracle` | `version` | `version`. The oracle installs the release of `version` and restarts. See [Oracle, hosts, and agents](install.md#oracle-hosts-and-agents). |
@@ -416,7 +419,9 @@ Commands of devices:
 | `create_codespace` | `workspace`, optional `preset`, `cpus`, `memory_mib`, `base_branch`, `base_branches` (directory to branch), `branch` (the branch of the codespace; default `loom/<codespace>`), `client_version`, `first_message` (`text` and optional `model`) | `codespace` |
 | `close_codespace` | `id` | `codespace` |
 
-A named environment has `base_image`, `setup_script`, and `variables`. The environment of a host has `ca_certificates` and `docker.registry_mirrors`. All are optional.
+A named environment has `base_image`, `setup_script`, `variables`, and `features`. The environment of a host has `ca_certificates` and `docker.registry_mirrors`. All are optional.
+
+A named feature has `setup_script` and `variables`, both optional. `features` of an environment is a list of feature names, in the sequence of installation. Each feature must exist, and an environment can have each feature one time and up to 32 features. The oracle refuses to delete a feature while an environment uses it. Before the oracle sends an environment to a host, it puts the setup scripts of the features and of the environment into one setup script, and merges the variables. See [Features](host.md#features).
 
 The `defaults` of a workspace have optional `preset`, `cpus`, and `memory_mib`. In `update_workspace`, `defaults` replaces all three values. Without `defaults`, the workspace keeps its defaults.
 

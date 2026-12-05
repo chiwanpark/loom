@@ -43,8 +43,8 @@ const USAGE_TIMEOUT: Duration = Duration::from_secs(60);
 const CALL_QUEUE: usize = 32;
 pub(super) const LOST_GRACE_SECS: u64 = 60;
 const MIN_MEMORY_MIB: u64 = 256;
-const MAX_SCRIPT: usize = 256 * 1024;
-const MAX_VALUE: usize = 4096;
+pub(super) const MAX_SCRIPT: usize = 256 * 1024;
+pub(super) const MAX_VALUE: usize = 4096;
 
 pub(super) struct HostLink {
     session: u64,
@@ -119,16 +119,13 @@ pub fn validate_environment(environment: &Environment) -> Result<(), OracleError
     {
         return Err(bad_request(format!("{image:?} is not an image name")));
     }
-    if environment
-        .setup_script
-        .as_ref()
-        .is_some_and(|script| script.len() > MAX_SCRIPT)
-    {
-        return Err(bad_request(format!(
-            "the setup script is longer than {MAX_SCRIPT} bytes"
-        )));
-    }
-    for (name, value) in &environment.variables {
+    validate_script(environment.setup_script.as_deref())?;
+    validate_variables(&environment.variables)?;
+    super::features::validate_feature_names(&environment.features)
+}
+
+pub(super) fn validate_variables(variables: &BTreeMap<String, String>) -> Result<(), OracleError> {
+    for (name, value) in variables {
         if !valid_variable(name) {
             return Err(bad_request(format!(
                 "{name:?} is not a name of an environment variable"
@@ -139,6 +136,15 @@ pub fn validate_environment(environment: &Environment) -> Result<(), OracleError
                 "the value of {name} must be one line of up to {MAX_VALUE} bytes"
             )));
         }
+    }
+    Ok(())
+}
+
+pub(super) fn validate_script(script: Option<&str>) -> Result<(), OracleError> {
+    if script.is_some_and(|script| script.len() > MAX_SCRIPT) {
+        return Err(bad_request(format!(
+            "the setup script is longer than {MAX_SCRIPT} bytes"
+        )));
     }
     Ok(())
 }
@@ -441,6 +447,7 @@ impl Oracle {
             )));
         }
         validate_environment(environment)?;
+        self.compose_environment(environment)?;
         let row = self.store.set_environment(name, environment)?;
         self.audit(by, "environment_set", &format!("environment {name}"));
         let env = NamedEnvironment::from(&row);
@@ -468,10 +475,12 @@ impl Oracle {
     ) -> Result<InstanceEnvironment, OracleError> {
         let environment = match name {
             Some(name) => {
-                self.store
+                let environment = self
+                    .store
                     .environment_by_name(name)?
                     .ok_or_else(|| not_found(format!("no environment has the name {name}")))?
-                    .environment
+                    .environment;
+                self.compose_environment(&environment)?
             }
             None => Environment::default(),
         };
@@ -506,9 +515,11 @@ impl Oracle {
             });
         }
         for row in envs {
-            if names.contains(&row.name) {
+            if names.contains(&row.name)
+                && let Ok(environment) = self.compose_environment(&row.environment)
+            {
                 keep.push(InstanceEnvironment {
-                    environment: row.environment,
+                    environment,
                     ca_certificates: host.environment.ca_certificates.clone(),
                     docker: host.environment.docker.clone(),
                 });

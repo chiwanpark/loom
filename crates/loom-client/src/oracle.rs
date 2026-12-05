@@ -12,18 +12,18 @@ use loom_oracle_proto::{
     Branches, Bundle, ClientHello, ClientMessage, Codespace, CodespaceConnection,
     CodespaceConnections, CodespaceMetrics, CodespaceResult, CodespaceSession, Codespaces, Command,
     Device, DeviceResult, Devices, Empty, Environment, EnvironmentResult, Environments, Event,
-    FirstMessage, FirstMessageResult, GitCredential, GitCredentialInput, GitCredentialResult,
-    GitCredentials, GitProvider, GitProviderInput, GitProviderResult, GitProviders, GitTokenResult,
-    Host, HostCall, HostEnvironment, HostLimits, HostReport, HostResult, Hosts, InstanceReport,
-    ModelAccount, ModelAccountResult, ModelAccounts, ModelCredentials, ModelLogin, ModelLoginInput,
-    ModelLoginMethod, Models, NamedEnvironment, ORACLE_INSTANCE, OracleError, OracleInfo,
-    PROTOCOL_VERSION, Pairing, PairingLink, Pairings, PrebuildResult, Preset, PresetDetail,
-    PresetResult, Presets, Reply, Repository, RepositorySearch, Request, SavedNotes, Secret,
-    SecretInfo, SecretResult, Secrets, ServerHello, ServerMessage, SessionSummary, Sessions,
-    SharedNotes, Skill, SkillDetail, SkillFile, SkillResult, Skills, UpdateResult, Volume,
-    VolumeInput, VolumeResult, VolumeUsage, VolumeUsages, Volumes, Workspace, WorkspaceAccess,
-    WorkspaceDefaults, WorkspaceNotes, WorkspaceResult, WorkspaceVolume, Workspaces, encode,
-    parse_server_message,
+    Feature, FeatureResult, Features, FirstMessage, FirstMessageResult, GitCredential,
+    GitCredentialInput, GitCredentialResult, GitCredentials, GitProvider, GitProviderInput,
+    GitProviderResult, GitProviders, GitTokenResult, Host, HostCall, HostEnvironment, HostLimits,
+    HostReport, HostResult, Hosts, InstanceReport, ModelAccount, ModelAccountResult, ModelAccounts,
+    ModelCredentials, ModelLogin, ModelLoginInput, ModelLoginMethod, Models, NamedEnvironment,
+    NamedFeature, ORACLE_INSTANCE, OracleError, OracleInfo, PROTOCOL_VERSION, Pairing, PairingLink,
+    Pairings, PrebuildResult, Preset, PresetDetail, PresetResult, Presets, Reply, Repository,
+    RepositorySearch, Request, SavedNotes, Secret, SecretInfo, SecretResult, Secrets, ServerHello,
+    ServerMessage, SessionSummary, Sessions, SharedNotes, Skill, SkillDetail, SkillFile,
+    SkillResult, Skills, UpdateResult, Volume, VolumeInput, VolumeResult, VolumeUsage,
+    VolumeUsages, Volumes, Workspace, WorkspaceAccess, WorkspaceDefaults, WorkspaceNotes,
+    WorkspaceResult, WorkspaceVolume, Workspaces, encode, parse_server_message,
 };
 use loom_proto::relay::{AgentId, HostId};
 use loom_proto::{InstanceId, SequencedEvent};
@@ -493,6 +493,23 @@ impl OracleClient {
     pub async fn delete_environment(&self, name: &str) -> Result<()> {
         let name = name.to_owned();
         done(self.call(Command::DeleteEnvironment { name }).await)
+    }
+
+    pub async fn features(&self) -> Result<Vec<NamedFeature>> {
+        Ok(self.call::<Features>(Command::ListFeatures).await?.features)
+    }
+
+    pub async fn set_feature(&self, name: &str, feature: Feature) -> Result<NamedFeature> {
+        let name = name.to_owned();
+        Ok(self
+            .call::<FeatureResult>(Command::SetFeature { name, feature })
+            .await?
+            .feature)
+    }
+
+    pub async fn delete_feature(&self, name: &str) -> Result<()> {
+        let name = name.to_owned();
+        done(self.call(Command::DeleteFeature { name }).await)
     }
 
     pub async fn prebuild_environment(
