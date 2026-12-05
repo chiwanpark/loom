@@ -377,3 +377,7 @@ Each of the two fonts can also have a fallback font from Google Fonts. The fallb
 Google Play services downloads a Google font when the app shows it for the first time.
 
 The list of Google Fonts of the app is `android/app/src/main/assets/google-fonts.tsv`. `scripts/fonts/generate.py` writes this list from the directory of the Google Play services font provider and the metadata of fonts.google.com. To add new fonts to the list, run the script again.
+
+## About
+
+**About** in the menu of the start screen shows the version, the copyright, and the license of Loom. Below are the license and the notice of Loom, the fonts, the Android libraries, and the Rust crates that the app is built from. Type in the search field to find a library or a crate by its name, version, or license. Tap an item to show its license texts. **Source code** opens the repository of Loom in the browser.

@@ -97,6 +97,7 @@ fun HomeScreen(app: LoomApplication, loom: Loom) {
                     val close = { menu = false }
                     MenuEntry("Oracles", LoomIcons.Server, close) { app.navigator.push(Screen.Hosts) }
                     MenuEntry("Font", LoomIcons.ALargeSmall, close) { app.navigator.push(Screen.Font) }
+                    MenuEntry("About", LoomIcons.Info, close) { app.navigator.push(Screen.About) }
                 }
             }
         },

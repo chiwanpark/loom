@@ -60,6 +60,10 @@ sealed interface Screen {
     /** The text size and the fonts of text and code. */
     data object Font : Screen
 
+    data object About : Screen
+
+    data class License(val key: String) : Screen
+
     data class NewCodespace(override val host: String, val workspace: String) : Screen, OracleScreen
 
     data class NewWorkspace(override val host: String) : Screen, OracleScreen
