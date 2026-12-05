@@ -4,13 +4,23 @@ All notable changes to Loom are listed here, newest first. Versions follow [Sema
 
 ## Unreleased
 
+### Upgrade notes
+
+- **Update the oracle before the clients.** An earlier oracle ignores the repositories and the branches that you choose in **New codespace**: it clones all of the repositories on one branch. It also ignores the features of an environment.
+
 ### New features
 
 - **Environment features.** A feature is a setup script and environment variables that many environments can use, for example the installation of zsh, btop, Rust, Java, or Python. Define the features below the environments on the **Environments** page of the oracle settings, and select the features of an environment in its **Edit…** form. The image build runs the setup scripts of the features in their sequence, and then the setup script of the environment. Update the oracle before you use features: an earlier oracle does not know them, and the desktop client then does not show them. See [Features](doc/host.md#features).
+- **Repositories and branches of a new codespace.** In the **New codespace** dialog of the desktop client and the Android app, each repository of the workspace has a check box, a **Base branch** field, and a **Branch** field. Clear the check box to not clone that repository. You must select one repository or more. An empty **Branch** uses `loom/<codespace>`, as before. The one **Branch** field for all repositories is removed. Two open codespaces of a workspace cannot use the same branch in the same repository. See [New codespace](doc/desktop.md#new-codespace).
+- **Select and copy text in the Android terminal.** Touch and hold to select a word, and drag without lifting the finger to make the selection larger. Drag a handle to move one end of the selection; the terminal scrolls back when you drag past the top or the bottom. The toolbar above the selection has **Copy** and **Select all**. A tap or typing removes the selection, and Ctrl+Shift+C on a hardware keyboard copies it. Before, you could only copy all of the screen with **Copy the screen**. See [Terminal](doc/android.md#terminal).
 
 ### Changes
 
 - **The setup script of an environment is in its Edit… form.** The **Setup script** button of an environment is removed. **New environment…** and **Edit…** show the setup script in a code editor below the other settings.
+
+### Fixes
+
+- **`/continue` after the output token limit.** When a response of the model hits its output token limit, the turn now fails, and `/continue` lets the model go on. Before, the turn completed with only a warning, and `/continue` refused it. The agent does not run the tool calls of such a response, because their arguments can be incomplete. The model gets an error that asks for smaller calls, for example a large file written in parts. See [Continue a turn](doc/sessions.md#continue-a-turn).
 
 ## 0.11.0
 
