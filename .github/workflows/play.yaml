@@ -1,0 +1,89 @@
+name: Play
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: play
+  cancel-in-progress: false
+
+jobs:
+  internal:
+    name: Upload to internal testing
+    if: github.repository == 'chiwanpark/loom'
+    runs-on: ubuntu-24.04
+    env:
+      NDK_VERSION: 30.0.16248370
+    steps:
+    - uses: actions/checkout@v7
+    - id: version
+      run: |
+        version=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)
+        echo "version=$version" >> "$GITHUB_OUTPUT"
+    - uses: actions/setup-java@v6
+      with:
+        distribution: temurin
+        java-version: 21
+    - name: Install Android SDK packages
+      run: |
+        yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null
+        "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
+          "platforms;android-37.0" "build-tools;37.0.0" "ndk;$NDK_VERSION" >/dev/null
+    - uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: aarch64-linux-android
+    - uses: taiki-e/install-action@v2
+      with:
+        tool: cargo-ndk@4.1.2
+    - uses: Swatinem/rust-cache@v2
+      with:
+        key: android
+    - uses: gradle/actions/setup-gradle@v6
+    - name: Write signing and Firebase files
+      env:
+        KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+        KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        GOOGLE_SERVICES: ${{ secrets.ANDROID_GOOGLE_SERVICES_BASE64 }}
+      run: |
+        dir="$RUNNER_TEMP/loom-android"
+        mkdir -p "$dir"
+        chmod 700 "$dir"
+        echo "$KEYSTORE" | base64 -d > "$dir/release.jks"
+        echo "$GOOGLE_SERVICES" | base64 -d > "$dir/google-services.json"
+        printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=loom\nkeyPassword=%s\n' \
+          "$dir/release.jks" "$STORE_PASSWORD" "$KEY_PASSWORD" > "$dir/keystore.properties"
+        echo "LOOM_ANDROID_KEYSTORE_PROPERTIES=$dir/keystore.properties" >> "$GITHUB_ENV"
+        echo "LOOM_ANDROID_GOOGLE_SERVICES=$dir/google-services.json" >> "$GITHUB_ENV"
+    - name: Build
+      working-directory: android
+      run: ./gradlew bundleRelease -x lintVitalRelease
+    - uses: actions/upload-artifact@v7
+      with:
+        name: loom-android-${{ steps.version.outputs.version }}
+        path: android/app/build/outputs/bundle/release/app-release.aab
+        if-no-files-found: error
+        retention-days: 7
+    - name: Write release notes
+      env:
+        VERSION: ${{ steps.version.outputs.version }}
+      run: |
+        mkdir -p "$RUNNER_TEMP/whatsnew"
+        echo "https://github.com/$GITHUB_REPOSITORY/releases/tag/v$VERSION" > "$RUNNER_TEMP/whatsnew/whatsnew-en-US"
+    - uses: r0adkll/upload-google-play@v1.1.5
+      with:
+        serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+        packageName: com.chiwanpark.loom
+        releaseFiles: android/app/build/outputs/bundle/release/app-release.aab
+        releaseName: v${{ steps.version.outputs.version }}
+        track: internal
+        status: completed
+        whatsNewDirectory: ${{ runner.temp }}/whatsnew
+    - name: Remove signing files
+      if: always()
+      run: rm -rf "$RUNNER_TEMP/loom-android"
