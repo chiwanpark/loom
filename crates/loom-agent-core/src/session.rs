@@ -44,6 +44,12 @@ const CHARS_PER_TOKEN: usize = 4;
 const OUTPUT_CHANNEL: usize = 64;
 const CONTINUE_NOTE: &str =
     "The last turn stopped before it was complete. Continue the work from where it stopped.";
+const CUT_OFF_ERROR: &str =
+    "the response hit the output token limit before it was complete; send /continue to go on";
+const CUT_OFF_CALL: &str = "not run: the response hit the output token limit, so the \
+     arguments of this call can be incomplete. Make the response shorter: send smaller \
+     calls, for example write a large file in several parts. The limit counts the reasoning \
+     and the text of the response too.";
 
 struct Turn {
     cancel: CancellationToken,
@@ -1158,11 +1164,7 @@ async fn turn_loop(core: &Arc<Core>, cancel: &CancellationToken) -> Result<(), T
         core.emit(SessionEvent::Usage {
             usage: convert::usage(&message.usage),
         });
-        if message.stop_reason == StopReason::Length {
-            core.emit(SessionEvent::Warning {
-                message: "the response hit the output token limit".into(),
-            });
-        }
+        let cut_off = message.stop_reason == StopReason::Length;
         let calls: Vec<LlmToolCall> = message.tool_calls().cloned().collect();
         {
             let mut state = core.lock();
@@ -1171,6 +1173,19 @@ async fn turn_loop(core: &Arc<Core>, cancel: &CancellationToken) -> Result<(), T
             state.history.push(Message::Assistant(message));
         }
         core.persist();
+        if cut_off {
+            for call in &calls {
+                let result = skip_tool_call(core, call, CUT_OFF_CALL);
+                core.lock().history.push(Message::ToolResult {
+                    call_id: call.call_id.clone(),
+                    tool_name: call.name.clone(),
+                    content: vec![loom_llm::InputContent::text(result.content)],
+                    is_error: true,
+                });
+            }
+            core.persist();
+            return Err(TurnError::Failed(CUT_OFF_ERROR.into()));
+        }
         if calls.is_empty() {
             // A steering message sent during the answer goes on the turn.
             if core.deliver_steering() {
@@ -1354,6 +1369,26 @@ async fn stream_response(
     Err(TurnError::Failed(
         "the model stream ended without a final message".into(),
     ))
+}
+
+fn skip_tool_call(core: &Core, call: &LlmToolCall, reason: &str) -> ToolResult {
+    core.emit(SessionEvent::ToolCallRequested {
+        call: ToolCall {
+            call_id: call.call_id.clone(),
+            name: call.name.clone(),
+            arguments: match &call.arguments {
+                serde_json::Value::String(raw) => raw.clone(),
+                other => other.to_string(),
+            },
+            risk: None,
+        },
+    });
+    let result = convert::error_result(reason);
+    core.emit(SessionEvent::ToolCallFinished {
+        call_id: call.call_id.clone(),
+        result: result.clone(),
+    });
+    result
 }
 
 async fn run_tool_call(
