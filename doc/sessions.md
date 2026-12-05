@@ -134,6 +134,8 @@ Limits:
 
 When a turn failed, when you stopped it, or when the agent restarted during it, run `/continue`. The agent starts a new turn without a new message, and the model continues from the conversation as it is. Background job messages that wait go into the new turn.
 
+When a response hits the output token limit of the model, the turn fails. The agent does not run the tool calls of that response, because their arguments can be incomplete. Run `/continue` to let the model continue the response or send the tool calls again.
+
 You can run `/continue` only when the session is idle and its last turn did not complete.
 
 ## System prompt

@@ -391,8 +391,8 @@ impl ChatState {
             content.push(AssistantContent::ToolCall(call));
         }
         let stop_reason = match self.finish.as_deref() {
-            _ if has_calls => StopReason::ToolUse,
             Some("length") => StopReason::Length,
+            _ if has_calls => StopReason::ToolUse,
             _ => StopReason::Stop,
         };
         Ok((
@@ -645,6 +645,21 @@ mod tests {
         assert!(
             matches!(&message.content[0], AssistantContent::Reasoning { summary, .. } if summary == "think")
         );
+    }
+
+    #[test]
+    fn a_tool_call_cut_off_by_the_output_limit_stops_with_length() {
+        let mut state = ChatState::new("p", "m");
+        let events = [
+            json!({"id": "r1", "choices": [{"delta": {"tool_calls": [{"index": 0, "id": "call_a", "function": {"name": "write", "arguments": "{\"pa"}}]}}]}),
+            json!({"choices": [{"delta": {}, "finish_reason": "length"}]}),
+        ];
+        for event in &events {
+            state.handle(event).unwrap();
+        }
+        let (_, message) = state.finish().unwrap();
+        assert_eq!(message.stop_reason, StopReason::Length);
+        assert_eq!(message.tool_calls().count(), 1);
     }
 
     #[test]

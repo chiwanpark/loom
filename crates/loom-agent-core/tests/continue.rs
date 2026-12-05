@@ -2,10 +2,11 @@ mod common;
 
 use std::time::Duration;
 
-use common::{Harness, Script, collect_until, run_turn, test_config, text};
+use common::{Harness, Script, calls, collect_until, run_turn, test_config, text};
 use loom_config::PolicyAction;
-use loom_llm::{InputContent, Message};
+use loom_llm::{InputContent, Message, StopReason};
 use loom_proto::{ContentPart, SessionEvent, SessionState, TurnOutcome};
+use serde_json::json;
 
 fn user_texts(messages: &[Message]) -> Vec<String> {
     messages
@@ -80,6 +81,79 @@ async fn continues_a_failed_turn() {
     let events = until_finished(&mut sub).await;
     assert_eq!(common::outcome(&events), Some(TurnOutcome::Completed));
     assert_eq!(user_texts(&h.provider.requests()[1].messages), ["go"]);
+}
+
+fn cut_off(script: Script) -> Script {
+    let Script::Reply(mut message) = script else {
+        unreachable!("a reply");
+    };
+    message.stop_reason = StopReason::Length;
+    Script::Reply(message)
+}
+
+#[tokio::test]
+async fn continues_an_answer_cut_off_by_the_output_limit() {
+    let h = Harness::new(
+        test_config(PolicyAction::Allow),
+        vec![cut_off(text("the first half")), text("the second half")],
+    );
+    let session = h.agent.create_session(None).unwrap();
+    let mut sub = session.subscribe(None);
+    let events = run_turn(&session, &mut sub, "go").await;
+    assert_eq!(common::outcome(&events), Some(TurnOutcome::Failed));
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, SessionEvent::Error { message }
+            if message.contains("output token limit"))),
+        "{events:?}"
+    );
+    session.wait_idle().await;
+
+    session.continue_turn().unwrap();
+    let events = until_finished(&mut sub).await;
+    assert_eq!(common::outcome(&events), Some(TurnOutcome::Completed));
+    let requests = h.provider.requests();
+    let texts = user_texts(&requests[1].messages);
+    assert_eq!(texts.len(), 2);
+    assert_eq!(texts[0], "go");
+    assert!(matches!(
+        &requests[1].messages[1],
+        Message::Assistant(message) if message.text() == "the first half"
+    ));
+}
+
+#[tokio::test]
+async fn does_not_run_calls_cut_off_by_the_output_limit() {
+    let h = Harness::new(
+        test_config(PolicyAction::Allow),
+        vec![
+            cut_off(calls(&[(
+                "c1",
+                "write",
+                json!({"path": "out.txt", "content": "par"}),
+            )])),
+            text("done"),
+        ],
+    );
+    let session = h.agent.create_session(None).unwrap();
+    let mut sub = session.subscribe(None);
+    let events = run_turn(&session, &mut sub, "go").await;
+    assert_eq!(common::outcome(&events), Some(TurnOutcome::Failed));
+    assert!(!h.workspace.join("out.txt").exists());
+    session.wait_idle().await;
+
+    session.continue_turn().unwrap();
+    let events = until_finished(&mut sub).await;
+    assert_eq!(common::outcome(&events), Some(TurnOutcome::Completed));
+    let requests = h.provider.requests();
+    assert_eq!(user_texts(&requests[1].messages), ["go"]);
+    assert!(matches!(
+        requests[1].messages.last(),
+        Some(Message::ToolResult { call_id, content, is_error: true, .. })
+            if call_id == "c1"
+                && matches!(&content[0], InputContent::Text { text } if text.contains("output token limit"))
+    ));
 }
 
 #[tokio::test]
