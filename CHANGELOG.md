@@ -2,6 +2,12 @@
 
 All notable changes to Loom are listed here, newest first. Versions follow [Semantic Versioning](https://semver.org). While Loom is on 0.x, a minor version may include breaking changes.
 
+## Unreleased
+
+### New features
+
+- **About dialog with the licenses of dependencies.** The desktop client has an **About Loom** dialog: click the information button in the title bar, or run **app: about** in the command palette. The Android app has an **About** screen in the menu of the start screen. Both show the version, the copyright, and the license of Loom, its notice, and the license texts of each Rust crate, font, and Android library that the client is built from. See [About](doc/desktop.md#about) and [About](doc/android.md#about).
+
 ## 0.12.0
 
 ### Upgrade notes

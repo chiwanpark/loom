@@ -17,6 +17,10 @@ To change the file in the client, click the gear button at the right of the titl
 
 The dialog does not show `hosts` and `host_colors`. Pair and remove oracles in the Codespaces panel, and set the color of a host with its palette button there. See [Host colors](#host-colors).
 
+## About
+
+To open the **About Loom** dialog, click the information button at the right of the title bar, or run **app: about** in the command palette. The dialog shows the version, the copyright, and the license of Loom. The list at the left has the license and the notice of Loom, and the Rust crates that the client is built from. Type in the field above the list to find a crate by its name, version, or license. Select an item to show its license texts at the right. **Source code** opens the repository of Loom in the browser.
+
 ## Key bindings
 
 | Keys | Action |

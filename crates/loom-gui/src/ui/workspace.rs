@@ -144,7 +144,8 @@ actions!(
         /// Saves the focused file.
         Save,
         /// Looks for a newer release of Loom and offers to install it.
-        CheckForUpdates
+        CheckForUpdates,
+        About
     ]
 );
 
@@ -459,6 +460,7 @@ fn palette_commands() -> Vec<(&'static str, Box<dyn Action>)> {
         ("agent: providers and sign-in", Box::new(ShowProviders)),
         ("hosts: pair with an oracle", Box::new(PairOracle)),
         ("app: check for updates", Box::new(CheckForUpdates)),
+        ("app: about", Box::new(About)),
         ("app: quit", Box::new(Quit)),
     ]
 }
@@ -2306,6 +2308,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.check_for_updates(true, window, cx);
+    }
+
+    fn on_about(&mut self, _: &About, window: &mut Window, cx: &mut Context<Self>) {
+        crate::ui::about::open_about(window, cx);
     }
 
     /// The title bar's close button, or a close request from the window
@@ -4624,6 +4630,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_find_session))
             .on_action(cx.listener(Self::on_find_agent))
             .on_action(cx.listener(Self::on_check_for_updates))
+            .on_action(cx.listener(Self::on_about))
             .on_action(cx.listener(Self::on_select_theme))
             .on_action(cx.listener(Self::on_new_session))
             .on_action(cx.listener(Self::on_new_codespace))
@@ -4720,6 +4727,18 @@ impl Render for Workspace {
                                 )
                             })
                             .child(div().flex_1())
+                            .child(
+                                div().debug_selector(|| "about".into()).child(
+                                    Button::new("about")
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(IconName::Info)
+                                        .tooltip("About Loom")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.on_about(&About, window, cx)
+                                        })),
+                                ),
+                            )
                             .child(
                                 div().debug_selector(|| "client-settings".into()).child(
                                     Button::new("client-settings")
@@ -6315,6 +6334,23 @@ mod tests {
         );
 
         cx.dispatch_action(ClientSettings);
+        cx.run_until_parked();
+        assert!(has_dialog(cx));
+    }
+
+    #[gpui::test]
+    fn the_about_dialog_shows_the_licenses_of_loom_and_its_crates(cx: &mut TestAppContext) {
+        let agent = TestAgent::start();
+        let (_, _, cx) = connected(&agent, cx);
+        click("about", cx);
+        assert!(has_dialog(cx));
+        assert!(cx.debug_bounds("about-version").is_some());
+        assert!(cx.debug_bounds("about-title").is_some());
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(!has_dialog(cx));
+
+        cx.dispatch_action(About);
         cx.run_until_parked();
         assert!(has_dialog(cx));
     }
