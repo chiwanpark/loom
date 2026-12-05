@@ -15,25 +15,29 @@ const CONVERSATION_CHARS: usize = 12_000;
 
 const INTRO: &str = "\
 You keep the notes of a coding agent short and current. The notes are a \
-Markdown scratchpad that all sessions of the agent share: findings, \
-decisions, and open questions about the work in a workspace, with each piece \
-of work under its own heading.";
+Markdown text with the knowledge about a workspace that all sessions of the \
+agent and the user share: how to set up, build, test, and run the project; \
+the conventions, the user's preferences, and the decisions that stay true; \
+and known problems with their causes and workarounds. Each fact is under a \
+heading for its topic. The notes do not keep the progress or the history of \
+the work.";
 
 const CLEANUP: &str = "\
 The user archived a session, so its work is \
 finished, abandoned, or paused. Change the notes so that they keep only what \
 later work needs:
-- Find the sections of the archived session's work from its changes to the \
-notes, its tasks, and its conversation.
-- When its work is finished or abandoned, remove its sections, or reduce \
-them to a one-line status and the few facts that later work needs, such as a \
-decision, a commit, or a pull request.
-- When its work is not finished, keep its status, the open questions, and the \
-current plan. Remove the history of how the work got there: old plans, old \
-statuses, and answers that a later line replaces.
+- Find the lines that the archived session added or changed from its changes \
+to the notes, its tasks, and its conversation.
+- Of those lines, remove the progress and the history of the work: statuses, \
+plans, branches, commits, pull requests, CI results, and records of what was \
+done or when. Also remove what the code, git, or a pull request records, and \
+facts that its conversation shows are no longer true.
+- Keep the facts that stay true and that later work in the workspace needs. \
+When such a fact is under a heading for a task or a request, move it under \
+the heading for its topic, and remove the headings that become empty.
 - Remove lines that repeat a fact that the notes already have.
-- Do not change the sections of other work, except to remove lines that \
-repeat other lines. Do not add new facts.";
+- Do not change other lines, except to remove lines that repeat other lines. \
+Do not add new facts.";
 
 const MERGE: &str = "\
 The agents of other codespaces of the same workspace share the notes too, \

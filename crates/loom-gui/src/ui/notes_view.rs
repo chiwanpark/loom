@@ -1,6 +1,6 @@
-//! The Notes tab of the right panel: an agent's notes, the scratchpad its
-//! sessions share and keep with their notes tools. The user reads and edits
-//! the same text here.
+//! The Notes tab of the right panel: an agent's notes, the workspace
+//! knowledge its sessions share and keep with their notes tools. The user
+//! reads and edits the same text here.
 
 use gpui::{
     App, AppContext, AsyncWindowContext, Context, Entity, FocusHandle, Focusable, FontWeight,

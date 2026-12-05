@@ -138,9 +138,9 @@ fun NotesActions(link: AgentLink, state: NotesState, snackbar: SnackbarHostState
 }
 
 /**
- * The agent's notes: the scratchpad its sessions share, in an editor with line
- * numbers like the file viewer. The user can edit them too; `state` keeps an
- * unsaved edit while another tab shows.
+ * The agent's notes: the workspace knowledge its sessions share, in an editor
+ * with line numbers like the file viewer. The user can edit them too; `state`
+ * keeps an unsaved edit while another tab shows.
  */
 @Composable
 fun NotesPanel(link: AgentLink, state: NotesState, snackbar: SnackbarHostState) {
