@@ -1,3 +1,4 @@
+pub mod about;
 pub mod client_settings;
 pub mod close_codespace;
 pub mod code;

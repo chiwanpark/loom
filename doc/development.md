@@ -45,3 +45,15 @@ cd android
 ```
 
 The images go to `android/app/src/screenshotTestDefaultDebug/reference`. Git ignores this directory.
+
+## Licenses of dependencies
+
+The About dialogs of the clients show the licenses of the Rust crates that each client is built from. `crates/loom-gui/assets/licenses.json` has the crates of the desktop client, and `android/app/src/main/assets/licenses.json` has the crates of the Android app. When you change the dependencies, write these files again with [cargo-about](https://github.com/EmbarkStudios/cargo-about) 0.9:
+
+```sh
+cargo install --locked --features cli cargo-about
+cargo fetch --locked
+scripts/licenses/generate.py
+```
+
+`about.toml` sets the licenses that the script can use. When a crate has a choice of licenses, the script uses the first license of the list that the crate offers. CI fails when a file is not current. The Android app gets the licenses of its Android libraries from the AboutLibraries Gradle plugin when it is built.

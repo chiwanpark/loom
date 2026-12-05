@@ -26,6 +26,7 @@ jobs:
     outputs:
       rust: ${{ github.event_name != 'pull_request' || steps.filter.outputs.rust == 'true' }}
       deny: ${{ github.event_name != 'pull_request' || steps.filter.outputs.deny == 'true' }}
+      licenses: ${{ github.event_name != 'pull_request' || steps.filter.outputs.licenses == 'true' }}
       scripts: ${{ github.event_name != 'pull_request' || steps.filter.outputs.scripts == 'true' }}
       android: ${{ github.event_name != 'pull_request' || steps.filter.outputs.android == 'true' }}
       build: ${{ github.event_name != 'pull_request' || steps.filter.outputs.build == 'true' }}
@@ -47,6 +48,15 @@ jobs:
           - Cargo.lock
           - crates/*/Cargo.toml
           - deny.toml
+          licenses:
+          - .github/workflows/ci.yaml
+          - Cargo.toml
+          - Cargo.lock
+          - crates/*/Cargo.toml
+          - about.toml
+          - scripts/licenses/**
+          - crates/loom-gui/assets/licenses.json
+          - android/app/src/main/assets/licenses.json
           scripts:
           - .github/workflows/ci.yaml
           - scripts/*.sh
@@ -111,6 +121,20 @@ jobs:
     - uses: EmbarkStudios/cargo-deny-action@v2
       with:
         command: check bans licenses sources
+
+  licenses:
+    name: Check the license lists of the clients
+    needs: changes
+    if: needs.changes.outputs.licenses == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+    - uses: actions/checkout@v7
+    - uses: dtolnay/rust-toolchain@stable
+    - uses: taiki-e/install-action@v2
+      with:
+        tool: cargo-about@0.9.3
+    - run: cargo fetch --locked
+    - run: scripts/licenses/generate.py --check
 
   scripts:
     name: Scripts
