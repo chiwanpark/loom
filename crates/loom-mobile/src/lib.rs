@@ -45,5 +45,6 @@ pub use slash::{
 };
 pub use terminal::{
     KeyModifiers, Terminal, TerminalColor, TerminalCursor, TerminalCursorShape, TerminalFrame,
-    TerminalKey, TerminalPlace, TerminalRun, TerminalSummary,
+    TerminalKey, TerminalPlace, TerminalRun, TerminalSelection, TerminalSelectionEdge,
+    TerminalSummary,
 };

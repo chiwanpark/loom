@@ -4,11 +4,16 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.Typeface
 import android.text.InputType
 import android.util.TypedValue
+import android.view.ActionMode
 import android.view.GestureDetector
+import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
+import android.view.Menu
+import android.view.MenuItem
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
@@ -21,12 +26,22 @@ import com.chiwanpark.loom.core.TerminalColor
 import com.chiwanpark.loom.core.TerminalCursorShape
 import com.chiwanpark.loom.core.TerminalFrame
 import com.chiwanpark.loom.core.TerminalKey
+import com.chiwanpark.loom.core.TerminalSelection
+import com.chiwanpark.loom.core.TerminalSelectionEdge
 import kotlin.math.abs
 import kotlin.math.floor
+import kotlin.math.hypot
 import kotlin.math.max
+import kotlin.math.min
 
-/** The colors a terminal is drawn in: the theme's text and background, and the 16 colors programs name. */
-data class TerminalPalette(val foreground: Int, val background: Int, val colors: IntArray) {
+/** The colors a terminal is drawn in: the theme's text and background, the 16 colors programs name, and the selection's. */
+data class TerminalPalette(
+    val foreground: Int,
+    val background: Int,
+    val colors: IntArray,
+    val selection: Int = (foreground and 0x00FFFFFF) or 0x55000000,
+    val handle: Int = foreground,
+) {
     fun resolve(color: TerminalColor): Int = when (color) {
         TerminalColor.Foreground -> foreground
         TerminalColor.Background -> background
@@ -35,9 +50,11 @@ data class TerminalPalette(val foreground: Int, val background: Int, val colors:
     }
 
     override fun equals(other: Any?): Boolean = other is TerminalPalette && foreground == other.foreground &&
-        background == other.background && colors.contentEquals(other.colors)
+        background == other.background && colors.contentEquals(other.colors) &&
+        selection == other.selection && handle == other.handle
 
-    override fun hashCode(): Int = (foreground * 31 + background) * 31 + colors.contentHashCode()
+    override fun hashCode(): Int =
+        (((foreground * 31 + background) * 31 + colors.contentHashCode()) * 31 + selection) * 31 + handle
 
     companion object {
         private fun argb(vararg rgb: Long): IntArray = rgb.map { (0xFF000000 or it).toInt() }.toIntArray()
@@ -60,7 +77,9 @@ data class TerminalPalette(val foreground: Int, val background: Int, val colors:
  * Draws a terminal's frames and takes the keyboard's input for it: text the
  * keyboard commits, including Hangul it composes (shown at the cursor until
  * then), and keys. Tapping shows the keyboard, dragging scrolls, and pinching
- * changes the text size.
+ * changes the text size. A long press selects a word; dragging after it, or
+ * dragging a handle, changes the selection, and a toolbar over it copies the
+ * text or selects all.
  */
 @SuppressLint("ViewConstructor")
 class TerminalView(context: Context) : View(context) {
@@ -78,13 +97,34 @@ class TerminalView(context: Context) : View(context) {
 
         /** The modifiers armed on the screen's extra keys, used up by the next key. */
         fun takeModifiers(): KeyModifiers
+
+        fun onSelectWord(x: Float, y: Float)
+
+        fun onExtendSelection(x: Float, y: Float)
+
+        fun onMoveSelection(edge: TerminalSelectionEdge, x: Float, y: Float)
+
+        fun onSelectAll()
+
+        fun onClearSelection()
+
+        fun onCopy()
     }
 
     var listener: Listener? = null
 
     var frame: TerminalFrame? = null
         set(value) {
+            if (field == value) return
             field = value
+            when {
+                value?.selection == null -> if (actionMode != null) {
+                    toolbarWanted = false
+                    actionMode?.finish()
+                }
+                actionMode != null -> actionMode?.invalidateContentRect()
+                toolbarWanted && selecting == null -> showToolbar()
+            }
             invalidate()
         }
 
@@ -100,6 +140,7 @@ class TerminalView(context: Context) : View(context) {
     private var textSizeSp = 12f
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val fill = Paint()
+    private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private var cellWidth = 1f
     private var cellHeight = 1f
     private var baseline = 0f
@@ -169,6 +210,10 @@ class TerminalView(context: Context) : View(context) {
                     fill.color = palette.resolve(run.bg)
                     canvas.drawRect(left, top, right, top + cellHeight, fill)
                 }
+                if (run.selected) {
+                    fill.color = palette.selection
+                    canvas.drawRect(left, top, right, top + cellHeight, fill)
+                }
                 if (run.text.isBlank() && !run.underline && !run.strikeout) continue
                 var color = palette.resolve(run.fg)
                 if (run.dim) color = (color and 0x00FFFFFF) or (0x99 shl 24)
@@ -176,6 +221,7 @@ class TerminalView(context: Context) : View(context) {
             }
         }
         drawCursor(canvas, frame)
+        frame.selection?.let { drawHandles(canvas, it) }
     }
 
     private fun drawText(
@@ -245,9 +291,129 @@ class TerminalView(context: Context) : View(context) {
         }
     }
 
+    private val handleRadius = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 11f, resources.displayMetrics)
+
+    private fun shownRows(): Int = frame?.rows?.toInt() ?: rows
+
+    private fun handlePoint(selection: TerminalSelection, edge: TerminalSelectionEdge): Pair<Float, Float>? {
+        val (row, x) = when (edge) {
+            TerminalSelectionEdge.START -> selection.startRow to selection.startColumn.toInt() * cellWidth
+            TerminalSelectionEdge.END -> selection.endRow to (selection.endColumn.toInt() + 1) * cellWidth
+        }
+        if (row !in 0 until shownRows()) return null
+        return x to (row + 1) * cellHeight
+    }
+
+    private fun handleCenter(x: Float, y: Float, edge: TerminalSelectionEdge): Pair<Float, Float> =
+        (if (edge == TerminalSelectionEdge.START) x - handleRadius else x + handleRadius) to y + handleRadius
+
+    private fun drawHandles(canvas: Canvas, selection: TerminalSelection) {
+        handlePaint.color = palette.handle
+        for (edge in TerminalSelectionEdge.entries) {
+            val (x, y) = handlePoint(selection, edge) ?: continue
+            val (cx, cy) = handleCenter(x, y, edge)
+            canvas.drawCircle(cx, cy, handleRadius, handlePaint)
+            canvas.drawRect(min(x, cx), y, max(x, cx), cy, handlePaint)
+        }
+    }
+
+    private fun handleAt(x: Float, y: Float): Selecting.Edge? {
+        val selection = frame?.selection ?: return null
+        return TerminalSelectionEdge.entries.mapNotNull { edge ->
+            val (px, py) = handlePoint(selection, edge) ?: return@mapNotNull null
+            val (cx, cy) = handleCenter(px, py, edge)
+            val distance = hypot(x - cx, y - cy)
+            if (distance > handleRadius * 2) return@mapNotNull null
+            val cellX = if (edge == TerminalSelectionEdge.START) px + cellWidth / 4 else px - cellWidth / 4
+            val cellY = py - cellHeight / 2
+            distance to Selecting.Edge(edge, x - cellX, y - cellY)
+        }.minByOrNull { it.first }?.second
+    }
+
+    private sealed interface Selecting {
+        data object Extend : Selecting
+
+        data class Edge(val edge: TerminalSelectionEdge, val dx: Float, val dy: Float) : Selecting
+    }
+
+    private var selecting: Selecting? = null
+
+    private var toolbarWanted = false
+
+    private var actionMode: ActionMode? = null
+
+    private fun clearSelection() {
+        toolbarWanted = false
+        actionMode?.finish()
+        listener?.onClearSelection()
+    }
+
+    private fun endSelecting() {
+        selecting = null
+        toolbarWanted = true
+        if (frame?.selection != null) showToolbar()
+    }
+
+    private fun showToolbar() {
+        if (actionMode != null) {
+            actionMode?.invalidateContentRect()
+            return
+        }
+        actionMode = startActionMode(toolbar, ActionMode.TYPE_FLOATING)
+    }
+
+    private val toolbar = object : ActionMode.Callback2() {
+        override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
+            menu.add(Menu.NONE, MENU_COPY, 0, android.R.string.copy)
+                .setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+            menu.add(Menu.NONE, MENU_SELECT_ALL, 1, android.R.string.selectAll)
+                .setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+            return true
+        }
+
+        override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean = false
+
+        override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean = when (item.itemId) {
+            MENU_COPY -> {
+                listener?.onCopy()
+                clearSelection()
+                true
+            }
+            MENU_SELECT_ALL -> {
+                listener?.onSelectAll()
+                true
+            }
+            else -> false
+        }
+
+        override fun onDestroyActionMode(mode: ActionMode) {
+            if (actionMode == mode) actionMode = null
+        }
+
+        override fun onGetContentRect(mode: ActionMode, view: View, outRect: Rect) {
+            val selection = frame?.selection
+            if (selection == null) {
+                outRect.set(0, 0, width, 0)
+                return
+            }
+            val last = max(0, shownRows() - 1)
+            val top = selection.startRow.coerceIn(0, last) * cellHeight
+            val bottom = (selection.endRow.coerceIn(0, last) + 1) * cellHeight
+            val oneLine = selection.startRow == selection.endRow
+            val left = if (oneLine) selection.startColumn.toInt() * cellWidth else 0f
+            val right = if (oneLine) (selection.endColumn.toInt() + 1) * cellWidth else width.toFloat()
+            outRect.set(left.toInt(), top.toInt(), right.toInt(), bottom.toInt())
+        }
+    }
+
     override fun onFocusChanged(gainFocus: Boolean, direction: Int, previouslyFocusedRect: android.graphics.Rect?) {
         super.onFocusChanged(gainFocus, direction, previouslyFocusedRect)
         invalidate()
+    }
+
+    override fun onDetachedFromWindow() {
+        actionMode?.finish()
+        super.onDetachedFromWindow()
     }
 
     fun showKeyboard() {
@@ -255,7 +421,8 @@ class TerminalView(context: Context) : View(context) {
         context.getSystemService(InputMethodManager::class.java)?.showSoftInput(this, 0)
     }
 
-    // Touch: tap for the keyboard, drag to scroll, pinch for the text size.
+    // Touch: tap for the keyboard, drag to scroll, pinch for the text size,
+    // long press or a handle to select.
 
     private var scrollRest = 0f
     private var scaling = false
@@ -269,8 +436,23 @@ class TerminalView(context: Context) : View(context) {
             }
 
             override fun onSingleTapUp(e: MotionEvent): Boolean {
+                if (frame?.selection != null || toolbarWanted) {
+                    clearSelection()
+                    return true
+                }
                 showKeyboard()
                 return true
+            }
+
+            override fun onLongPress(e: MotionEvent) {
+                if (scaling) return
+                val listener = listener ?: return
+                performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                actionMode?.finish()
+                toolbarWanted = false
+                selecting = Selecting.Extend
+                parent?.requestDisallowInterceptTouchEvent(true)
+                listener.onSelectWord(e.x / cellWidth, e.y / cellHeight)
             }
 
             override fun onScroll(e1: MotionEvent?, e2: MotionEvent, distanceX: Float, distanceY: Float): Boolean {
@@ -319,6 +501,33 @@ class TerminalView(context: Context) : View(context) {
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            handleAt(event.x, event.y)?.let { edge ->
+                selecting = edge
+                actionMode?.finish()
+                parent?.requestDisallowInterceptTouchEvent(true)
+                return true
+            }
+        }
+        when (val drag = selecting) {
+            is Selecting.Edge -> {
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_MOVE ->
+                        listener?.onMoveSelection(drag.edge, (event.x - drag.dx) / cellWidth, (event.y - drag.dy) / cellHeight)
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> endSelecting()
+                }
+                return true
+            }
+            Selecting.Extend -> {
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_MOVE -> listener?.onExtendSelection(event.x / cellWidth, event.y / cellHeight)
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> endSelecting()
+                }
+                gestures.onTouchEvent(event)
+                return true
+            }
+            null -> {}
+        }
         scaleGestures.onTouchEvent(event)
         gestures.onTouchEvent(event)
         return true
@@ -359,6 +568,13 @@ class TerminalView(context: Context) : View(context) {
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         val listener = listener ?: return super.onKeyDown(keyCode, event)
         if (keyCode == KeyEvent.KEYCODE_BACK) return super.onKeyDown(keyCode, event)
+        if (event.isCtrlPressed && event.isShiftPressed && keyCode == KeyEvent.KEYCODE_C) {
+            if (frame?.selection != null) {
+                listener.onCopy()
+                clearSelection()
+            }
+            return true
+        }
         val key = terminalKey(keyCode)
         val unicode = event.getUnicodeChar(event.metaState and (KeyEvent.META_CTRL_MASK or KeyEvent.META_ALT_MASK).inv())
         // Keys that are not for the terminal, as the volume keys, leave the armed modifiers be.
@@ -422,6 +638,9 @@ class TerminalView(context: Context) : View(context) {
     private companion object {
         /** The flag `getUnicodeChar` sets on a dead key, which combines with the next one. */
         const val KeyCharacterMapCombining = android.view.KeyCharacterMap.COMBINING_ACCENT
+
+        const val MENU_COPY = 1
+        const val MENU_SELECT_ALL = 2
 
         fun terminalKey(keyCode: Int): TerminalKey? = when (keyCode) {
             KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> TerminalKey.Enter
