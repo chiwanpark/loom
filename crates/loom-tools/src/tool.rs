@@ -44,8 +44,8 @@ pub struct OutputChunk {
 
 pub type OutputSink = mpsc::Sender<OutputChunk>;
 
-/// The notes of the session a tool call runs in: a text scratchpad for the
-/// agent's work that the user can edit too.
+/// The notes of the session a tool call runs in: the agent's knowledge about
+/// its workspace, as text that the user can edit too.
 pub trait NotesAccess: Send + Sync + std::fmt::Debug {
     /// The notes' text, which the agent has now seen.
     fn read(&self) -> String;

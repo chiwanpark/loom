@@ -297,9 +297,9 @@ pub enum Command {
     ClearSession {
         session: SessionId,
     },
-    /// The agent's notes: a scratchpad for the work in its workspace, which
-    /// all of its sessions share and which stays when a conversation is
-    /// compacted or cleared. Answered with [`Payload::Notes`].
+    /// The agent's notes: the knowledge about its workspace, which all of
+    /// its sessions share and which stays when a conversation is compacted
+    /// or cleared. Answered with [`Payload::Notes`].
     GetNotes,
     /// Replaces the agent's notes, during a turn too; an empty `text` clears
     /// them. Fails with [`ErrorCode::Conflict`] when the notes no longer have

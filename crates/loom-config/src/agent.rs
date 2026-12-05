@@ -247,8 +247,8 @@ pub enum CommentGuardMode {
     Block,
 }
 
-/// The notes: a text scratchpad each session keeps for the agent's work,
-/// which the agent and the user both read and edit.
+/// The notes: the knowledge about the workspace that the agent's sessions
+/// share, which the agent and the user both read and edit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct NotesToolConfig {

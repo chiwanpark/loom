@@ -1,6 +1,7 @@
-//! The notes: a text scratchpad for the work in the agent's workspace,
-//! which all of its sessions share. They stay when a conversation is
-//! compacted or cleared, and the user can read and edit them too.
+//! The notes: the knowledge about the agent's workspace, such as its setup,
+//! conventions, and known problems, which all of its sessions share. They
+//! stay when a conversation is compacted or cleared, and the user can read
+//! and edit them too.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -275,7 +276,7 @@ impl Tool for NotesReadTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: NOTES_READ_TOOL.into(),
-            description: "Read the notes: the scratchpad for the work in this workspace, which all sessions of this agent share and which stays when the conversation is compacted or cleared. The user or another session may have changed them since you last read them. Without arguments, you get all of the notes when they are 8 KiB or less; when they are longer, you get their headings with the size and first line of each section. Then read the sections you need with `section`, or all of the notes with `all`.".into(),
+            description: "Read the notes: the knowledge about this workspace, such as its setup, conventions, and known problems, which all sessions of this agent share and which stays when the conversation is compacted or cleared. The user or another session may have changed them since you last read them. Without arguments, you get all of the notes when they are 8 KiB or less; when they are longer, you get their headings with the size and first line of each section. Then read the sections you need with `section`, or all of the notes with `all`.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -342,7 +343,7 @@ impl Tool for NotesEditTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: NOTES_EDIT_TOOL.into(),
-            description: "Change a part of the notes, which all sessions of this agent share, with a patch in unified diff format, without file headers. Each hunk starts with an `@@ -<line>,<count> +<line>,<count> @@` line, and each of its lines starts with ' ' (unchanged), '-' (removed) or '+' (added). Hunks are placed by their unchanged and removed lines, which must match the current notes, so include a few unchanged lines around each change; line numbers only help choose between several matching places.".into(),
+            description: "Change a part of the notes, which all sessions of this agent share, with a patch in unified diff format, without file headers. The notes keep knowledge about the workspace that stays true, not the progress of the work. Each hunk starts with an `@@ -<line>,<count> +<line>,<count> @@` line, and each of its lines starts with ' ' (unchanged), '-' (removed) or '+' (added). Hunks are placed by their unchanged and removed lines, which must match the current notes, so include a few unchanged lines around each change; line numbers only help choose between several matching places.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -383,7 +384,7 @@ impl Tool for NotesWriteTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: NOTES_WRITE_TOOL.into(),
-            description: "Replace all of the notes, which all sessions of this agent share. Read them first: notes with changes you have not read, by the user or another session, are not replaced. Prefer notes_edit for changing a part.".into(),
+            description: "Replace all of the notes, which all sessions of this agent share. The notes keep knowledge about the workspace that stays true, not the progress of the work. Read them first: notes with changes you have not read, by the user or another session, are not replaced. Prefer notes_edit for changing a part.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {

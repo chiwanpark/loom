@@ -168,7 +168,7 @@ Each agent has notes, and each session has a task list. The agent uses them for 
 
 ### Notes
 
-The notes are a text scratchpad for findings, decisions, and open questions about the work in the workspace of the agent. All sessions of the agent share them. Thus, the next session can use the findings of a session. The notes stay when you delete a session.
+The notes are the knowledge about the workspace of the agent: how to set up, build, test, and run the project, the conventions, your preferences, the decisions that stay true, and known problems with their causes and workarounds. All sessions of the agent share them. In a codespace, the other codespaces of the workspace also get them. Thus, the next session can use what a session found. The notes stay when you delete a session.
 
 The agent uses these tools:
 
@@ -178,16 +178,17 @@ The agent uses these tools:
 
 `notes_write` does not replace notes that are not empty if the session did not read all of them after the last change. The last change can be by you, by a different session, by a cleanup, or by a compaction or clear of the conversation. Thus, no change is lost without notice.
 
-The instructions of the agent tell it to keep the notes short and current:
+The instructions of the agent tell it to keep only lasting knowledge in the notes:
 
-- Each piece of work has its own heading, and its section starts with a one-line status.
-- A new status, plan, or answer replaces the old one.
-- The notes do not repeat what git, the code, or a pull request records.
-- When a piece of work is finished, the agent removes its section, or keeps only the facts that later work needs.
+- Each fact is under a heading for its topic, such as "Build", not for a task or a request.
+- A fact goes into the notes only if it stays true after the current work is finished and is difficult to find again.
+- When a fact changes, the agent replaces it. When a fact is no longer true, the agent removes it.
+- The notes do not keep the progress or the history of the work: no statuses, plans, branches, commits, pull requests, or CI results. The state of the work in a session goes into its task list. A later session gets the state of earlier work from git and the pull requests.
+- The notes do not repeat what the code, git, a pull request, or an `AGENTS.md` file records.
 
 #### Cleanup after an archive
 
-When you archive a session that changed the notes, the model of the session cleans up the notes in the background. It gets the notes, the title, the tasks, and the changes to the notes of the session, and the end of its conversation. It removes or shortens the sections of the finished work of the session, and removes repeated lines. It does not change the sections of other work. The agent applies the result as a patch, so a change that you or a session makes at the same time is not lost. The cleanup uses one request to the model. If the request or the patch fails, the notes do not change, and the agent writes a warning to its log.
+When you archive a session that changed the notes, the model of the session cleans up the notes in the background. It gets the notes, the title, the tasks, and the changes to the notes of the session, and the end of its conversation. In the lines that the session added or changed, it removes the progress and the history of the work, and the facts that are no longer true. It moves the lasting facts under the headings of their topics. It also removes repeated lines. It does not change other lines. The agent applies the result as a patch, so a change that you or a session makes at the same time is not lost. The cleanup uses one request to the model. If the request or the patch fails, the notes do not change, and the agent writes a warning to its log.
 
 To turn off the cleanup, set `tools.notes.cleanup: false` in `agent.yaml`.
 
@@ -197,7 +198,7 @@ An agent from a version with notes for each session starts with the old notes of
 
 ### Tasks
 
-The task list is the plan of the work. It has numbered tasks. The status of a task is created, in progress, or done.
+The task list is the plan and the state of the work in the session. It has numbered tasks. The status of a task is created, in progress, or done. The text of a task can also have what the agent needs to continue it, such as its branch or pull request.
 
 - `tasks_read` reads the task list.
 - `tasks_update` adds, changes, and removes tasks. It applies all changes of a batch, or no change.

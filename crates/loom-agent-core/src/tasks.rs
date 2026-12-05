@@ -301,25 +301,31 @@ pub(crate) const PROMPT_SECTION: &str = "\
 This agent has notes, and this session has a task list. Both stay when the \
 conversation is compacted or cleared, and the user can read and change them \
 too.
-- The notes are a text scratchpad for findings, decisions, and open \
-questions about the work in this workspace. All sessions of this agent share \
-them, so other sessions may change them too. Read them with notes_read; when \
+- The notes are the knowledge about this workspace that all sessions of this \
+agent share. Other sessions, the user, and in a codespace the agents of the \
+other codespaces of the workspace read them, so write what they need to work \
+here: how to set up, build, test, and run the project; the conventions, the \
+user's preferences, and the decisions that stay true; and the problems you \
+found, with their causes and workarounds. Read them with notes_read; when \
 they are long, it gives their headings, and you read the sections you need. \
 notes_edit changes a part of them with a patch, notes_write replaces all of \
 them.
-- Keep the notes short and current: they are a record of the state of the \
-work, not a log. Put each piece of work under its own `#` heading that names \
-it, and start the section with a one-line status, such as \"Waiting for the \
-user's answer\" or \"Done: merged as <commit>\". When something changes, \
-replace the old status, plan, or answer instead of adding a new one below it. \
-Do not write what git, the code, or a pull request already records, and do \
-not write a fact again that the notes already have. When a piece of work is \
-finished or abandoned, remove its section, or keep only the few facts that \
-later work needs.
-- The task list is the plan of the work: numbered tasks with a status of \
-created, in_progress, or done. Read it with tasks_read and change it with \
-tasks_update. For work with several steps, add the steps as tasks, mark a \
-task in_progress when you start it and done when it is finished.
+- Put each fact under a `#` heading for its topic, such as \"Build\" or \
+\"Deployment\", not for a task or a request. Write a fact only when it \
+stays true after the current work is finished and is difficult to find \
+again. Write each fact once and keep it current: when a fact changes, \
+replace it, and when it is no longer true, remove it.
+- Do not write the progress or the history of the work in the notes: no \
+statuses, plans, branches, commits, pull requests, or CI results, and no \
+record of what you did or when. A later session gets the state of earlier \
+work from git and the pull requests. Do not write what the code, git, a pull \
+request, or an AGENTS.md file already records.
+- The task list is the plan and the state of the work in this session: \
+numbered tasks with a status of created, in_progress, or done. Read it with \
+tasks_read and change it with tasks_update. For work with several steps, add \
+the steps as tasks, mark a task in_progress when you start it and done when \
+it is finished. Put in the text of a task what you need to continue it, such \
+as its branch or pull request.
 - Read both when you start a task, and again after the earlier conversation \
 was summarized.";
 

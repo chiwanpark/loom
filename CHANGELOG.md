@@ -8,6 +8,10 @@ All notable changes to Loom are listed here, newest first. Versions follow [Sema
 
 - **About dialog with the licenses of dependencies.** The desktop client has an **About Loom** dialog: click the information button in the title bar, or run **app: about** in the command palette. The Android app has an **About** screen in the menu of the start screen. Both show the version, the copyright, and the license of Loom, its notice, and the license texts of each Rust crate, font, and Android library that the client is built from. See [About](doc/desktop.md#about) and [About](doc/android.md#about).
 
+### Changes
+
+- **The notes keep knowledge about the workspace, not a log of the work.** The agent now writes facts that stay true under headings for their topics: how to set up, build, test, and run the project, the conventions, your preferences, and known problems with their workarounds. It does not write statuses, plans, branches, commits, pull requests, or CI results there. The state of the work in a session goes into its task list. The cleanup after an archive removes the progress and the history of the work from the lines that the session added. The notes that you have now do not change: edit them to remove the old status sections. See [Notes](doc/sessions.md#notes).
+
 ## 0.12.0
 
 ### Upgrade notes
