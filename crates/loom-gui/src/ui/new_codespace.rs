@@ -7,6 +7,7 @@ use gpui::{
     Subscription, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::{ActiveTheme, Disableable, Sizable, WindowExt, h_flex, v_flex};
@@ -29,7 +30,8 @@ pub struct NewCodespaceRequest {
     pub cpus: u32,
     pub memory_mib: u64,
     pub base_branches: BTreeMap<String, String>,
-    pub branch: Option<String>,
+    pub branches: BTreeMap<String, String>,
+    pub skip_repositories: Vec<String>,
     pub first_message: Option<FirstMessage>,
 }
 
@@ -44,14 +46,20 @@ pub struct NewCodespaceForm {
     pub defaults: NewCodespaceDefaults,
 }
 
+struct RepositoryChoice {
+    directory: String,
+    enabled: bool,
+    base_branch: Entity<InputState>,
+    branch: Entity<InputState>,
+}
+
 pub struct NewCodespaceView {
     form: NewCodespaceForm,
     preset: Option<String>,
     initial_preset: Option<String>,
     cpus: Entity<InputState>,
     memory: Entity<InputState>,
-    branches: Vec<(String, Option<String>, Entity<InputState>)>,
-    branch: Entity<InputState>,
+    repositories: Vec<RepositoryChoice>,
     message: Entity<TextareaState>,
     model: Option<String>,
     models: Option<Models>,
@@ -71,8 +79,9 @@ impl NewCodespaceView {
             || self.model_picked
             || self.cpus.read(cx).value().trim() != self.form.defaults.cpus.to_string()
             || self.memory.read(cx).value().trim() != format_memory(self.form.defaults.memory_mib)
-            || self.branches.iter().any(|(_, _, input)| typed(input))
-            || typed(&self.branch)
+            || self.repositories.iter().any(|choice| {
+                !choice.enabled || typed(&choice.base_branch) || typed(&choice.branch)
+            })
             || !self.message.read(cx).value().trim().is_empty()
     }
 
@@ -124,16 +133,29 @@ impl NewCodespaceView {
             cx.notify();
             return;
         };
-        let base_branches = self
-            .branches
-            .iter()
-            .filter_map(|(directory, _, input)| {
-                let branch = input.read(cx).value().trim().to_owned();
-                (!branch.is_empty()).then(|| (directory.clone(), branch))
-            })
-            .collect();
-        let branch = self.branch.read(cx).value().trim().to_owned();
-        let branch = (!branch.is_empty()).then_some(branch);
+        if !self.repositories.iter().any(|choice| choice.enabled) {
+            self.error = Some("Select one repository or more to clone.".to_owned());
+            cx.notify();
+            return;
+        }
+        let mut base_branches = BTreeMap::new();
+        let mut branches = BTreeMap::new();
+        let mut skip_repositories = Vec::new();
+        for choice in &self.repositories {
+            if !choice.enabled {
+                skip_repositories.push(choice.directory.clone());
+                continue;
+            }
+            for (input, map) in [
+                (&choice.base_branch, &mut base_branches),
+                (&choice.branch, &mut branches),
+            ] {
+                let value = input.read(cx).value().trim().to_owned();
+                if !value.is_empty() {
+                    map.insert(choice.directory.clone(), value);
+                }
+            }
+        }
         let text = self.message.read(cx).value().trim().to_owned();
         let first_message = (!text.is_empty()).then(|| FirstMessage {
             text,
@@ -145,7 +167,8 @@ impl NewCodespaceView {
             cpus,
             memory_mib,
             base_branches,
-            branch,
+            branches,
+            skip_repositories,
             first_message,
         };
         window.close_dialog(cx);
@@ -242,6 +265,56 @@ impl NewCodespaceView {
                         .on_click(pick(None)),
                 )
             })
+    }
+
+    fn render_repositories(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let heading = |text: &'static str| {
+            div()
+                .flex_1()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(text)
+        };
+        v_flex()
+            .gap_1()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().w(px(160.)).text_sm().child("Repositories"))
+                    .child(heading("Base branch"))
+                    .child(heading("Branch")),
+            )
+            .children(self.repositories.iter().enumerate().map(|(ix, choice)| {
+                h_flex()
+                    .gap_2()
+                    .child(
+                        div().w(px(160.)).overflow_hidden().child(
+                            Checkbox::new(("codespace-repository", ix))
+                                .label(choice.directory.clone())
+                                .checked(choice.enabled)
+                                .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                                    if let Some(choice) = this.repositories.get_mut(ix) {
+                                        choice.enabled = *checked;
+                                    }
+                                    cx.notify();
+                                })),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(Input::new(&choice.base_branch).disabled(!choice.enabled)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(Input::new(&choice.branch).disabled(!choice.enabled)),
+                    )
+            }))
+            .child(div().text_xs().text_color(theme.muted_foreground).whitespace_normal().child(
+                "The codespace clones the selected repositories and makes the branch from the base branch in each repository.",
+            ))
     }
 }
 
@@ -346,32 +419,7 @@ impl Render for NewCodespaceView {
                             .child(Input::new(&self.memory)),
                     ),
             )
-            .child(v_flex().gap_1().child(label("Base branches")).children(
-                self.branches.iter().map(|(directory, _, input)| {
-                    h_flex()
-                        .gap_2()
-                        .child(
-                            div()
-                                .w(px(140.))
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .whitespace_nowrap()
-                                .text_sm()
-                                .child(directory.clone()),
-                        )
-                        .child(div().flex_1().child(Input::new(input)))
-                }),
-            ))
-            .child(
-                v_flex()
-                    .gap_1()
-                    .child(label("Branch (optional)"))
-                    .child(Input::new(&self.branch))
-                    .child(note(
-                        "The codespace makes this branch from the base branch in each repository."
-                            .to_owned(),
-                    )),
-            )
+            .child(self.render_repositories(cx))
             .child(
                 v_flex()
                     .gap_1()
@@ -441,17 +489,19 @@ pub fn open(
             state.set_value(format_memory(form.defaults.memory_mib), window, cx);
             state
         });
-        let branches = form
+        let repositories = form
             .workspace
             .repositories
             .iter()
-            .map(|repository| {
-                let placeholder = branch_placeholder(repository);
-                let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
-                (directory(repository), repository.base_branch.clone(), input)
+            .map(|repository| RepositoryChoice {
+                directory: directory(repository),
+                enabled: true,
+                base_branch: cx.new(|cx| {
+                    InputState::new(window, cx).placeholder(branch_placeholder(repository))
+                }),
+                branch: cx.new(|cx| InputState::new(window, cx).placeholder("loom/<codespace ID>")),
             })
             .collect();
-        let branch = cx.new(|cx| InputState::new(window, cx).placeholder("loom/<codespace ID>"));
         let message = cx.new(|cx| {
             TextareaState::new(window, cx).auto_grow(3, 10).placeholder(
                 "The agent starts a session with this message when the codespace is ready.",
@@ -469,8 +519,7 @@ pub fn open(
             initial_preset: preset.clone(),
             cpus,
             memory,
-            branches,
-            branch,
+            repositories,
             message,
             model: None,
             models: None,

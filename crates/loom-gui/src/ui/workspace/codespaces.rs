@@ -389,7 +389,9 @@ impl Workspace {
                     memory_mib: Some(request.memory_mib),
                     base_branch: None,
                     base_branches: request.base_branches,
-                    branch: request.branch,
+                    branch: None,
+                    branches: request.branches,
+                    skip_repositories: request.skip_repositories,
                     client_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
                     first_message: request.first_message,
                 })

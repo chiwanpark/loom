@@ -227,6 +227,7 @@ pub struct PlannedClone {
     pub clone: ManagedClone,
     pub url: String,
     pub base_branch: Option<String>,
+    pub branch: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -295,6 +296,10 @@ pub fn layout(workspaces_root: &Path, bundle: &Bundle) -> anyhow::Result<Layout>
             },
             url: repository.url.clone(),
             base_branch: repository.base_branch.clone(),
+            branch: repository
+                .branch
+                .clone()
+                .unwrap_or_else(|| bundle.branch.clone()),
         })
         .collect();
     let root = match clones.as_slice() {
@@ -304,7 +309,7 @@ pub fn layout(workspaces_root: &Path, bundle: &Bundle) -> anyhow::Result<Layout>
     Ok(Layout { root, clones })
 }
 
-async fn prepare_clone(planned: &PlannedClone, branch: &str) -> anyhow::Result<()> {
+async fn prepare_clone(planned: &PlannedClone) -> anyhow::Result<()> {
     let path = &planned.clone.path;
     if path.join(".git").exists() {
         return Ok(());
@@ -332,7 +337,11 @@ async fn prepare_clone(planned: &PlannedClone, branch: &str) -> anyhow::Result<(
     git(&args, None)
         .await
         .with_context(|| format!("cannot clone {}", planned.url))?;
-    git(&["switch", "--quiet", "-C", branch], Some(&partial)).await?;
+    git(
+        &["switch", "--quiet", "-C", &planned.branch],
+        Some(&partial),
+    )
+    .await?;
     git(
         &["config", "--local", "push.autoSetupRemote", "true"],
         Some(&partial),
@@ -343,9 +352,9 @@ async fn prepare_clone(planned: &PlannedClone, branch: &str) -> anyhow::Result<(
     Ok(())
 }
 
-pub async fn prepare_clones(layout: &Layout, branch: &str) -> anyhow::Result<()> {
+pub async fn prepare_clones(layout: &Layout) -> anyhow::Result<()> {
     for planned in &layout.clones {
-        prepare_clone(planned, branch).await?;
+        prepare_clone(planned).await?;
     }
     Ok(())
 }
@@ -605,7 +614,7 @@ pub async fn serve_managed(options: ManagedOptions) -> anyhow::Result<i32> {
         crate::codespace_git::apply(&git, &bundle.git)
             .await
             .context("cannot set up Git")?;
-        prepare_clones(&layout, &bundle.branch).await?;
+        prepare_clones(&layout).await?;
         apply_all(&git, &bundle.git, &clones)
             .await
             .context("cannot set up Git")
@@ -828,6 +837,7 @@ mod tests {
                 provider: None,
                 directory: Some("server".into()),
                 base_branch: Some("main".into()),
+                branch: None,
             }],
             devices: Vec::new(),
             relay_url: "ws://127.0.0.1:1".into(),
@@ -839,16 +849,17 @@ mod tests {
         };
         let single = layout(&root, &bundle).unwrap();
         assert_eq!(single.root, root.join("server"));
-        prepare_clones(&single, &bundle.branch).await.unwrap();
+        prepare_clones(&single).await.unwrap();
         let path = &single.root;
         assert!(path.join("README.md").exists());
         let head = std::fs::read_to_string(path.join(".git/HEAD")).unwrap();
         assert_eq!(head.trim(), "ref: refs/heads/loom/c1");
-        prepare_clones(&single, &bundle.branch).await.unwrap();
+        prepare_clones(&single).await.unwrap();
 
         let mut second = bundle.repositories[0].clone();
         second.directory = Some("client".into());
         second.provider = Some("ghe".into());
+        second.branch = Some("feature/client".into());
         bundle.repositories.push(second);
         let double = layout(&root, &bundle).unwrap();
         assert_eq!(double.root, root);
@@ -865,8 +876,10 @@ mod tests {
                 },
             ]
         );
-        prepare_clones(&double, &bundle.branch).await.unwrap();
+        prepare_clones(&double).await.unwrap();
         assert!(root.join("client/README.md").exists());
+        let head = std::fs::read_to_string(root.join("client/.git/HEAD")).unwrap();
+        assert_eq!(head.trim(), "ref: refs/heads/feature/client");
         let mut named = bundle.clone();
         named.workspace = "server".into();
         assert_eq!(layout(&root, &named).unwrap(), double);
@@ -889,7 +902,7 @@ mod tests {
         missing.repositories[0].directory = Some("other".into());
         missing.repositories[0].url = dir.path().join("nothing").to_string_lossy().into_owned();
         let planned = layout(&root, &missing).unwrap();
-        let err = prepare_clones(&planned, &missing.branch).await.unwrap_err();
+        let err = prepare_clones(&planned).await.unwrap_err();
         assert!(format!("{err:#}").contains("git clone failed"), "{err:#}");
         assert!(!root.join("other").exists());
     }

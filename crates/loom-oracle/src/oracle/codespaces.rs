@@ -28,6 +28,8 @@ pub struct NewCodespaceArgs {
     pub base_branch: Option<String>,
     pub base_branches: BTreeMap<String, String>,
     pub branch: Option<String>,
+    pub branches: BTreeMap<String, String>,
+    pub skip_repositories: Vec<String>,
     pub client_version: Option<String>,
     pub first_message: Option<FirstMessage>,
 }
@@ -991,6 +993,8 @@ impl Oracle {
             base_branch,
             base_branches,
             branch,
+            branches,
+            skip_repositories,
             client_version,
             first_message,
         } = args;
@@ -1030,6 +1034,9 @@ impl Oracle {
             base_branch.as_deref(),
             &base_branches,
         )?;
+        let repositories =
+            super::git::chosen_repositories(repositories, &skip_repositories, &branches)?;
+        let branch = branch.or_else(|| super::git::shared_branch(&repositories));
         if client_version.as_ref().is_some_and(|v| {
             v.is_empty() || v.len() > 64 || !v.chars().all(|c| c.is_ascii_graphic())
         }) {
@@ -1048,21 +1055,44 @@ impl Oracle {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         self.check_host_room(&host, true)?;
-        if let Some(branch) = &branch
-            && let Some(other) = self.store.codespaces()?.into_iter().find(|row| {
-                row.workspace == workspace.id
-                    && row.state != CodespaceState::Closed
-                    && &row.branch == branch
-            })
-        {
-            return Err(conflict(format!(
-                "the codespace {} of the workspace {} uses the branch {branch} already",
-                other.id, workspace.name
-            )));
-        }
         let mut id = new_codespace_id();
         while self.store.codespace(&id)?.is_some() {
             id = new_codespace_id();
+        }
+        let branch = branch.unwrap_or_else(|| format!("loom/{id}"));
+        let repositories: Vec<Repository> = repositories
+            .into_iter()
+            .map(|repository| Repository {
+                branch: Some(repository.branch.unwrap_or_else(|| branch.clone())),
+                ..repository
+            })
+            .collect();
+        for other in self.store.codespaces()? {
+            if other.workspace != workspace.id || other.state == CodespaceState::Closed {
+                continue;
+            }
+            let used = repositories.iter().find(|repository| {
+                let name = repository.branch.as_deref();
+                if other.repositories.is_empty() {
+                    return name == Some(other.branch.as_str());
+                }
+                other.repositories.iter().any(|theirs| {
+                    theirs.directory == repository.directory
+                        && theirs.branch.as_deref().unwrap_or(&other.branch) == name.unwrap_or("")
+                })
+            });
+            if let Some(repository) = used {
+                return Err(conflict(format!(
+                    "the codespace {} of the workspace {} uses the branch {} in {} already",
+                    other.id,
+                    workspace.name,
+                    repository.branch.as_deref().unwrap_or_default(),
+                    repository
+                        .directory
+                        .as_deref()
+                        .unwrap_or(repository.url.as_str())
+                )));
+            }
         }
         let now = now_unix();
         let row = CodespaceRow {
@@ -1078,7 +1108,7 @@ impl Oracle {
             cpus,
             memory_mib,
             instance: format!("loom-{id}"),
-            branch: branch.unwrap_or_else(|| format!("loom/{id}")),
+            branch,
             base_branch,
             repositories,
             client_version,

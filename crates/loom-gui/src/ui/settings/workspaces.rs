@@ -141,6 +141,7 @@ impl RepositorySearch {
                     provider: None,
                     directory: None,
                     base_branch: None,
+                    branch: None,
                 },
                 window,
                 cx,

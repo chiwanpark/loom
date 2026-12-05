@@ -347,6 +347,8 @@ impl Session {
                 base_branch,
                 base_branches,
                 branch,
+                branches,
+                skip_repositories,
                 client_version,
                 first_message,
             } => Box::pin(async move {
@@ -358,6 +360,8 @@ impl Session {
                     base_branch,
                     base_branches,
                     branch,
+                    branches,
+                    skip_repositories,
                     client_version,
                     first_message,
                 };

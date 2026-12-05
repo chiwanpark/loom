@@ -1153,6 +1153,7 @@ pub fn resolve_repository(
         provider: provider.map(|p| p.name.clone()),
         directory: Some(directory),
         base_branch: input.base_branch.clone(),
+        branch: None,
     })
 }
 
@@ -1188,6 +1189,54 @@ pub(super) fn with_base_branches(
             ..repository.clone()
         })
         .collect())
+}
+
+pub(super) fn chosen_repositories(
+    repositories: Vec<Repository>,
+    skip: &[String],
+    branches: &BTreeMap<String, String>,
+) -> Result<Vec<Repository>, OracleError> {
+    let known = |directory: &str| {
+        repositories
+            .iter()
+            .any(|r| r.directory.as_deref() == Some(directory))
+    };
+    for directory in skip.iter().chain(branches.keys()) {
+        if !known(directory) {
+            return Err(bad_request(format!(
+                "the workspace has no repository in the directory {directory}"
+            )));
+        }
+    }
+    for branch in branches.values() {
+        if !super::valid_branch(branch) {
+            return Err(bad_request(format!("{branch:?} is not a branch name")));
+        }
+    }
+    let chosen: Vec<Repository> = repositories
+        .into_iter()
+        .filter(|r| !r.directory.as_ref().is_some_and(|d| skip.contains(d)))
+        .map(|repository| Repository {
+            branch: repository
+                .directory
+                .as_ref()
+                .and_then(|directory| branches.get(directory))
+                .cloned(),
+            ..repository
+        })
+        .collect();
+    if chosen.is_empty() {
+        return Err(bad_request("choose one repository or more to clone"));
+    }
+    Ok(chosen)
+}
+
+pub(super) fn shared_branch(repositories: &[Repository]) -> Option<String> {
+    let first = repositories.first()?.branch.clone()?;
+    repositories
+        .iter()
+        .all(|r| r.branch.as_ref() == Some(&first))
+        .then_some(first)
 }
 
 #[cfg(test)]
@@ -1236,6 +1285,7 @@ mod tests {
             provider: None,
             directory: None,
             base_branch: None,
+            branch: None,
         }
     }
 

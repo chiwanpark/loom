@@ -214,6 +214,7 @@ fn repository(url: &str) -> Repository {
         provider: None,
         directory: None,
         base_branch: None,
+        branch: None,
     }
 }
 
