@@ -214,8 +214,10 @@ pub struct NewCodespaceForm {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct BaseBranch {
+pub struct RepositoryChoice {
     pub directory: String,
+    pub enabled: bool,
+    pub base_branch: String,
     pub branch: String,
 }
 
@@ -225,10 +227,40 @@ pub struct NewCodespaceRequest {
     pub preset: String,
     pub cpus: u32,
     pub memory: String,
-    pub base_branches: Vec<BaseBranch>,
-    pub branch: Option<String>,
+    pub repositories: Vec<RepositoryChoice>,
     pub first_message: Option<String>,
     pub model: Option<String>,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct ChosenRepositories {
+    base_branches: BTreeMap<String, String>,
+    branches: BTreeMap<String, String>,
+    skip: Vec<String>,
+}
+
+fn chosen_repositories(choices: Vec<RepositoryChoice>) -> Result<ChosenRepositories> {
+    if !choices.iter().any(|choice| choice.enabled) {
+        return Err(LoomError::invalid("select one repository or more to clone"));
+    }
+    let mut chosen = ChosenRepositories::default();
+    for choice in choices {
+        if !choice.enabled {
+            chosen.skip.push(choice.directory);
+            continue;
+        }
+        let base_branch = choice.base_branch.trim();
+        if !base_branch.is_empty() {
+            chosen
+                .base_branches
+                .insert(choice.directory.clone(), base_branch.to_owned());
+        }
+        let branch = choice.branch.trim();
+        if !branch.is_empty() {
+            chosen.branches.insert(choice.directory, branch.to_owned());
+        }
+    }
+    Ok(chosen)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -326,6 +358,7 @@ impl From<WorkspaceRepository> for Repository {
             provider: trimmed(repository.provider),
             directory: trimmed(repository.directory),
             base_branch: trimmed(repository.base_branch),
+            branch: None,
         }
     }
 }
@@ -944,16 +977,7 @@ impl OracleConnection {
         if request.cpus == 0 {
             return Err(LoomError::invalid("a codespace needs one CPU or more"));
         }
-        let base_branches: BTreeMap<String, String> = request
-            .base_branches
-            .into_iter()
-            .map(|b| (b.directory, b.branch.trim().to_owned()))
-            .filter(|(_, branch)| !branch.is_empty())
-            .collect();
-        let branch = request
-            .branch
-            .map(|branch| branch.trim().to_owned())
-            .filter(|branch| !branch.is_empty());
+        let chosen = chosen_repositories(request.repositories)?;
         let first_message = request
             .first_message
             .map(|text| text.trim().to_owned())
@@ -968,8 +992,10 @@ impl OracleConnection {
             cpus: Some(request.cpus),
             memory_mib: Some(memory_mib),
             base_branch: None,
-            base_branches,
-            branch,
+            base_branches: chosen.base_branches,
+            branch: None,
+            branches: chosen.branches,
+            skip_repositories: chosen.skip,
             client_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
             first_message,
         };
@@ -1316,6 +1342,7 @@ pub fn repository_directory(url: String) -> String {
         provider: None,
         directory: None,
         base_branch: None,
+        branch: None,
     })
 }
 
@@ -1370,6 +1397,38 @@ mod tests {
             error: None,
         };
         RepositoryState::from(&status)
+    }
+
+    #[test]
+    fn the_chosen_repositories_name_their_branches_and_the_skipped_ones() {
+        let choice =
+            |directory: &str, enabled: bool, base_branch: &str, branch: &str| RepositoryChoice {
+                directory: directory.into(),
+                enabled,
+                base_branch: base_branch.into(),
+                branch: branch.into(),
+            };
+        let chosen = chosen_repositories(vec![
+            choice("app", true, " release ", ""),
+            choice("lib", true, "", " feature/lib "),
+            choice("docs", false, "main", "feature/docs"),
+        ])
+        .unwrap();
+        assert_eq!(
+            chosen,
+            ChosenRepositories {
+                base_branches: [("app".into(), "release".into())].into(),
+                branches: [("lib".into(), "feature/lib".into())].into(),
+                skip: vec!["docs".into()],
+            }
+        );
+        assert!(
+            chosen_repositories(vec![
+                choice("app", false, "", ""),
+                choice("lib", false, "", "")
+            ])
+            .is_err()
+        );
     }
 
     #[test]
