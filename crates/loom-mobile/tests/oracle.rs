@@ -75,6 +75,7 @@ fn repository(url: &str, directory: Option<&str>) -> Repository {
         provider: None,
         directory: directory.map(str::to_owned),
         base_branch: None,
+        branch: None,
     }
 }
 

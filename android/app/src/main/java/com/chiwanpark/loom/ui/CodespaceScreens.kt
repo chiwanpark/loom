@@ -17,6 +17,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.FilterChip
@@ -54,7 +55,6 @@ import com.chiwanpark.loom.OracleLink
 import com.chiwanpark.loom.Screen
 import com.chiwanpark.loom.codespaceTitle
 import com.chiwanpark.loom.core.AgentConnection
-import com.chiwanpark.loom.core.BaseBranch
 import com.chiwanpark.loom.core.Codespace
 import com.chiwanpark.loom.core.CodespaceActivity
 import com.chiwanpark.loom.core.CodespaceStatus
@@ -64,6 +64,7 @@ import com.chiwanpark.loom.core.LoomException
 import com.chiwanpark.loom.core.NewCodespaceForm
 import com.chiwanpark.loom.core.NewCodespaceRequest
 import com.chiwanpark.loom.core.OracleModels
+import com.chiwanpark.loom.core.RepositoryChoice
 import com.chiwanpark.loom.core.RepositoryState
 import com.chiwanpark.loom.core.closePlan
 import com.chiwanpark.loom.core.inTime
@@ -474,45 +475,51 @@ private fun CloseCodespaceDialog(
     )
 }
 
+class RepositoryDraft(val directory: String, val baseBranchHint: String) {
+    var enabled by mutableStateOf(true)
+    var baseBranch by mutableStateOf("")
+    var branch by mutableStateOf("")
+}
+
+class NewCodespaceDraft(form: NewCodespaceForm) {
+    var preset by mutableStateOf(form.preset)
+    var cpus by mutableStateOf(form.cpus.toString())
+    var memory by mutableStateOf(form.memory)
+    val repositories = form.repositories.map { RepositoryDraft(it.directory, it.baseBranch ?: "the default branch") }
+    var message by mutableStateOf("")
+    var model by mutableStateOf<String?>(null)
+}
+
 @Composable
 fun NewCodespaceScreen(app: LoomApplication, oracle: OracleLink, workspace: String) {
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     var form by remember { mutableStateOf<NewCodespaceForm?>(null) }
-    var preset by remember { mutableStateOf<String?>(null) }
-    var cpus by remember { mutableStateOf("") }
-    var memory by remember { mutableStateOf("") }
-    val branches = remember { mutableStateMapOf<String, String>() }
-    var branch by remember { mutableStateOf("") }
-    var message by remember { mutableStateOf("") }
-    var model by remember { mutableStateOf<String?>(null) }
+    var draft by remember { mutableStateOf<NewCodespaceDraft?>(null) }
     var models by remember { mutableStateOf<OracleModels?>(null) }
     var creating by remember { mutableStateOf(false) }
-    var presetMenu by remember { mutableStateOf(false) }
-    var modelMenu by remember { mutableStateOf(false) }
     val connected = oracle.state == LinkState.Connected
 
     LaunchedEffect(connected) {
         if (!connected || form != null) return@LaunchedEffect
         try {
             val loaded = oracle.connection().newCodespaceForm(workspace)
+            draft = NewCodespaceDraft(loaded)
             form = loaded
-            preset = loaded.preset
-            cpus = loaded.cpus.toString()
-            memory = loaded.memory
         } catch (e: LoomException) {
             snackbar.showSnackbar(e.userMessage())
         }
     }
-    LaunchedEffect(form, preset) {
-        if (form == null) return@LaunchedEffect
+    val preset = draft?.preset
+    LaunchedEffect(draft, preset) {
+        val current = draft ?: return@LaunchedEffect
         models = null
-        model = null
+        current.model = null
         val chosen = preset ?: return@LaunchedEffect
         try {
             val loaded = oracle.connection().models(chosen)
             models = loaded
-            model = loaded.defaultModel
+            current.model = loaded.defaultModel
         } catch (e: LoomException) {
             snackbar.showSnackbar(e.userMessage())
         }
@@ -520,13 +527,18 @@ fun NewCodespaceScreen(app: LoomApplication, oracle: OracleLink, workspace: Stri
 
     fun create() {
         val loaded = form ?: return
-        val chosen = preset ?: run {
+        val current = draft ?: return
+        val chosen = current.preset ?: run {
             scope.launch { snackbar.showSnackbar("Select a preset.") }
             return
         }
-        val count = cpus.trim().toUIntOrNull()
+        val count = current.cpus.trim().toUIntOrNull()
         if (count == null || count == 0u) {
-            scope.launch { snackbar.showSnackbar("“$cpus” is not a number of CPUs.") }
+            scope.launch { snackbar.showSnackbar("“${current.cpus}” is not a number of CPUs.") }
+            return
+        }
+        if (current.repositories.none { it.enabled }) {
+            scope.launch { snackbar.showSnackbar("Select one repository or more to clone.") }
             return
         }
         creating = true
@@ -537,11 +549,12 @@ fun NewCodespaceScreen(app: LoomApplication, oracle: OracleLink, workspace: Stri
                         workspace = loaded.workspace,
                         preset = chosen,
                         cpus = count,
-                        memory = memory,
-                        baseBranches = loaded.repositories.map { BaseBranch(it.directory, branches[it.directory].orEmpty()) },
-                        branch = branch.trim().ifEmpty { null },
-                        firstMessage = message.trim().ifEmpty { null },
-                        model = model,
+                        memory = current.memory,
+                        repositories = current.repositories.map {
+                            RepositoryChoice(it.directory, it.enabled, it.baseBranch, it.branch)
+                        },
+                        firstMessage = current.message.trim().ifEmpty { null },
+                        model = current.model,
                     ),
                 )
                 app.navigator.replace(Screen.CodespaceProgress(oracle.host, created.id))
@@ -558,7 +571,8 @@ fun NewCodespaceScreen(app: LoomApplication, oracle: OracleLink, workspace: Stri
         snackbarHost = { LoomSnackbarHost(snackbar) },
     ) { padding ->
         val loaded = form
-        if (loaded == null) {
+        val current = draft
+        if (loaded == null || current == null) {
             Box(Modifier.fillMaxSize().padding(padding), Alignment.Center) {
                 if (oracle.state is LinkState.Down) {
                     Text((oracle.state as LinkState.Down).message, color = MaterialTheme.colorScheme.error)
@@ -568,130 +582,183 @@ fun NewCodespaceScreen(app: LoomApplication, oracle: OracleLink, workspace: Stri
             }
             return@Scaffold
         }
-        Column(
-            Modifier.fillMaxSize().padding(padding).imePadding().verticalScroll(rememberScrollState()).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text(
-                "The codespace runs on the host ${loaded.host}" + (loaded.hostDetail?.let { " ($it)" } ?: "") + ".",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Text("Preset", style = MaterialTheme.typography.titleSmall)
-            Box {
-                OutlinedButton(onClick = { presetMenu = true }) { Text(preset ?: "Select a preset") }
-                DropdownMenu(expanded = presetMenu, onDismissRequest = { presetMenu = false }) {
-                    for (choice in loaded.presets) {
-                        MenuEntry(choice.name, if (choice.name == preset) LoomIcons.Check else LoomIcons.Circle, { presetMenu = false }) {
-                            preset = choice.name
-                        }
+        NewCodespaceFields(
+            form = loaded,
+            draft = current,
+            models = models,
+            creating = creating,
+            connected = connected,
+            onCreate = ::create,
+            modifier = Modifier.fillMaxSize().padding(padding).imePadding(),
+        )
+    }
+}
+
+@Composable
+fun NewCodespaceFields(
+    form: NewCodespaceForm,
+    draft: NewCodespaceDraft,
+    models: OracleModels?,
+    creating: Boolean,
+    connected: Boolean,
+    onCreate: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var presetMenu by remember { mutableStateOf(false) }
+    var modelMenu by remember { mutableStateOf(false) }
+    val preset = draft.preset
+    val model = draft.model
+    Column(
+        modifier.verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            "The codespace runs on the host ${form.host}" + (form.hostDetail?.let { " ($it)" } ?: "") + ".",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text("Preset", style = MaterialTheme.typography.titleSmall)
+        Box {
+            OutlinedButton(onClick = { presetMenu = true }) { Text(preset ?: "Select a preset") }
+            DropdownMenu(expanded = presetMenu, onDismissRequest = { presetMenu = false }) {
+                for (choice in form.presets) {
+                    MenuEntry(choice.name, if (choice.name == preset) LoomIcons.Check else LoomIcons.Circle, { presetMenu = false }) {
+                        draft.preset = choice.name
                     }
-                }
-            }
-            if (loaded.presets.isEmpty()) {
-                Text(
-                    "The oracle has no presets. Make a preset in the oracle settings of the desktop client first.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = LoomColors.warning,
-                )
-            }
-            loaded.presets.firstOrNull { it.name == preset }?.let { chosen ->
-                Text(
-                    if (chosen.modelAccounts.isEmpty()) {
-                        "The preset names no model accounts."
-                    } else {
-                        "Model accounts: ${chosen.modelAccounts.joinToString(", ")}."
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedTextField(
-                    value = cpus,
-                    onValueChange = { cpus = it },
-                    label = { Text("CPUs") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.weight(1f),
-                )
-                OutlinedTextField(
-                    value = memory,
-                    onValueChange = { memory = it },
-                    label = { Text("Memory") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-            Text("Base branches", style = MaterialTheme.typography.titleSmall)
-            for (repository in loaded.repositories) {
-                OutlinedTextField(
-                    value = branches[repository.directory].orEmpty(),
-                    onValueChange = { branches[repository.directory] = it },
-                    label = { Text(repository.directory) },
-                    placeholder = { Text(repository.baseBranch ?: "the default branch") },
-                    singleLine = true,
-                    textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-            OutlinedTextField(
-                value = branch,
-                onValueChange = { branch = it },
-                label = { Text("Branch (optional)") },
-                placeholder = { Text("loom/<codespace ID>") },
-                supportingText = { Text("The codespace makes this branch from the base branch in each repository.") },
-                singleLine = true,
-                textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace),
-                keyboardOptions = KeyboardOptions(
-                    capitalization = KeyboardCapitalization.None,
-                    autoCorrectEnabled = false,
-                    keyboardType = KeyboardType.Ascii,
-                ),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            HorizontalDivider()
-            OutlinedTextField(
-                value = message,
-                onValueChange = { message = it },
-                label = { Text("First message (optional)") },
-                minLines = 3,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Model", style = MaterialTheme.typography.bodyMedium)
-                Box {
-                    val label = models?.models?.firstOrNull { it.id == model }?.label ?: model ?: "Default model of the agent"
-                    OutlinedButton(onClick = { modelMenu = true }) {
-                        Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    DropdownMenu(expanded = modelMenu, onDismissRequest = { modelMenu = false }) {
-                        for (choice in models?.models.orEmpty()) {
-                            MenuEntry(choice.label, if (choice.id == model) LoomIcons.Check else LoomIcons.Circle, { modelMenu = false }) {
-                                model = choice.id
-                            }
-                        }
-                        MenuEntry(
-                            "Default model of the agent",
-                            if (model == null) LoomIcons.Check else LoomIcons.Circle,
-                            { modelMenu = false },
-                        ) { model = null }
-                    }
-                }
-            }
-            for (error in models?.errors.orEmpty()) {
-                Text("Models: $error", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                Button(enabled = !creating && connected && preset != null, onClick = ::create) {
-                    if (creating) {
-                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                        Box(Modifier.width(8.dp))
-                    }
-                    Text("Create")
                 }
             }
         }
+        if (form.presets.isEmpty()) {
+            Text(
+                "The oracle has no presets. Make a preset in the oracle settings of the desktop client first.",
+                style = MaterialTheme.typography.bodySmall,
+                color = LoomColors.warning,
+            )
+        }
+        form.presets.firstOrNull { it.name == preset }?.let { chosen ->
+            Text(
+                if (chosen.modelAccounts.isEmpty()) {
+                    "The preset names no model accounts."
+                } else {
+                    "Model accounts: ${chosen.modelAccounts.joinToString(", ")}."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            OutlinedTextField(
+                value = draft.cpus,
+                onValueChange = { draft.cpus = it },
+                label = { Text("CPUs") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.weight(1f),
+            )
+            OutlinedTextField(
+                value = draft.memory,
+                onValueChange = { draft.memory = it },
+                label = { Text("Memory") },
+                singleLine = true,
+                modifier = Modifier.weight(1f),
+            )
+        }
+        RepositoryChoices(draft.repositories)
+        HorizontalDivider()
+        OutlinedTextField(
+            value = draft.message,
+            onValueChange = { draft.message = it },
+            label = { Text("First message (optional)") },
+            minLines = 3,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Model", style = MaterialTheme.typography.bodyMedium)
+            Box {
+                val label = models?.models?.firstOrNull { it.id == model }?.label ?: model ?: "Default model of the agent"
+                OutlinedButton(onClick = { modelMenu = true }) {
+                    Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                DropdownMenu(expanded = modelMenu, onDismissRequest = { modelMenu = false }) {
+                    for (choice in models?.models.orEmpty()) {
+                        MenuEntry(choice.label, if (choice.id == model) LoomIcons.Check else LoomIcons.Circle, { modelMenu = false }) {
+                            draft.model = choice.id
+                        }
+                    }
+                    MenuEntry(
+                        "Default model of the agent",
+                        if (model == null) LoomIcons.Check else LoomIcons.Circle,
+                        { modelMenu = false },
+                    ) { draft.model = null }
+                }
+            }
+        }
+        for (error in models?.errors.orEmpty()) {
+            Text("Models: $error", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            Button(enabled = !creating && connected && preset != null, onClick = onCreate) {
+                if (creating) {
+                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Box(Modifier.width(8.dp))
+                }
+                Text("Create")
+            }
+        }
+    }
+}
+
+@Composable
+private fun RepositoryChoices(repositories: List<RepositoryDraft>) {
+    val branchKeyboard = KeyboardOptions(
+        capitalization = KeyboardCapitalization.None,
+        autoCorrectEnabled = false,
+        keyboardType = KeyboardType.Ascii,
+    )
+    val branchStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace)
+
+    @Composable
+    fun BranchField(label: String, value: String, hint: String, onChange: (String) -> Unit, modifier: Modifier) {
+        Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            OutlinedTextField(
+                value = value,
+                onValueChange = onChange,
+                placeholder = { Text(hint, style = branchStyle, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                singleLine = true,
+                textStyle = branchStyle,
+                keyboardOptions = branchKeyboard,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Repositories", style = MaterialTheme.typography.titleSmall)
+        for (repository in repositories) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(checked = repository.enabled, onCheckedChange = { repository.enabled = it })
+                Text(repository.directory, style = MaterialTheme.typography.bodyLarge)
+            }
+            if (repository.enabled) {
+                Row(Modifier.padding(start = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    BranchField(
+                        "Base branch",
+                        repository.baseBranch,
+                        repository.baseBranchHint,
+                        { repository.baseBranch = it },
+                        Modifier.weight(1f),
+                    )
+                    BranchField("Branch", repository.branch, "loom/<ID>", { repository.branch = it }, Modifier.weight(1f))
+                }
+            }
+        }
+        Text(
+            "The codespace clones the selected repositories and makes the branch from the base branch in each one. " +
+                "An empty branch is loom/<codespace ID>.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 
