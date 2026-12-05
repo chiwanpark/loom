@@ -53,6 +53,8 @@ fun LoomRoot(app: LoomApplication) {
             Screen.Home -> HomeScreen(app, loom)
             Screen.Hosts -> HostsScreen(app, loom)
             Screen.Font -> FontScreen(app)
+            Screen.About -> AboutScreen(app)
+            is Screen.License -> LicenseScreen(app, screen.key)
             is Screen.Pair -> PairScreen(app, loom, screen.link)
             is Screen.Codespace -> CodespaceScreen(
                 app,

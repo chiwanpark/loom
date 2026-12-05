@@ -4,6 +4,7 @@ import javax.inject.Inject
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.aboutlibraries)
 }
 
 // The Rust workspace this app lives in, and the version every crate shares.
@@ -189,6 +190,20 @@ abstract class UniffiBindgenTask : DefaultTask() {
     }
 }
 
+abstract class LegalAssetsTask : DefaultTask() {
+    @get:InputFiles @get:PathSensitive(PathSensitivity.NAME_ONLY)
+    abstract val files: ConfigurableFileCollection
+    @get:OutputDirectory abstract val assets: DirectoryProperty
+
+    @TaskAction
+    fun copy() {
+        val out = assets.get().asFile
+        out.deleteRecursively()
+        out.mkdirs()
+        files.forEach { it.copyTo(File(out, it.name)) }
+    }
+}
+
 val cargoNdk = tasks.register<CargoNdkTask>("cargoNdk") {
     cargo = cargoPath
     ndkDir = androidComponents.sdkComponents.ndkDirectory.map { it.asFile.path }
@@ -211,10 +226,20 @@ val uniffiBindgen = tasks.register<UniffiBindgenTask>("uniffiBindgen") {
     kotlinDir = layout.buildDirectory.dir("generated/uniffi/kotlin")
 }
 
+val legalAssets = tasks.register<LegalAssetsTask>("legalAssets") {
+    files.from(
+        workspaceDir.file("LICENSE"),
+        workspaceDir.file("NOTICE"),
+        rootProject.layout.projectDirectory.file("licenses/JetBrainsMono-OFL.txt"),
+    )
+    assets = layout.buildDirectory.dir("generated/legal/assets")
+}
+
 androidComponents {
     onVariants { variant ->
         variant.sources.jniLibs?.addGeneratedSourceDirectory(cargoNdk, CargoNdkTask::jniLibs)
         variant.sources.kotlin?.addGeneratedSourceDirectory(uniffiBindgen, UniffiBindgenTask::kotlinDir)
+        variant.sources.assets?.addGeneratedSourceDirectory(legalAssets, LegalAssetsTask::assets)
     }
 }
 
@@ -239,4 +264,5 @@ dependencies {
     implementation(libs.firebase.messaging)
     debugImplementation(libs.compose.ui.tooling)
     testImplementation(libs.junit)
+    testImplementation(libs.json)
 }
