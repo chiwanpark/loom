@@ -25,6 +25,7 @@ use crate::store::{PairingRow, PeerRow, Store, StoreError};
 
 mod archive;
 mod codespaces;
+mod features;
 mod git;
 mod lifecycle;
 mod models;

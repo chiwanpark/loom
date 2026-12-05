@@ -115,7 +115,6 @@ pub struct SettingsView {
     pairing: Option<devices::ShownPairing>,
     expanded_hosts: HashSet<String>,
     host_sizes: HashMap<String, Result<Vec<VolumeUsage>, String>>,
-    scripts: HashMap<String, editor::TextFile>,
     busy: HashSet<String>,
     login: Option<models::PendingLogin>,
     preset: Option<presets::PresetDraft>,
@@ -184,7 +183,6 @@ impl SettingsView {
             pairing: None,
             expanded_hosts: HashSet::new(),
             host_sizes: HashMap::new(),
-            scripts: HashMap::new(),
             busy: HashSet::new(),
             login: None,
             preset: None,
@@ -217,7 +215,6 @@ impl SettingsView {
     pub fn has_unsaved(&self, cx: &App) -> bool {
         self.preset.as_ref().is_some_and(|p| p.is_dirty(cx))
             || self.skill.as_ref().is_some_and(|s| s.is_dirty(cx))
-            || self.scripts.values().any(|s| s.is_dirty(cx))
             || self.workspace.as_ref().is_some_and(|w| w.is_dirty(cx))
     }
 

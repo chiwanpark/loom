@@ -8,9 +8,12 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
-use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_component::input::{
+    Editor, EditorState, Input, InputEvent, InputState, Textarea, TextareaState,
+};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::{ActiveTheme, Disableable, Sizable, WindowExt, h_flex, v_flex};
+use loom_view_model::tool_details::language;
 
 pub enum Kind {
     Text,
@@ -18,6 +21,7 @@ pub enum Kind {
     Lines(usize),
     Choice(Vec<String>),
     Check,
+    Code { path: String, height: f32 },
 }
 
 pub struct Field {
@@ -60,6 +64,16 @@ impl Field {
 
     pub fn check(label: impl Into<SharedString>, checked: bool) -> Self {
         Self::new(label, Kind::Check).value(if checked { "true" } else { "" })
+    }
+
+    pub fn code(label: impl Into<SharedString>, path: impl Into<String>, height: f32) -> Self {
+        Self::new(
+            label,
+            Kind::Code {
+                path: path.into(),
+                height,
+            },
+        )
     }
 
     pub fn placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
@@ -120,6 +134,7 @@ enum Control {
     Lines(Entity<TextareaState>),
     Choice(Vec<String>, String),
     Check(bool),
+    Code(Entity<EditorState>, f32),
 }
 
 pub type Submit = Rc<dyn Fn(Values, Done, &mut Window, &mut App)>;
@@ -186,6 +201,7 @@ impl FormView {
                     Control::Lines(input) => input.read(cx).value().to_string(),
                     Control::Choice(_, value) => value.clone(),
                     Control::Check(checked) => if *checked { "true" } else { "" }.to_owned(),
+                    Control::Code(editor, _) => editor.read(cx).value().to_string(),
                 })
                 .collect(),
         )
@@ -213,6 +229,10 @@ impl FormView {
         match control {
             Control::Input(input) => Input::new(input).into_any_element(),
             Control::Lines(input) => Textarea::new(input).into_any_element(),
+            Control::Code(editor, height) => div()
+                .h(px(*height))
+                .child(Editor::new(editor).h_full().small())
+                .into_any_element(),
             Control::Choice(options, value) => {
                 let options = options.clone();
                 let current = value.clone();
@@ -390,6 +410,20 @@ pub fn open(
                     }
                     Kind::Choice(options) => Control::Choice(options.clone(), field.value.clone()),
                     Kind::Check => Control::Check(field.value == "true"),
+                    Kind::Code { path, height } => {
+                        let language = language(path);
+                        let value = field.value.clone();
+                        let editor = cx.new(|cx| {
+                            let mut state = EditorState::new(window, cx)
+                                .language(language)
+                                .line_number(true)
+                                .searchable(true)
+                                .soft_wrap(false);
+                            state.set_value(value, window, cx);
+                            state
+                        });
+                        Control::Code(editor, *height)
+                    }
                 };
                 (field, control)
             })
@@ -411,6 +445,16 @@ pub fn open(
         Control::Input(input) => Some(input.clone()),
         _ => None,
     });
+    let width = if view
+        .read(cx)
+        .fields
+        .iter()
+        .any(|(_, c)| matches!(c, Control::Code(..)))
+    {
+        760.
+    } else {
+        560.
+    };
     let title = title.into();
     let form = view.clone();
     crate::ui::dialogs::open_guarded(
@@ -420,7 +464,7 @@ pub fn open(
         move |dialog, _, cx| {
             dialog
                 .title(title.clone())
-                .w(px(560.))
+                .w(px(width))
                 .child(view.clone())
                 .footer(render_submit(&view, cx))
         },
@@ -510,5 +554,36 @@ pub(crate) mod tests {
         assert!(cx.debug_bounds("dialog-1").is_some());
         press("enter", cx);
         assert!(!has_dialog(cx), "Discard closes both dialogs");
+    }
+
+    #[gpui::test]
+    fn a_code_field_gives_its_text(cx: &mut TestAppContext) {
+        let cx = blank_window(cx);
+        let got = Rc::new(std::cell::RefCell::new(None));
+        cx.update(|window, cx| {
+            let got = got.clone();
+            open(
+                "Feature",
+                None,
+                vec![Field::code("Setup script", "setup.sh", 200.).value("apt-get update\n")],
+                "Save",
+                move |values, done, window, cx| {
+                    *got.borrow_mut() = Some(values.raw(0));
+                    done.finish(Ok(()), window, cx);
+                },
+                window,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        let submit = cx.debug_bounds("form-submit").unwrap();
+        cx.simulate_click(submit.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(
+            got.borrow().as_deref(),
+            Some("apt-get update\n"),
+            "the field keeps the text as it is"
+        );
+        assert!(!has_dialog(cx));
     }
 }

@@ -12,6 +12,7 @@ use crate::seal::{MasterKey, SealError, Sealer};
 mod access;
 mod codespaces;
 mod environments;
+mod features;
 mod git;
 mod models;
 mod skills;
@@ -19,6 +20,7 @@ mod volumes;
 
 pub use codespaces::{ArchiveRow, CodespaceRow, HostRow, WorkspaceRow};
 pub use environments::EnvironmentRow;
+pub use features::FeatureRow;
 pub use git::{CredentialCheck, CredentialRow, PresetInput, PresetRow, ProviderRow};
 pub use models::{ModelAccountRow, NewModelAccount, NotesRow, SecretRow, SessionRow};
 pub use skills::SkillRow;
@@ -339,6 +341,15 @@ CREATE TABLE workspace_secret_files (
     PRIMARY KEY (workspace, path)
 );
 CREATE INDEX workspace_secret_files_secret ON workspace_secret_files (secret);
+",
+    "
+CREATE TABLE features (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    data TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
 ",
 ];
 

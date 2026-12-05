@@ -114,7 +114,7 @@ The `incus` driver builds an image for each combination of workspace environment
 1. It starts a container from the base image. The default is `images:debian/13`. The base image can be `images:<alias>`, `ubuntu:<alias>`, or the alias of a local image. It must be Debian or Ubuntu.
 2. It puts the environment variables into `/etc/loom/environment`, the CA certificates into `/usr/local/share/ca-certificates/`, and the registry mirrors into `/etc/docker/daemon.json`.
 3. It runs the base script as root. The script installs Git, the GitHub CLI, curl, sudo, and Docker CE. It makes the user `dev` (UID 1000) with sudo and the `docker` group, and the directory `/workspaces`.
-4. It runs the setup script of the environment as root, if there is one.
+4. It runs the setup script of the environment as root, if there is one. The setup scripts of the features of the environment are part of this script. See [Features](#features).
 5. It stops the container and publishes it as `loom-image-<hash>`, with zstd compression if Incus can use it.
 
 Define environments on the **Environments** page of the oracle settings in the desktop client, and select one in each workspace. You can prebuild an image on a host with **Prebuild…** before launching a codespace. Otherwise, the first codespace after a change waits for the build. On a test host with the `dir` pool, the first codespace took 50 seconds with the build. On the test hosts, a codespace from an existing image took 4 to 6 seconds.
@@ -122,6 +122,38 @@ Define environments on the **Environments** page of the oracle settings in the d
 `loom-host check --docker` starts a test container from the newest image, and runs `docker run hello-world` in it.
 
 When `loom-host serve` connects, it sends the results of `loom-host check` without the Docker test to the oracle. The oracle can run the check again, with or without the Docker test. The desktop client shows the results on the **Hosts** page.
+
+### Features
+
+A feature is a setup script and environment variables that many environments can use, for example the installation of zsh, btop, Rust, Java, or Python. Define features on the **Environments** page of the oracle settings, below the environments. Then select the features of each environment in **Edit…** of the environment, one name on each line.
+
+When the oracle sends an environment to a host, it makes one setup script from the features and the environment:
+
+1. The setup script of each feature runs as root, in the sequence of the environment, with `bash`. Each script runs in its own process, so a `cd` or a variable of one script does not go to the next script.
+2. The setup script of the environment runs last.
+3. If a script fails, the build stops. The error shows the name of the feature that failed and its exit code.
+
+The variables of the features and of the environment go into `/etc/loom/environment`. If two features set the same variable, the later feature wins. The variables of the environment replace the variables of the features.
+
+A change to a feature changes the image of each environment that uses it. The next build or **Prebuild…** makes the new image. An environment without features keeps the same image as before.
+
+For example, a feature `rust` can have this setup script:
+
+```bash
+set -euo pipefail
+apt-get update
+apt-get install -y build-essential pkg-config libssl-dev
+curl -fsSL https://sh.rustup.rs | sudo -u dev -H sh -s -- -y --profile minimal
+```
+
+And a feature `zsh` can have this setup script:
+
+```bash
+set -euo pipefail
+apt-get update
+apt-get install -y zsh
+chsh -s /usr/bin/zsh dev
+```
 
 ## Codespace containers
 

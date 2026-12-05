@@ -6,12 +6,12 @@ use std::time::Duration;
 use bytes::Bytes;
 use loom_oracle_proto::{
     ArchivedSessions, ClientMessage, CodespaceConnections, CodespaceResult, Codespaces, Command,
-    DeviceResult, Devices, Empty, EnvironmentResult, Environments, ErrorCode, Event,
-    FirstMessageResult, GitCredentialResult, GitCredentials, GitProviderResult, GitProviders,
-    HostResult, Hosts, InvalidMessage, ModelAccountResult, ModelAccounts, OracleError,
-    PROTOCOL_VERSION, Pairings, PeerInfo, PresetResult, Presets, Request, Response, Role,
-    SecretResult, Secrets, ServerHello, ServerMessage, Sessions, SkillResult, Skills, VolumeResult,
-    Volumes, Workspaces, encode, parse_client_message,
+    DeviceResult, Devices, Empty, EnvironmentResult, Environments, ErrorCode, Event, FeatureResult,
+    Features, FirstMessageResult, GitCredentialResult, GitCredentials, GitProviderResult,
+    GitProviders, HostResult, Hosts, InvalidMessage, ModelAccountResult, ModelAccounts,
+    OracleError, PROTOCOL_VERSION, Pairings, PeerInfo, PresetResult, Presets, Request, Response,
+    Role, SecretResult, Secrets, ServerHello, ServerMessage, Sessions, SkillResult, Skills,
+    VolumeResult, Volumes, Workspaces, encode, parse_client_message,
 };
 use loom_transport::{FrameReceiver, FrameStream};
 use serde::Serialize;
@@ -607,6 +607,16 @@ impl Session {
             }),
             Command::DeleteEnvironment { name } => {
                 oracle.delete_environment(&name, me)?;
+                ok(Empty {})
+            }
+            Command::ListFeatures => ok(Features {
+                features: oracle.features()?,
+            }),
+            Command::SetFeature { name, feature } => ok(FeatureResult {
+                feature: oracle.set_feature(&name, &feature, me)?,
+            }),
+            Command::DeleteFeature { name } => {
+                oracle.delete_feature(&name, me)?;
                 ok(Empty {})
             }
             Command::SetHostSsh { name, destination } => ok(HostResult {

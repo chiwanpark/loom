@@ -1,9 +1,8 @@
 use std::collections::BTreeMap;
 
 use loom_oracle_proto::{
-    AuditEntry, Environment, GitCredential, HostCheck, HostCheckStatus, HostLimits,
-    RemoteRepository, Repository, Volume, VolumeKind, VolumeUsage, Workspace, WorkspaceDefaults,
-    WorkspaceVolume,
+    AuditEntry, GitCredential, HostCheck, HostCheckStatus, HostLimits, RemoteRepository,
+    Repository, Volume, VolumeKind, VolumeUsage, Workspace, WorkspaceDefaults, WorkspaceVolume,
 };
 
 pub const SIGN_IN_PROVIDERS: &[&str] = &["anthropic", "openai", "openai-codex"];
@@ -183,9 +182,8 @@ pub fn check_problems(checks: &[HostCheck]) -> usize {
         .count()
 }
 
-pub fn variables_text(environment: &Environment) -> String {
-    environment
-        .variables
+pub fn variables_text(variables: &BTreeMap<String, String>) -> String {
+    variables
         .iter()
         .map(|(name, value)| format!("{name}={value}\n"))
         .collect()
@@ -446,12 +444,8 @@ mod tests {
         assert_eq!(parsed["A"], "b=c");
         assert!(parse_variables(&["NOEQUALS".to_owned()]).is_err());
         assert!(parse_variables(&["A=1".to_owned(), "A=2".to_owned()]).is_err());
-        let environment = Environment {
-            variables: parsed,
-            ..Default::default()
-        };
         assert_eq!(
-            variables_text(&environment),
+            variables_text(&parsed),
             "A=b=c\nHTTP_PROXY=http://proxy:3128\n"
         );
         let pem = "-----BEGIN CERTIFICATE-----\nAA\n-----END CERTIFICATE-----\n\n-----BEGIN CERTIFICATE-----\nBB\n-----END CERTIFICATE-----";

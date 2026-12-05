@@ -54,6 +54,7 @@ pub(super) fn split_host_environments(tx: &Transaction<'_>) -> StoreResult<()> {
             base_image: legacy.base_image,
             setup_script: legacy.setup_script,
             variables: legacy.variables,
+            features: Vec::new(),
         };
         if env != Environment::default() {
             let env_json = serde_json::to_string(&env).unwrap_or_else(|_| "{}".to_owned());
@@ -137,12 +138,29 @@ impl Store {
     ) -> StoreResult<EnvironmentRow> {
         let now = to_i64(now_unix());
         let data = serde_json::to_string(environment).unwrap_or_else(|_| "{}".to_owned());
-        self.conn().execute(
-            "INSERT INTO environments (name, data, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?3)
-             ON CONFLICT (name) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at",
-            params![name, data, now],
-        )?;
+        {
+            let mut conn = self.conn();
+            let tx = conn.transaction()?;
+            for feature in &environment.features {
+                let found = tx
+                    .query_row("SELECT 1 FROM features WHERE name = ?1", [feature], |_| {
+                        Ok(())
+                    })
+                    .optional()?;
+                if found.is_none() {
+                    return Err(StoreError::Conflict(format!(
+                        "no feature has the name {feature}"
+                    )));
+                }
+            }
+            tx.execute(
+                "INSERT INTO environments (name, data, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?3)
+                 ON CONFLICT (name) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at",
+                params![name, data, now],
+            )?;
+            tx.commit()?;
+        }
         self.environment_by_name(name)?
             .ok_or(StoreError::Malformed("environment"))
     }
