@@ -162,6 +162,7 @@ pub trait TerminalEmulator: Send {
     fn update_selection(&mut self, point: GridPoint, side: Side);
     fn clear_selection(&mut self);
     fn has_selection(&self) -> bool;
+    fn selection_range(&self) -> Option<(GridPoint, GridPoint)>;
     fn selection_text(&self) -> Option<String>;
     fn select_all(&mut self);
 }

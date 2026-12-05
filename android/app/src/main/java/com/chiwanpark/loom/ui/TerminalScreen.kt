@@ -1,5 +1,6 @@
 package com.chiwanpark.loom.ui
 
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.graphics.Typeface
 import androidx.compose.foundation.background
@@ -44,6 +45,7 @@ import com.chiwanpark.loom.TerminalTab
 import com.chiwanpark.loom.core.KeyModifiers
 import com.chiwanpark.loom.core.TerminalKey
 import com.chiwanpark.loom.core.TerminalPlace
+import com.chiwanpark.loom.core.TerminalSelectionEdge
 import com.chiwanpark.loom.ui.components.ButtonSize
 import com.chiwanpark.loom.ui.components.ButtonStyle
 import com.chiwanpark.loom.ui.components.IconAction
@@ -190,6 +192,11 @@ private fun ColumnScope.TerminalBody(
         if (!text.isNullOrEmpty()) terminal.paste(text)
     }
 
+    fun copy() {
+        val text = terminal.selectedText()
+        if (!text.isNullOrEmpty()) clipboard?.setPrimaryClip(ClipData.newPlainText("Terminal", text))
+    }
+
     val dark = isSystemInDarkTheme()
     val colors = MaterialTheme.colorScheme
     val palette = remember(dark, colors) {
@@ -197,6 +204,8 @@ private fun ColumnScope.TerminalBody(
             colors.onSurface.toArgb(),
             colors.surface.toArgb(),
             if (dark) TerminalPalette.DARK else TerminalPalette.LIGHT,
+            selection = colors.primary.copy(alpha = 0.35f).toArgb(),
+            handle = colors.primary.toArgb(),
         )
     }
     val family = LoomFonts.code
@@ -221,6 +230,19 @@ private fun ColumnScope.TerminalBody(
                         override fun onTextSize(sp: Float) = app.settings.updateTerminalTextSize(sp)
 
                         override fun takeModifiers(): KeyModifiers = take()
+
+                        override fun onSelectWord(x: Float, y: Float) = terminal.selectWord(x, y)
+
+                        override fun onExtendSelection(x: Float, y: Float) = terminal.extendSelection(x, y)
+
+                        override fun onMoveSelection(edge: TerminalSelectionEdge, x: Float, y: Float) =
+                            terminal.moveSelection(edge, x, y)
+
+                        override fun onSelectAll() = terminal.selectAll()
+
+                        override fun onClearSelection() = terminal.clearSelection()
+
+                        override fun onCopy() = copy()
                     }
                     view = this
                     if (away == null) post { showKeyboard() }

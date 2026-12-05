@@ -11,7 +11,8 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use loom_client::ClientError;
 use loom_client::proto::{Command, ErrorCode, TerminalHolder, TerminalId, TerminalInfo};
 use loom_vt::input::{Key, Modifiers, encode_key, encode_paste};
-use loom_vt::{AlacrittyTerminal, CursorShape, TerminalEmulator};
+use loom_vt::mouse::{CellMetrics, point_and_side};
+use loom_vt::{AlacrittyTerminal, CursorShape, GridPoint, SelectionKind, Side, TerminalEmulator};
 use tokio::sync::{Notify, mpsc};
 
 use crate::agent::{AgentConnection, Shared};
@@ -72,6 +73,7 @@ pub struct TerminalRun {
     pub underline: bool,
     pub strikeout: bool,
     pub dim: bool,
+    pub selected: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -86,6 +88,20 @@ pub struct TerminalCursor {
     pub row: u16,
     pub column: u16,
     pub shape: TerminalCursorShape,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct TerminalSelection {
+    pub start_row: i32,
+    pub start_column: u16,
+    pub end_row: i32,
+    pub end_column: u16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum TerminalSelectionEdge {
+    Start,
+    End,
 }
 
 /// What a terminal shows now.
@@ -107,6 +123,7 @@ pub struct TerminalFrame {
     /// Why the terminal ended otherwise, as when the agent closed it while
     /// the app was away.
     pub ended: Option<String>,
+    pub selection: Option<TerminalSelection>,
 }
 
 /// A key that does not stand for text, or a character typed with Ctrl or Alt.
@@ -418,7 +435,8 @@ fn runs(cells: &[loom_vt::Cell]) -> Vec<TerminalRun> {
             !(cell.text.trim().is_empty()
                 && cell.bg == loom_vt::Color::DefaultBackground
                 && !cell.flags.inverse
-                && !cell.flags.underline)
+                && !cell.flags.underline
+                && !cell.flags.selected)
         })
         .map_or(0, |last| last + 1);
     let mut joinable = false;
@@ -452,6 +470,7 @@ fn runs(cells: &[loom_vt::Cell]) -> Vec<TerminalRun> {
             && last.underline == flags.underline
             && last.strikeout == flags.strikeout
             && last.dim == flags.dim
+            && last.selected == flags.selected
         {
             last.text.push_str(text);
             last.cells += 1;
@@ -468,6 +487,7 @@ fn runs(cells: &[loom_vt::Cell]) -> Vec<TerminalRun> {
             underline: flags.underline,
             strikeout: flags.strikeout,
             dim: flags.dim,
+            selected: flags.selected,
         });
         joinable = plain;
     }
@@ -476,6 +496,7 @@ fn runs(cells: &[loom_vt::Cell]) -> Vec<TerminalRun> {
 
 fn frame(state: &TermState) -> TerminalFrame {
     let snapshot = state.emulator.snapshot();
+    let offset = snapshot.display_offset as i32;
     TerminalFrame {
         cols: snapshot.cols as u16,
         rows: snapshot.rows as u16,
@@ -498,7 +519,56 @@ fn frame(state: &TermState) -> TerminalFrame {
         title: state.emulator.title(),
         exit_status: state.exit_status,
         ended: state.ended.clone(),
+        selection: state
+            .emulator
+            .selection_range()
+            .map(|(start, end)| TerminalSelection {
+                start_row: start.line + offset,
+                start_column: start.column as u16,
+                end_row: end.line + offset,
+                end_column: end.column as u16,
+            }),
     }
+}
+
+fn cell_at(emulator: &AlacrittyTerminal, x: f32, y: f32) -> (GridPoint, Side) {
+    let (cols, rows) = emulator.size();
+    let metrics = CellMetrics {
+        cell_width: 1.0,
+        line_height: 1.0,
+        cols: usize::from(cols),
+        rows: usize::from(rows),
+    };
+    point_and_side(x, y, metrics, emulator.snapshot().display_offset)
+}
+
+fn follow_drag(emulator: &mut AlacrittyTerminal, y: f32) {
+    if emulator.modes().alt_screen {
+        return;
+    }
+    let (_, rows) = emulator.size();
+    if y < 0.0 {
+        emulator.scroll(1);
+    } else if y > f32::from(rows) {
+        emulator.scroll(-1);
+    }
+}
+
+fn move_edge(emulator: &mut AlacrittyTerminal, edge: TerminalSelectionEdge, x: f32, y: f32) {
+    let Some((start, end)) = emulator.selection_range() else {
+        return;
+    };
+    follow_drag(emulator, y);
+    let (point, side) = cell_at(emulator, x, y);
+    match edge {
+        TerminalSelectionEdge::Start => {
+            emulator.start_selection(SelectionKind::Simple, end, Side::Right)
+        }
+        TerminalSelectionEdge::End => {
+            emulator.start_selection(SelectionKind::Simple, start, Side::Left)
+        }
+    }
+    emulator.update_selection(point, side);
 }
 
 fn vt_key(key: TerminalKey) -> Option<Key> {
@@ -565,13 +635,22 @@ impl Terminal {
         if !state.held {
             return;
         }
-        if state.emulator.snapshot().display_offset > 0 {
+        if state.emulator.snapshot().display_offset > 0 || state.emulator.has_selection() {
             state.emulator.scroll_to_bottom();
+            state.emulator.clear_selection();
             state.changed = true;
             drop(state);
             self.term.wake.notify_one();
         }
         self.send(Op::Input(bytes));
+    }
+
+    fn change(&self, update: impl FnOnce(&mut AlacrittyTerminal)) {
+        let mut state = self.term.lock();
+        update(&mut state.emulator);
+        state.changed = true;
+        drop(state);
+        self.term.wake.notify_one();
     }
 }
 
@@ -741,6 +820,37 @@ impl Terminal {
         self.term.lock().emulator.snapshot().text()
     }
 
+    pub fn select_word(&self, x: f32, y: f32) {
+        self.change(|emulator| {
+            let (point, side) = cell_at(emulator, x, y);
+            emulator.start_selection(SelectionKind::Semantic, point, side);
+        });
+    }
+
+    pub fn extend_selection(&self, x: f32, y: f32) {
+        self.change(|emulator| {
+            follow_drag(emulator, y);
+            let (point, side) = cell_at(emulator, x, y);
+            emulator.update_selection(point, side);
+        });
+    }
+
+    pub fn move_selection(&self, edge: TerminalSelectionEdge, x: f32, y: f32) {
+        self.change(|emulator| move_edge(emulator, edge, x, y));
+    }
+
+    pub fn select_all(&self) {
+        self.change(|emulator| emulator.select_all());
+    }
+
+    pub fn clear_selection(&self) {
+        self.change(|emulator| emulator.clear_selection());
+    }
+
+    pub fn selected_text(&self) -> Option<String> {
+        self.term.lock().emulator.selection_text()
+    }
+
     /// Whether the terminal is attached to this app, so it takes input.
     /// Another client may take it over; the agent's list then says where
     /// it is ([`crate::AgentUpdate::Terminals`]).
@@ -879,6 +989,10 @@ mod tests {
     fn feed(text: &str) -> TerminalFrame {
         let mut emulator = AlacrittyTerminal::new(20, 3);
         emulator.feed(text.as_bytes());
+        frame_of(emulator)
+    }
+
+    fn frame_of(emulator: AlacrittyTerminal) -> TerminalFrame {
         frame(&TermState {
             emulator,
             changed: false,
@@ -918,6 +1032,60 @@ mod tests {
         assert!(frame.lines[2].is_empty());
         let cursor = frame.cursor.unwrap();
         assert_eq!((cursor.row, cursor.column), (1, 1));
+    }
+
+    #[test]
+    fn selects_words_moves_the_edges_and_marks_the_runs() {
+        let mut emulator = AlacrittyTerminal::new(20, 3);
+        emulator.feed(b"hello big world\r\nnext");
+        let (point, side) = cell_at(&emulator, 7.4, 0.5);
+        emulator.start_selection(SelectionKind::Semantic, point, side);
+        assert_eq!(emulator.selection_text().as_deref(), Some("big"));
+
+        move_edge(&mut emulator, TerminalSelectionEdge::End, 14.6, 0.5);
+        assert_eq!(emulator.selection_text().as_deref(), Some("big world"));
+        move_edge(&mut emulator, TerminalSelectionEdge::Start, 0.2, 0.5);
+        assert_eq!(
+            emulator.selection_text().as_deref(),
+            Some("hello big world")
+        );
+        move_edge(&mut emulator, TerminalSelectionEdge::End, 1.7, 1.5);
+        assert_eq!(
+            emulator.selection_text().as_deref(),
+            Some("hello big world\nne")
+        );
+
+        let frame = frame_of(emulator);
+        assert_eq!(
+            frame.selection,
+            Some(TerminalSelection {
+                start_row: 0,
+                start_column: 0,
+                end_row: 1,
+                end_column: 1,
+            })
+        );
+        let first: Vec<_> = frame.lines[0]
+            .iter()
+            .map(|run| (run.column, run.cells, run.selected))
+            .collect();
+        assert_eq!(first, [(0, 20, true)]);
+        let second: Vec<_> = frame.lines[1]
+            .iter()
+            .map(|run| (run.text.as_str(), run.selected))
+            .collect();
+        assert_eq!(second, [("ne", true), ("xt", false)]);
+    }
+
+    #[test]
+    fn rows_of_a_selection_count_from_the_top_of_the_view() {
+        let mut emulator = AlacrittyTerminal::new(10, 2);
+        emulator.feed(b"one\r\ntwo\r\nthree");
+        let (point, side) = cell_at(&emulator, 0.0, 0.0);
+        emulator.start_selection(SelectionKind::Semantic, point, side);
+        emulator.scroll(1);
+        let selection = frame_of(emulator).selection.unwrap();
+        assert_eq!((selection.start_row, selection.end_row), (1, 1));
     }
 
     #[test]

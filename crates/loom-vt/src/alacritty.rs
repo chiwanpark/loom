@@ -328,6 +328,15 @@ impl TerminalEmulator for AlacrittyTerminal {
             .is_some_and(|selection| !selection.is_empty())
     }
 
+    fn selection_range(&self) -> Option<(GridPoint, GridPoint)> {
+        let range = self.term.selection.as_ref()?.to_range(&self.term)?;
+        let point = |p: AlacPoint| GridPoint {
+            line: p.line.0,
+            column: p.column.0,
+        };
+        Some((point(range.start), point(range.end)))
+    }
+
     fn selection_text(&self) -> Option<String> {
         self.term
             .selection_to_string()
@@ -486,6 +495,7 @@ mod tests {
 
         term.start_selection(SelectionKind::Semantic, at(0, 8), Side::Left);
         assert_eq!(term.selection_text().as_deref(), Some("world"));
+        assert_eq!(term.selection_range(), Some((at(0, 6), at(0, 10))));
         term.start_selection(SelectionKind::Lines, at(1, 3), Side::Left);
         assert_eq!(term.selection_text().as_deref(), Some("second line\n"));
 
@@ -496,6 +506,7 @@ mod tests {
         );
         term.clear_selection();
         assert!(term.selection_text().is_none());
+        assert_eq!(term.selection_range(), None);
     }
 
     #[test]
