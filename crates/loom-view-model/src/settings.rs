@@ -312,6 +312,7 @@ pub fn picked_repository(found: &RemoteRepository, provider: &str) -> Repository
         provider: Some(provider.to_owned()),
         directory: None,
         base_branch: found.default_branch.clone(),
+        branch: None,
     }
 }
 

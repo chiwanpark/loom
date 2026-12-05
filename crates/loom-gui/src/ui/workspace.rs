@@ -5048,6 +5048,7 @@ mod tests {
             provider: None,
             directory: None,
             base_branch: None,
+            branch: None,
         };
         test.oracle
             .store()

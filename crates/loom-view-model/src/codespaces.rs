@@ -320,12 +320,14 @@ mod tests {
                 provider: None,
                 directory: None,
                 base_branch: None,
+                branch: None,
             },
             Repository {
                 url: "https://github.com/acme/web".into(),
                 provider: None,
                 directory: Some("client".into()),
                 base_branch: None,
+                branch: None,
             },
         ];
         assert_eq!(directories(&repos), ["server", "client"]);

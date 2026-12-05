@@ -570,6 +570,7 @@ async fn hosts_make_codespaces_whose_agents_report_to_the_oracle() {
         provider: None,
         directory: None,
         base_branch: None,
+        branch: None,
     };
     for (name, host_name) in [("Bad", "box"), ("acme", "nobox")] {
         assert!(
@@ -786,6 +787,7 @@ async fn codespaces_use_the_branch_that_the_device_names() {
                 provider: None,
                 directory: None,
                 base_branch: None,
+                branch: None,
             }],
         )
         .await
@@ -827,6 +829,111 @@ async fn codespaces_use_the_branch_that_the_device_names() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn codespaces_clone_the_chosen_repositories_on_their_own_branches() {
+    let oracle = start_oracle().await;
+    let (laptop, _events) = oracle.device("laptop").await;
+    let link = laptop.create_host_pairing(None).await.unwrap();
+    let host_key = ClientIdentity::generate().unwrap();
+    let endpoint = pair_oracle(&link.link, &host_key, "box", None)
+        .await
+        .unwrap();
+    let (host, _host_events, _calls) =
+        OracleClient::connect_with_calls(&endpoint, &host_key, "test-host")
+            .await
+            .unwrap();
+    host.host_report(HostReport {
+        version: "test".into(),
+        driver: "process".into(),
+        cpus: 8,
+        memory_mib: 8192,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    host.host_instances(Vec::new()).await.unwrap();
+    let repository = |name: &str| Repository {
+        url: format!("https://github.com/acme/{name}.git"),
+        provider: None,
+        directory: None,
+        base_branch: None,
+        branch: None,
+    };
+    laptop
+        .create_workspace("acme", "box", vec![repository("server"), repository("web")])
+        .await
+        .unwrap();
+    laptop.set_preset("dev", "{}").await.unwrap();
+    let new = |branches: &[(&str, &str)], skip: &[&str]| NewCodespace {
+        workspace: "acme".into(),
+        preset: Some("dev".into()),
+        cpus: Some(1),
+        memory_mib: Some(512),
+        branches: branches
+            .iter()
+            .map(|(d, b)| ((*d).to_owned(), (*b).to_owned()))
+            .collect(),
+        skip_repositories: skip.iter().map(|d| (*d).to_owned()).collect(),
+        ..Default::default()
+    };
+    let branches = |codespace: &Codespace| -> Vec<(String, String)> {
+        codespace
+            .repositories
+            .iter()
+            .map(|r| (r.directory.clone().unwrap(), r.branch.clone().unwrap()))
+            .collect()
+    };
+
+    for (branches, skip) in [
+        (&[("nope", "x")][..], &[][..]),
+        (&[("web", "a b")][..], &[][..]),
+        (&[][..], &["nope"][..]),
+        (&[][..], &["server", "web"][..]),
+    ] {
+        assert_eq!(
+            code(
+                laptop
+                    .create_codespace(new(branches, skip))
+                    .await
+                    .unwrap_err()
+            ),
+            ErrorCode::BadRequest,
+            "{branches:?} {skip:?}"
+        );
+    }
+    let mixed = laptop
+        .create_codespace(new(&[("web", "feature/web")], &[]))
+        .await
+        .unwrap();
+    let own = format!("loom/{}", mixed.id);
+    assert_eq!(mixed.branch, own);
+    assert_eq!(
+        branches(&mixed),
+        [("server".into(), own), ("web".into(), "feature/web".into())]
+    );
+    let web = laptop
+        .create_codespace(new(&[], &["server"]))
+        .await
+        .unwrap();
+    assert_eq!(web.repositories.len(), 1);
+    assert_eq!(web.repositories[0].directory.as_deref(), Some("web"));
+    let shared = laptop
+        .create_codespace(new(&[("server", "feature/web")], &["web"]))
+        .await
+        .unwrap();
+    assert_eq!(shared.branch, "feature/web");
+    assert_eq!(
+        code(
+            laptop
+                .create_codespace(new(&[("web", "feature/web")], &["server"]))
+                .await
+                .unwrap_err()
+        ),
+        ErrorCode::Conflict
+    );
+    oracle.shutdown.cancel();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn codespaces_take_the_defaults_of_their_workspace() {
     let oracle = start_oracle().await;
     let (laptop, _events) = oracle.device("laptop").await;
@@ -856,6 +963,7 @@ async fn codespaces_take_the_defaults_of_their_workspace() {
         provider: None,
         directory: None,
         base_branch: None,
+        branch: None,
     };
     let defaults = WorkspaceDefaults {
         preset: Some("dev".into()),
@@ -1041,6 +1149,7 @@ async fn codespaces_stop_when_idle_resume_and_expire() {
                 provider: None,
                 directory: None,
                 base_branch: None,
+                branch: None,
             }],
         )
         .await
@@ -1582,6 +1691,7 @@ async fn devices_update_hosts_and_the_agents_of_codespaces() {
                 provider: None,
                 directory: None,
                 base_branch: None,
+                branch: None,
             }],
         )
         .await
@@ -1775,6 +1885,7 @@ async fn codespaces_save_their_notes_before_they_stop_or_close() {
                 provider: None,
                 directory: None,
                 base_branch: None,
+                branch: None,
             }],
         )
         .await
@@ -1957,6 +2068,7 @@ async fn workspaces_combine_named_environments_and_host_settings_and_prebuild() 
         provider: None,
         directory: None,
         base_branch: None,
+        branch: None,
     };
     let ws = laptop
         .create_workspace_in(

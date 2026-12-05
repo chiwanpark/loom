@@ -147,6 +147,10 @@ pub enum Command {
         #[serde(default)]
         branch: Option<String>,
         #[serde(default)]
+        branches: BTreeMap<String, String>,
+        #[serde(default)]
+        skip_repositories: Vec<String>,
+        #[serde(default)]
         client_version: Option<String>,
         #[serde(default)]
         first_message: Option<FirstMessage>,

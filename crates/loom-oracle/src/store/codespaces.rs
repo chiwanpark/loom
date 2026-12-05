@@ -279,6 +279,7 @@ fn repositories(conn: &rusqlite::Connection, workspace: u64) -> StoreResult<Vec<
                 provider: row.get(1)?,
                 directory: Some(row.get(2)?),
                 base_branch: row.get(3)?,
+                branch: None,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -991,6 +992,7 @@ mod tests {
             provider: None,
             directory: Some("server".into()),
             base_branch: Some("main".into()),
+            branch: None,
         };
         let workspace = store
             .create_workspace(

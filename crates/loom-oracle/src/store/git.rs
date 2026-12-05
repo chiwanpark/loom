@@ -749,6 +749,7 @@ mod tests {
             provider: Some("ghe".into()),
             directory: Some("server".into()),
             base_branch: None,
+            branch: None,
         };
         let defaults = WorkspaceDefaults {
             preset: Some("dev".into()),
