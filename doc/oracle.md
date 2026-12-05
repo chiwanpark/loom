@@ -416,8 +416,10 @@ Commands of devices:
 | `create_volume` | `host`, `name`, `kind` (`incus` or `directory`), optional `size_mib` or `path` | `volume` |
 | `delete_volume` | `host`, `name` | |
 | `list_codespaces` | | `codespaces` |
-| `create_codespace` | `workspace`, optional `preset`, `cpus`, `memory_mib`, `base_branch`, `base_branches` (directory to branch), `branch` (the branch of the codespace; default `loom/<codespace>`), `client_version`, `first_message` (`text` and optional `model`) | `codespace` |
+| `create_codespace` | `workspace`, optional `preset`, `cpus`, `memory_mib`, `base_branch`, `base_branches` (directory to branch), `branch` (the branch of the repositories without their own branch; default `loom/<codespace>`), `branches` (directory to branch), `skip_repositories` (directories not to clone), `client_version`, `first_message` (`text` and optional `model`) | `codespace` |
 | `close_codespace` | `id` | `codespace` |
+
+In `create_codespace`, the branch of each repository is its entry in `branches`, else `branch`, else `loom/<codespace>`. The branch of the codespace, which the clients show, is `branch`, else the branch that all of the repositories share, else `loom/<codespace>`. The oracle refuses a directory that is not in the workspace, a name that is not a branch name, and a request that skips all of the repositories. It also refuses a branch that an open codespace of the workspace uses in the same repository.
 
 A named environment has `base_image`, `setup_script`, `variables`, and `features`. The environment of a host has `ca_certificates` and `docker.registry_mirrors`. All are optional.
 

@@ -140,8 +140,8 @@ The client then shows the oracle under **Oracles**, and its codespaces in the Co
 1. Click **+** in the header of the Codespaces tab, or press `ctrl-alt-n`, and select a workspace. If no agent is connected, `ctrl-n` also opens the list of workspaces.
 2. Select the preset. The dialog starts with the defaults of the workspace and shows them. For a value that the workspace does not set, it uses the value of the last codespace of the workspace. Each codespace needs a preset. The dialog shows the host of the workspace and the model accounts of the preset.
 3. Set the CPU limit and the memory limit, for example `4 GiB`.
-4. Optional: type a base branch for each repository. An empty field uses the base branch of the workspace, or the default branch of the repository.
-5. Optional: type the name of the branch, for example `feature/login`. The agent makes this branch from the base branch in each repository. An empty field uses `loom/<codespace>`. Two open codespaces of a workspace cannot use the same branch.
+4. Under **Repositories**, select the repositories to clone. Each repository of the workspace has a check box, and all are selected at first. Clear the check box of a repository that the codespace does not need. Select one repository or more. The fields of a cleared repository are disabled.
+5. Optional: for each repository, type the **Base branch** and the **Branch**, for example `main` and `feature/login`. The agent makes the branch from the base branch. An empty **Base branch** uses the base branch of the workspace, or the default branch of the repository. An empty **Branch** uses `loom/<codespace>`. Two open codespaces of a workspace cannot use the same branch in the same repository.
 6. Optional: type the first message and select its model. The agent starts a session with this message when the codespace is ready.
 7. Click **Create**.
 

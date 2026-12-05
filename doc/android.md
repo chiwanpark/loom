@@ -82,8 +82,8 @@ The menu of the start screen has **Oracles** and **Font**.
 1. Press **+** on the start screen and select a workspace.
 2. Select the preset. The screen starts with the defaults of the workspace. For a value that the workspace does not set, it uses the value of the last codespace of the workspace. Each codespace needs a preset. The screen shows the host of the workspace and the model accounts of the preset.
 3. Set the CPU limit and the memory limit, for example `4 GiB`.
-4. Optional: type a base branch for each repository.
-5. Optional: type the name of the branch, for example `feature/login`. The agent makes this branch from the base branch in each repository. An empty field uses `loom/<codespace>`. Two open codespaces of a workspace cannot use the same branch.
+4. Under **Repositories**, select the repositories to clone. Each repository of the workspace has a check box, and all are selected at first. Clear the check box of a repository that the codespace does not need. Select one repository or more. A cleared repository hides its fields.
+5. Optional: for each repository, type the **Base branch** and the **Branch**, for example `main` and `feature/login`. The agent makes the branch from the base branch. An empty **Base branch** uses the base branch of the workspace, or the default branch of the repository. An empty **Branch** uses `loom/<codespace>`. Two open codespaces of a workspace cannot use the same branch in the same repository.
 6. Optional: type the first message and select its model.
 7. Press **Create**.
 
@@ -282,7 +282,7 @@ A row above the keyboard has the keys that a phone keyboard does not have: Esc, 
 - Each key gives a short vibration when you press it.
 - Drag to scroll back.
 - Pinch to change the text size.
-- Use the menu of the top bar to paste, copy the screen, or close the terminal.
+- Use the menu of the top bar to paste, copy the screen, or close the terminal. To copy a part of the text, select it. See [Select and copy text](#select-and-copy-text).
 - When the shell stops, a bar above the keys shows why, with **New** and **Close**.
 
 The terminal changes its size when the keyboard opens or closes and when the phone turns.
@@ -293,6 +293,15 @@ The terminal continues to run when the connection stops. The app gets it back wh
 - A different client took the terminal.
 
 The terminals that are open on other clients, such as the desktop client, also show in the session list. To move a terminal to the phone with its recent output, select it and press **Take over**.
+
+### Select and copy text
+
+1. Touch and hold a word. The app selects the word, and the phone gives a short vibration.
+2. Optional: without lifting the finger, drag to make the selection larger.
+3. Optional: drag one of the two handles to move that end of the selection. When you drag past the top or the bottom of the screen, the terminal scrolls through its history.
+4. In the toolbar above the selection, tap **Copy**. The app puts the text on the clipboard and removes the selection. **Select all** selects all of the text, with the history.
+
+A tap or typing removes the selection. On a hardware keyboard, Ctrl+Shift+C copies the selection.
 
 ## Ports
 
