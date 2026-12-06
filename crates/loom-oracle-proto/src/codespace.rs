@@ -48,6 +48,8 @@ pub struct NamedEnvironment {
     pub name: String,
     #[serde(default)]
     pub environment: Environment,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub default: bool,
     pub created_at: u64,
     pub updated_at: u64,
 }

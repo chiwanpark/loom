@@ -351,6 +351,10 @@ CREATE TABLE features (
     updated_at INTEGER NOT NULL
 );
 ",
+    "
+ALTER TABLE environments ADD COLUMN is_default INTEGER NOT NULL DEFAULT 0;
+CREATE UNIQUE INDEX environments_default ON environments (is_default) WHERE is_default = 1;
+",
 ];
 
 const SKILLS_MIGRATION: usize = 10;

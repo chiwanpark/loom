@@ -609,6 +609,9 @@ impl Session {
                 oracle.delete_environment(&name, me)?;
                 ok(Empty {})
             }
+            Command::SetDefaultEnvironment { name } => ok(Environments {
+                environments: oracle.set_default_environment(name.as_deref(), me)?,
+            }),
             Command::ListFeatures => ok(Features {
                 features: oracle.features()?,
             }),

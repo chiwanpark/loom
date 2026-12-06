@@ -94,6 +94,10 @@ pub enum Command {
     DeleteEnvironment {
         name: String,
     },
+    SetDefaultEnvironment {
+        #[serde(default)]
+        name: Option<String>,
+    },
     PrebuildEnvironment {
         host: String,
         #[serde(default)]

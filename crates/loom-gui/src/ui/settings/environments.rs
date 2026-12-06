@@ -5,7 +5,7 @@ use gpui::{
     Window, div,
 };
 use gpui_component::button::ButtonVariants;
-use gpui_component::{h_flex, v_flex};
+use gpui_component::{Disableable, h_flex, v_flex};
 use loom_client::oracle_proto::{Environment, Feature, NamedEnvironment, NamedFeature, valid_name};
 use loom_view_model::settings::{age, parse_variables, variables_text};
 
@@ -280,6 +280,19 @@ impl SettingsView {
         );
     }
 
+    fn set_default_environment(
+        &mut self,
+        name: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let task = self.call(cx, move |client| async move {
+            client.set_default_environment(name.as_deref()).await
+        });
+        let key = "default-environment".to_owned();
+        self.act(Some(key), task, |_, _, _, _| {}, window, cx);
+    }
+
     fn delete_feature(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
         self.confirm_then(
             format!("Delete the feature {name}?"),
@@ -425,7 +438,7 @@ impl SettingsView {
             .into_any_element();
         let mut page = v_flex().gap_2().child(header(
             "Environments",
-            "Base image, features, setup script, and environment variables for codespace images. Hosts add their CA certificates and Docker mirrors.",
+            "Base image, features, setup script, and environment variables for codespace images. Hosts add their CA certificates and Docker mirrors. Workspaces without an environment use the default environment, or the default image if there is no default environment.",
             vec![add],
             cx,
         ));
@@ -435,10 +448,15 @@ impl SettingsView {
                 cx,
             ));
         }
+        let busy = self.is_busy("default-environment");
         for (ix, env) in environments.iter().enumerate() {
             let used: Vec<String> = workspaces
                 .iter()
-                .filter(|w| w.environment.as_deref() == Some(env.name.as_str()))
+                .filter(|w| {
+                    w.environment
+                        .as_deref()
+                        .map_or(env.default, |e| e == env.name)
+                })
                 .map(|w| w.name.clone())
                 .collect();
             let mut summary = environment_summary(&env.environment);
@@ -449,12 +467,34 @@ impl SettingsView {
             let edit_env = env.clone();
             let prebuild_name = env.name.clone();
             let delete_name = env.name.clone();
+            let default_name = (!env.default).then(|| env.name.clone());
+            let title = if env.default {
+                format!("{} (default)", env.name)
+            } else {
+                env.name.clone()
+            };
             let el = card(cx)
                 .debug_selector(move || format!("settings-environment-{ix}"))
                 .child(
                     h_flex()
                         .gap_2()
-                        .child(div().flex_1().text_sm().child(env.name.clone()))
+                        .child(div().flex_1().text_sm().child(title))
+                        .child(
+                            small_button(
+                                SharedString::from(format!("default-environment-{ix}")),
+                                if env.default {
+                                    "Clear default"
+                                } else {
+                                    "Make default"
+                                },
+                            )
+                            .disabled(busy)
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    this.set_default_environment(default_name.clone(), window, cx)
+                                },
+                            )),
+                        )
                         .child(
                             small_button(
                                 SharedString::from(format!("edit-environment-{ix}")),

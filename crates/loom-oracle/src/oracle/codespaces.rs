@@ -468,6 +468,44 @@ impl Oracle {
         Ok(())
     }
 
+    pub fn set_default_environment(
+        &self,
+        name: Option<&str>,
+        by: Option<u64>,
+    ) -> Result<Vec<NamedEnvironment>, OracleError> {
+        let name = name.filter(|n| !n.is_empty());
+        let before = self.environments()?;
+        if !self.store.set_default_environment(name)? {
+            let name = name.unwrap_or_default();
+            return Err(not_found(format!("no environment has the name {name}")));
+        }
+        let what = match name {
+            Some(name) => format!("environment {name}"),
+            None => "no environment".to_owned(),
+        };
+        self.audit(by, "default_environment_set", &what);
+        let after = self.environments()?;
+        for env in &after {
+            let changed = before
+                .iter()
+                .find(|b| b.name == env.name)
+                .is_none_or(|b| b.default != env.default);
+            if changed {
+                self.emit(Event::EnvironmentChanged {
+                    environment: env.clone(),
+                });
+            }
+        }
+        Ok(after)
+    }
+
+    fn default_environment(&self) -> Result<Environment, OracleError> {
+        match self.store.default_environment()? {
+            Some(row) => self.compose_environment(&row.environment),
+            None => Ok(Environment::default()),
+        }
+    }
+
     fn instance_environment(
         &self,
         host: &HostRow,
@@ -482,7 +520,7 @@ impl Oracle {
                     .environment;
                 self.compose_environment(&environment)?
             }
-            None => Environment::default(),
+            None => self.default_environment()?,
         };
         Ok(InstanceEnvironment {
             environment,
@@ -507,9 +545,9 @@ impl Oracle {
                 None => has_default = true,
             }
         }
-        if has_default {
+        if has_default && let Ok(environment) = self.default_environment() {
             keep.push(InstanceEnvironment {
-                environment: Environment::default(),
+                environment,
                 ca_certificates: host.environment.ca_certificates.clone(),
                 docker: host.environment.docker.clone(),
             });

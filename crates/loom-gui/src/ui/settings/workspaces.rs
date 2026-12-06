@@ -11,8 +11,8 @@ use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::{ActiveTheme, Disableable, Sizable, WindowExt, h_flex, v_flex};
 use loom_client::oracle_proto::{
-    DEFAULT_CPUS, DEFAULT_MEMORY_MIB, RemoteRepository, Repository, Workspace, WorkspaceAccess,
-    WorkspaceDefaults, WorkspaceVolume, valid_name,
+    DEFAULT_CPUS, DEFAULT_MEMORY_MIB, NamedEnvironment, RemoteRepository, Repository, Workspace,
+    WorkspaceAccess, WorkspaceDefaults, WorkspaceVolume, valid_name,
 };
 use loom_view_model::codespaces::{directory, format_memory, parse_memory};
 use loom_view_model::settings::{
@@ -337,6 +337,13 @@ fn open_search(link: Entity<OracleLink>, add: AddRepository, window: &mut Window
     window.defer(cx, move |window, cx| {
         query.update(cx, |input, cx| input.focus(window, cx));
     });
+}
+
+fn default_environment_label(environments: &[NamedEnvironment]) -> String {
+    match environments.iter().find(|e| e.default) {
+        Some(env) => format!("Default ({})", env.name),
+        None => "Default image".to_owned(),
+    }
 }
 
 fn draft_update(
@@ -712,6 +719,7 @@ impl SettingsView {
             .iter()
             .map(|e| e.name.clone())
             .collect();
+        let default_label = default_environment_label(&self.link.read(cx).config.environments);
         let saving = self.is_busy("save-workspace");
         let new = draft.is_new();
         let current = draft.host.clone();
@@ -797,12 +805,12 @@ impl SettingsView {
                             .label(
                                 current_env
                                     .clone()
-                                    .unwrap_or_else(|| "Default image".to_owned()),
+                                    .unwrap_or_else(|| default_label.clone()),
                             )
                             .dropdown_menu(move |mut menu, _, _| {
                                 let this_none = env_this.clone();
                                 menu = menu.item(
-                                    PopupMenuItem::new("Default image")
+                                    PopupMenuItem::new(default_label.clone())
                                         .checked(current_env.is_none())
                                         .on_click(
                                             move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
@@ -1172,6 +1180,12 @@ impl SettingsView {
         let workspaces = link.workspaces.clone();
         let hosts = link.hosts.clone();
         let codespaces = link.codespaces.clone();
+        let default_env = link
+            .config
+            .environments
+            .iter()
+            .find(|e| e.default)
+            .map(|e| e.name.clone());
         let add = small_button("new-workspace", "New workspace…")
             .on_click(cx.listener(|this, _, window, cx| this.new_workspace(window, cx)))
             .into_any_element();
@@ -1231,8 +1245,10 @@ impl SettingsView {
                 .child(detail(
                     {
                         let mut parts = vec![format!("host {}", workspace.host)];
-                        if let Some(env) = &workspace.environment {
-                            parts.push(format!("environment {env}"));
+                        match (&workspace.environment, &default_env) {
+                            (Some(env), _) => parts.push(format!("environment {env}")),
+                            (None, Some(env)) => parts.push(format!("default environment {env}")),
+                            (None, None) => {}
                         }
                         parts.push(format!("{open} open codespaces"));
                         parts.push(format!("made {}", age(now, workspace.created_at)));

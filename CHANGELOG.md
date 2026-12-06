@@ -4,6 +4,10 @@ All notable changes to Loom are listed here, newest first. Versions follow [Sema
 
 ## Unreleased
 
+### New features
+
+- **Default environment.** On the **Environments** page of the desktop client, **Make default** makes an environment the default environment. Workspaces without an environment use it, and **Clear default** returns them to the default image. The environment selectors of the workspaces show the default environment, for example **Default (rust)**. The oracle has the new `set_default_environment` command. When you set or clear the default environment, the next codespaces of these workspaces use a different image. See [Control service](doc/oracle.md#control-service).
+
 ### Fixes
 
 - **Changes of a SHA-256 repository without commits.** In a Git repository that uses SHA-256 object IDs and has no commits yet, the **Changes** panel showed an error. Now it shows the changes of the repository, as for a SHA-1 repository.
