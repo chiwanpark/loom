@@ -299,6 +299,7 @@ pub struct NewWorkspaceForm {
     pub hosts: Vec<OracleHost>,
     pub host: Option<String>,
     pub environments: Vec<String>,
+    pub default_environment: Option<String>,
     pub providers: Vec<String>,
     pub volumes: Vec<HostVolume>,
     pub presets: Vec<String>,
@@ -1051,10 +1052,15 @@ impl OracleConnection {
             let environments = client.environments().await.map_err(oracle_error)?;
             let credentials = client.git_credentials().await.map_err(oracle_error)?;
             let secrets = client.secrets().await.map_err(oracle_error)?;
+            let default_environment = environments
+                .iter()
+                .find(|e| e.default)
+                .map(|e| e.name.clone());
             Ok(NewWorkspaceForm {
                 hosts,
                 host,
                 environments: environments.into_iter().map(|e| e.name).collect(),
+                default_environment,
                 providers: providers.into_iter().map(|p| p.name).collect(),
                 volumes: volumes
                     .into_iter()

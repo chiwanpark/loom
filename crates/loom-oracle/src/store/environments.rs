@@ -11,6 +11,7 @@ pub struct EnvironmentRow {
     pub id: u64,
     pub name: String,
     pub environment: Environment,
+    pub default: bool,
     pub created_at: u64,
     pub updated_at: u64,
 }
@@ -78,6 +79,7 @@ impl From<&EnvironmentRow> for NamedEnvironment {
         Self {
             name: row.name.clone(),
             environment: row.environment.clone(),
+            default: row.default,
             created_at: row.created_at,
             updated_at: row.updated_at,
         }
@@ -93,26 +95,28 @@ impl Store {
         let conn = self.conn();
         let rows = conn
             .prepare(&format!(
-                "SELECT id, name, data, created_at, updated_at FROM environments {filter} ORDER BY name"
+                "SELECT id, name, data, is_default, created_at, updated_at FROM environments {filter} ORDER BY name"
             ))?
             .query_map(args, |row| {
                 Ok((
                     to_u64(row.get(0)?),
                     row.get::<_, String>(1)?,
                     row.get::<_, String>(2)?,
-                    to_u64(row.get(3)?),
+                    row.get::<_, bool>(3)?,
                     to_u64(row.get(4)?),
+                    to_u64(row.get(5)?),
                 ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
         rows.into_iter()
-            .map(|(id, name, data, created_at, updated_at)| {
+            .map(|(id, name, data, default, created_at, updated_at)| {
                 let environment = serde_json::from_str(&data)
                     .map_err(|_| StoreError::Malformed("environment"))?;
                 Ok(EnvironmentRow {
                     id,
                     name,
                     environment,
+                    default,
                     created_at,
                     updated_at,
                 })
@@ -129,6 +133,40 @@ impl Store {
             .environment_rows("WHERE name = ?1", &[&name])?
             .into_iter()
             .next())
+    }
+
+    pub fn default_environment(&self) -> StoreResult<Option<EnvironmentRow>> {
+        Ok(self
+            .environment_rows("WHERE is_default = 1", &[])?
+            .into_iter()
+            .next())
+    }
+
+    pub fn set_default_environment(&self, name: Option<&str>) -> StoreResult<bool> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        if let Some(name) = name {
+            let found = tx
+                .query_row("SELECT 1 FROM environments WHERE name = ?1", [name], |_| {
+                    Ok(())
+                })
+                .optional()?;
+            if found.is_none() {
+                return Ok(false);
+            }
+        }
+        tx.execute(
+            "UPDATE environments SET is_default = 0 WHERE is_default = 1",
+            [],
+        )?;
+        if let Some(name) = name {
+            tx.execute(
+                "UPDATE environments SET is_default = 1 WHERE name = ?1",
+                [name],
+            )?;
+        }
+        tx.commit()?;
+        Ok(true)
     }
 
     pub fn set_environment(
@@ -168,10 +206,12 @@ impl Store {
     pub fn delete_environment(&self, name: &str) -> StoreResult<bool> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
-        let Some(id) = tx
-            .query_row("SELECT id FROM environments WHERE name = ?1", [name], |r| {
-                r.get::<_, i64>(0)
-            })
+        let Some((id, default)) = tx
+            .query_row(
+                "SELECT id, is_default FROM environments WHERE name = ?1",
+                [name],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, bool>(1)?)),
+            )
             .optional()?
         else {
             return Ok(false);
@@ -185,6 +225,18 @@ impl Store {
                 "the workspaces {} use this environment",
                 workspaces.join(", ")
             )));
+        }
+        if default {
+            let workspaces = tx
+                .prepare("SELECT name FROM workspaces WHERE environment IS NULL ORDER BY name")?
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            if !workspaces.is_empty() {
+                return Err(StoreError::Conflict(format!(
+                    "the workspaces {} use this environment as the default environment",
+                    workspaces.join(", ")
+                )));
+            }
         }
         tx.execute("DELETE FROM environments WHERE id = ?1", [id])?;
         tx.commit()?;

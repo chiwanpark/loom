@@ -246,14 +246,15 @@ fun NewWorkspaceScreen(app: LoomApplication, oracle: OracleLink) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             if (loaded.environments.isNotEmpty()) {
+                val defaultLabel = loaded.defaultEnvironment?.let { "Default ($it)" } ?: "Default image"
                 Text("Environment", style = MaterialTheme.typography.titleSmall)
                 Box {
                     OutlinedButton(onClick = { environmentMenu = true }) {
-                        Text(environment ?: "Default image")
+                        Text(environment ?: defaultLabel)
                     }
                     DropdownMenu(expanded = environmentMenu, onDismissRequest = { environmentMenu = false }) {
                         MenuEntry(
-                            "Default image",
+                            defaultLabel,
                             if (environment == null) LoomIcons.Check else LoomIcons.Circle,
                             { environmentMenu = false },
                         ) { environment = null }

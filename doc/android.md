@@ -96,7 +96,7 @@ A progress screen shows the warnings of the oracle and the steps of the start. W
 3. Optional: add more repositories with **Add repository**. Tap a repository to set its directory in `/workspaces` and its base branch. An empty base branch becomes the default branch of the repository when you create the workspace. See [Git providers](oracle.md#git-providers). Press **×** to remove a repository.
 4. Make sure that the name is correct. The app suggests a name from the first repository. A name has lowercase letters, digits, and dashes, and starts with a letter.
 5. Select the host. The codespaces of the workspace run on this host.
-6. Optional: if the oracle has environments, select one.
+6. Optional: if the oracle has environments, select one. **Default** uses the default environment of the oracle, or the default image if there is no default environment.
 7. Optional: press **Add volume** to mount a volume of the selected host at an absolute path in the codespace.
 8. Optional: under **Defaults**, select a preset and type the CPUs and the memory, for example `4 GiB`. A new codespace of the workspace starts with these values.
 9. Optional: under **Access (optional)**, select the Git credentials. In **Secret variables**, type one `VARIABLE=secret-name` on each line. In **Secret files**, type one `path=secret-name` on each line. See [Workspace access](oracle.md#workspace-access).

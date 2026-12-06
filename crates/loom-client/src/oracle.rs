@@ -495,6 +495,17 @@ impl OracleClient {
         done(self.call(Command::DeleteEnvironment { name }).await)
     }
 
+    pub async fn set_default_environment(
+        &self,
+        name: Option<&str>,
+    ) -> Result<Vec<NamedEnvironment>> {
+        let name = name.map(str::to_owned);
+        Ok(self
+            .call::<Environments>(Command::SetDefaultEnvironment { name })
+            .await?
+            .environments)
+    }
+
     pub async fn features(&self) -> Result<Vec<NamedFeature>> {
         Ok(self.call::<Features>(Command::ListFeatures).await?.features)
     }

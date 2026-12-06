@@ -117,7 +117,7 @@ The `incus` driver builds an image for each combination of workspace environment
 4. It runs the setup script of the environment as root, if there is one. The setup scripts of the features of the environment are part of this script. See [Features](#features).
 5. It stops the container and publishes it as `loom-image-<hash>`, with zstd compression if Incus can use it.
 
-Define environments on the **Environments** page of the oracle settings in the desktop client, and select one in each workspace. You can prebuild an image on a host with **Prebuild…** before launching a codespace. Otherwise, the first codespace after a change waits for the build. On a test host with the `dir` pool, the first codespace took 50 seconds with the build. On the test hosts, a codespace from an existing image took 4 to 6 seconds.
+Define environments on the **Environments** page of the oracle settings in the desktop client, and select one in each workspace. A workspace without an environment uses the default environment. To set it, click **Make default** on an environment. You can prebuild an image on a host with **Prebuild…** before launching a codespace. Otherwise, the first codespace after a change waits for the build. On a test host with the `dir` pool, the first codespace took 50 seconds with the build. On the test hosts, a codespace from an existing image took 4 to 6 seconds.
 
 `loom-host check --docker` starts a test container from the newest image, and runs `docker run hello-world` in it.
 

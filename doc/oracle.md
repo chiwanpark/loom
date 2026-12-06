@@ -379,6 +379,7 @@ Commands of devices:
 | `list_environments` | | `environments` |
 | `set_environment` | `name`, `environment` | `environment` |
 | `delete_environment` | `name` | |
+| `set_default_environment` | optional `name` | `environments` |
 | `prebuild_environment` | `host`, optional `environment` | `hash`, `built` |
 | `list_features` | | `features` |
 | `set_feature` | `name`, `feature` | `feature` |
@@ -428,6 +429,8 @@ Commands of devices:
 In `create_codespace`, the branch of each repository is its entry in `branches`, else `branch`, else `loom/<codespace>`. The branch of the codespace, which the clients show, is `branch`, else the branch that all of the repositories share, else `loom/<codespace>`. A repository of a provider that has no branches uses its base branch instead, and `warnings` tells about each change (see [Empty repositories](#empty-repositories)). Then the branch of the codespace is the branch that all of the repositories share, if they share one. The oracle refuses a directory that is not in the workspace, a name that is not a branch name, and a request that skips all of the repositories. It also refuses a branch that an open codespace of the workspace uses in the same repository.
 
 A named environment has `base_image`, `setup_script`, `variables`, and `features`. The environment of a host has `ca_certificates` and `docker.registry_mirrors`. All are optional.
+
+One named environment can be the default environment. Its `default` is `true` in `list_environments`. A workspace without an environment uses the default environment. If there is no default environment, the workspace uses the default image. `set_default_environment` with a `name` makes that environment the default environment. Without a `name`, it clears the default environment. The oracle refuses to delete the default environment while a workspace without an environment uses it. `prebuild_environment` without an `environment` builds the image of the default environment.
 
 A named feature has `setup_script` and `variables`, both optional. `features` of an environment is a list of feature names, in the sequence of installation. Each feature must exist, and an environment can have each feature one time and up to 32 features. The oracle refuses to delete a feature while an environment uses it. Before the oracle sends an environment to a host, it puts the setup scripts of the features and of the environment into one setup script, and merges the variables. See [Features](host.md#features).
 

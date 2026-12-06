@@ -2120,6 +2120,106 @@ async fn workspaces_combine_named_environments_and_host_settings_and_prebuild() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn workspaces_without_an_environment_use_the_default_environment() {
+    let oracle = start_oracle().await;
+    let (laptop, mut events) = oracle.device("laptop").await;
+    let link = laptop.create_host_pairing(None).await.unwrap();
+    let host_key = ClientIdentity::generate().unwrap();
+    let endpoint = pair_oracle(&link.link, &host_key, "box", None)
+        .await
+        .unwrap();
+    let (host, _host_events, mut calls) =
+        OracleClient::connect_with_calls(&endpoint, &host_key, "test-host")
+            .await
+            .unwrap();
+    host.host_report(HostReport::default()).await.unwrap();
+    laptop.subscribe().await.unwrap();
+
+    let rust = Environment {
+        base_image: Some("images:debian/13".into()),
+        ..Environment::default()
+    };
+    laptop.set_environment("rust", rust.clone()).await.unwrap();
+    laptop
+        .set_environment("plain", Environment::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        code(
+            laptop
+                .set_default_environment(Some("missing"))
+                .await
+                .unwrap_err()
+        ),
+        ErrorCode::NotFound
+    );
+    let environments = laptop.set_default_environment(Some("rust")).await.unwrap();
+    let defaults: Vec<&str> = environments
+        .iter()
+        .filter(|e| e.default)
+        .map(|e| e.name.as_str())
+        .collect();
+    assert_eq!(defaults, ["rust"]);
+    next_event(&mut events, |e| {
+        matches!(e, Event::EnvironmentChanged { environment } if environment.name == "rust" && environment.default)
+    })
+    .await;
+
+    let repository = Repository {
+        url: "https://github.com/acme/server.git".into(),
+        provider: None,
+        directory: None,
+        base_branch: None,
+        branch: None,
+    };
+    let ws = laptop
+        .create_workspace_in(
+            "acme",
+            "box",
+            None,
+            vec![repository],
+            Vec::new(),
+            WorkspaceDefaults::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ws.environment, None);
+
+    let prebuild = tokio::spawn({
+        let laptop = laptop.clone();
+        async move { laptop.prebuild_environment("box", None).await }
+    });
+    let (call_id, call) = next_call(&mut calls).await;
+    let HostCall::PrebuildImage(req) = call else {
+        panic!("expected prebuild call, got {call:?}");
+    };
+    assert_eq!(req.environment.environment, rust);
+    assert_eq!(req.keep_environments.len(), 1);
+    assert_eq!(req.keep_environments[0].environment, rust);
+    host.reply(
+        call_id,
+        Ok(serde_json::json!({"hash": "abcd1234", "built": true})),
+    )
+    .await
+    .unwrap();
+    prebuild.await.unwrap().unwrap();
+
+    assert_eq!(
+        code(laptop.delete_environment("rust").await.unwrap_err()),
+        ErrorCode::Conflict
+    );
+    laptop.set_default_environment(Some("plain")).await.unwrap();
+    next_event(&mut events, |e| {
+        matches!(e, Event::EnvironmentChanged { environment } if environment.name == "rust" && !environment.default)
+    })
+    .await;
+    laptop.delete_environment("rust").await.unwrap();
+    let environments = laptop.set_default_environment(None).await.unwrap();
+    assert!(environments.iter().all(|e| !e.default));
+    oracle.shutdown.cancel();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn environments_compose_features_into_the_image_setup() {
     let oracle = start_oracle().await;
     let (laptop, _events) = oracle.device("laptop").await;
