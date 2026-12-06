@@ -37,6 +37,11 @@ impl Runtime {
                 "the sandbox section of the configuration is removed; the agent ignores sandbox.backend and sandbox.network, and uses sandbox.max_output as tools.shell.max_saved_output and sandbox.writable as policy.harmful.allow_paths"
             );
         }
+        if config.legacy_system_prompt {
+            tracing::warn!(
+                "instructions.system_prompt is removed; the agent ignores it and uses the built-in instructions. Put more instructions in AGENTS.md"
+            );
+        }
         let mut providers = ProviderSet::from_config(&config.llm, auth)?;
         for provider in overrides {
             providers.insert(provider.clone());

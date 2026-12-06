@@ -10,7 +10,6 @@ pub const POLICY_ACTIONS: &[&str] = &["allow", "ask", "deny", "allow_harmful"];
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Text,
-    Multiline,
     Integer,
     Number,
     Size,
@@ -30,7 +29,6 @@ impl Kind {
         matches!(
             self,
             Kind::Text
-                | Kind::Multiline
                 | Kind::Integer
                 | Kind::Number
                 | Kind::Size
@@ -41,7 +39,7 @@ impl Kind {
     }
 
     pub fn is_lines(self) -> bool {
-        matches!(self, Kind::Multiline | Kind::List | Kind::Map)
+        matches!(self, Kind::List | Kind::Map)
     }
 }
 
@@ -154,13 +152,6 @@ pub const SECTIONS: &[Section] = &[
         title: "Instructions",
         help: "The instructions and the skills of the model. The agent also adds the AGENTS.md files.",
         fields: &[
-            hint(
-                "instructions.system_prompt",
-                "System prompt",
-                Kind::Multiline,
-                "You are a careful coding agent.",
-                "Replaces the built-in instructions of Loom. The agent still adds the AGENTS.md files and the runtime section. Empty for the built-in instructions.",
-            ),
             field(
                 "instructions.max_bytes",
                 "Maximum size of instructions",
@@ -664,7 +655,6 @@ pub fn parse_text(kind: Kind, text: &str) -> Parsed {
         return Parsed::ok(None);
     }
     match kind {
-        Kind::Multiline => Parsed::ok(Some(Value::from(text.trim_end()))),
         Kind::Integer => match trimmed.parse::<u64>() {
             Ok(number) => Parsed::ok(Some(Value::from(number))),
             Err(_) => Parsed::invalid(trimmed, "Give a whole number, such as 100."),

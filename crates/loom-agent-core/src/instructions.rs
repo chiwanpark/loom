@@ -38,6 +38,8 @@ A shell command can run in the background as a job, so the user can send you req
 - When a job ends and you do not wait for it, you get a message with its report. If your turn ended, this message starts a new turn.
 - Use `job_status` to look at a job and `job_stop` to stop it.";
 
+const KST_OFFSET_SECS: u64 = 9 * 3600;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SystemPrompt {
     pub text: String,
@@ -45,8 +47,6 @@ pub struct SystemPrompt {
 }
 
 pub struct PromptInputs<'a> {
-    /// Replaces [`BUILTIN_INSTRUCTIONS`] when set.
-    pub base: Option<&'a str>,
     pub system_agents_md: &'a Path,
     pub workspace_root: &'a Path,
     pub repository_dirs: &'a [PathBuf],
@@ -64,8 +64,7 @@ pub struct PromptInputs<'a> {
 }
 
 pub async fn build_system_prompt(inputs: &PromptInputs<'_>) -> SystemPrompt {
-    let base = inputs.base.unwrap_or(BUILTIN_INSTRUCTIONS);
-    let mut sections = vec![base.trim_end().to_owned()];
+    let mut sections = vec![BUILTIN_INSTRUCTIONS.to_owned()];
     let mut warnings = Vec::new();
     let workspace_md = inputs.workspace_root.join(AGENTS_MD);
     let mut files = vec![
@@ -250,8 +249,12 @@ fn today() -> String {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or_default();
-    let (y, m, d) = civil_from_days((secs / 86_400) as i64);
-    format!("{y:04}-{m:02}-{d:02} (UTC)")
+    kst_date(secs)
+}
+
+fn kst_date(unix_secs: u64) -> String {
+    let (y, m, d) = civil_from_days(((unix_secs + KST_OFFSET_SECS) / 86_400) as i64);
+    format!("{y:04}-{m:02}-{d:02} (KST)")
 }
 
 fn civil_from_days(days: i64) -> (i64, u32, u32) {
@@ -295,7 +298,6 @@ mod tests {
             let missing = missing.clone();
             async move {
                 build_system_prompt(&PromptInputs {
-                    base: None,
                     system_agents_md: &missing,
                     workspace_root: &dir,
                     repository_dirs: &[],
@@ -331,7 +333,6 @@ mod tests {
             let missing = missing.clone();
             async move {
                 build_system_prompt(&PromptInputs {
-                    base: None,
                     system_agents_md: &missing,
                     workspace_root: &dir,
                     repository_dirs: &[],
@@ -376,6 +377,15 @@ mod tests {
         assert_eq!(civil_from_days(-1), (1969, 12, 31));
     }
 
+    #[test]
+    fn shows_the_date_in_kst() {
+        assert_eq!(kst_date(0), "1970-01-01 (KST)");
+        assert_eq!(kst_date(15 * 3600 - 1), "1970-01-01 (KST)");
+        assert_eq!(kst_date(15 * 3600), "1970-01-02 (KST)");
+        assert_eq!(kst_date(1_796_396_399), "2026-12-04 (KST)");
+        assert_eq!(kst_date(1_796_396_400), "2026-12-05 (KST)");
+    }
+
     #[tokio::test]
     async fn assembles_sections_in_order() {
         let dir = tempfile::tempdir().unwrap();
@@ -407,7 +417,6 @@ mod tests {
             ..EnvSnapshot::default()
         };
         let prompt = build_system_prompt(&PromptInputs {
-            base: None,
             system_agents_md: &system,
             workspace_root: &workspace,
             repository_dirs: &repositories,
@@ -448,7 +457,6 @@ mod tests {
 
         let empty = Catalog::default();
         let inputs = |skills| PromptInputs {
-            base: None,
             system_agents_md: &system,
             workspace_root: &workspace,
             repository_dirs: &[],
@@ -471,7 +479,6 @@ mod tests {
         std::fs::write(dir.path().join("AGENTS.md"), "가나다라마바사").unwrap();
         let tools = tools();
         let prompt = build_system_prompt(&PromptInputs {
-            base: None,
             system_agents_md: &dir.path().join("missing.md"),
             workspace_root: dir.path(),
             repository_dirs: &[],
@@ -488,30 +495,5 @@ mod tests {
         assert!(!prompt.text.contains("System-wide"));
         assert_eq!(prompt.warnings.len(), 1);
         assert!(prompt.warnings[0].contains("truncated"));
-    }
-
-    #[tokio::test]
-    async fn configured_prompt_replaces_builtin_instructions() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("AGENTS.md"), "WORKSPACE RULE").unwrap();
-        let tools = tools();
-        let prompt = build_system_prompt(&PromptInputs {
-            base: Some("You are a careful reviewer.\n"),
-            system_agents_md: &dir.path().join("missing.md"),
-            workspace_root: dir.path(),
-            repository_dirs: &[],
-            max_bytes: 1024,
-            tools: &tools,
-            skills: None,
-            environment: None,
-            allowed_dirs: &[],
-            comment_guard: false,
-        })
-        .await;
-        let text = &prompt.text;
-        assert!(text.starts_with("You are a careful reviewer.\n\n# Workspace"));
-        assert!(!text.contains("You are Loom"));
-        assert!(text.contains("WORKSPACE RULE"));
-        assert!(text.contains("# Environment"));
     }
 }

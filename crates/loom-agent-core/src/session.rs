@@ -1084,7 +1084,6 @@ async fn prompt_and_tools(core: &Core, runtime: &Runtime) -> (SystemPrompt, Vec<
     let environment = core.environment.snapshot(&runtime.config.environment);
     let comment_guard = core.lock().comment_guard;
     let prompt = build_system_prompt(&PromptInputs {
-        base: runtime.config.instructions.system_prompt.as_deref(),
         system_agents_md: &core.system_agents_md,
         workspace_root: workspace.root(),
         repository_dirs: core.repository_dirs.as_slice(),
