@@ -10,7 +10,6 @@ use loom_proto::{
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
-const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const GIT_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_LISTING: usize = 8 * 1024 * 1024;
 const MAX_FILES: usize = 2000;
@@ -124,10 +123,14 @@ async fn is_repository(root: &Path) -> bool {
     }
 }
 
-async fn base(root: &Path) -> &'static str {
+async fn base(root: &Path) -> Result<String, ApiError> {
     match git(root, &["rev-parse", "--verify", "-q", "HEAD^{commit}"], 256).await {
-        Ok(output) if output.status == 0 => "HEAD",
-        _ => EMPTY_TREE,
+        Ok(output) if output.status == 0 => Ok("HEAD".to_owned()),
+        _ => {
+            let output = git_ok(root, &["hash-object", "-t", "tree", "/dev/null"], 256).await?;
+            let tree = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+            Ok(tree)
+        }
     }
 }
 
@@ -396,7 +399,7 @@ pub async fn changes(root: &Path, base: CommitBase<'_>) -> Result<WorkspaceChang
         return Ok(WorkspaceChanges::default());
     }
     let branch = branch(root).await;
-    let (mut files, mut truncated) = diff_files(root, self::base(root).await, None).await?;
+    let (mut files, mut truncated) = diff_files(root, &self::base(root).await?, None).await?;
     let untracked = git_ok(
         root,
         &["ls-files", "--others", "--exclude-standard", "-z"],
@@ -654,10 +657,14 @@ pub async fn file_diff(
         .is_empty(),
     };
     let output = if !untracked {
-        let mut args = match &since {
-            Some((_, since)) => vec!["diff", since.as_str(), "HEAD"],
-            None => vec!["diff", base(root).await],
+        let from = match &since {
+            Some((_, since)) => since.clone(),
+            None => base(root).await?,
         };
+        let mut args = vec!["diff", from.as_str()];
+        if since.is_some() {
+            args.push("HEAD");
+        }
         args.extend([
             "--relative",
             "--no-color",
