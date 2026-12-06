@@ -4,13 +4,19 @@ All notable changes to Loom are listed here, newest first. Versions follow [Sema
 
 ## Unreleased
 
+### Upgrade notes
+
+- **Update the agents and the clients together.** The protocol version is now 25. A client of this version does not work with an agent of an earlier version, and the opposite.
+
 ### New features
 
 - **About dialog with the licenses of dependencies.** The desktop client has an **About Loom** dialog: click the information button in the title bar, or run **app: about** in the command palette. The Android app has an **About** screen in the menu of the start screen. Both show the version, the copyright, and the license of Loom, its notice, and the license texts of each Rust crate, font, and Android library that the client is built from. See [About](doc/desktop.md#about) and [About](doc/android.md#about).
+- **The model waits for a background job without blocking you.** When its next step needs the result of a job, the model calls the new `job_wait` tool, and the session shows **Waiting for a job**. A steering message or the end of a different job stops the wait, so you can ask something while a long job runs, for example a data generation or a GPU test. A queued message still waits until the turn is complete. See [Background jobs](doc/sessions.md#background-jobs).
 
 ### Changes
 
 - **The notes keep knowledge about the workspace, not a log of the work.** The agent now writes facts that stay true under headings for their topics: how to set up, build, test, and run the project, the conventions, your preferences, and known problems with their workarounds. It does not write statuses, plans, branches, commits, pull requests, or CI results there. The state of the work in a session goes into its task list. The cleanup after an archive removes the progress and the history of the work from the lines that the session added. The notes that you have now do not change: edit them to remove the old status sections. See [Notes](doc/sessions.md#notes).
+- **The guidance about background jobs is in the system prompt.** The descriptions of the `shell` and `job_status` tools and the results of a started or moved job are shorter. The system prompt tells the model to wait with `job_wait`, not with `sleep`. A message about an ended job also lists the jobs that still run.
 
 ## 0.12.0
 

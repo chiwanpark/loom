@@ -3,6 +3,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use loom_config::AGENTS_MD;
 use loom_tools::ToolSpec;
+use loom_tools::jobs::JOB_WAIT_TOOL;
 
 use crate::environment::EnvSnapshot;
 use crate::notes::NOTES_READ_TOOL;
@@ -25,6 +26,17 @@ pub const COMMENTS_SECTION: &str = "\
 # Comments
 
 Do not add comments to code unless the user asks for them. The edit and write tools check each change for new comments. You may change existing comments and add lines next to them, and you may add tool directives such as `eslint-disable`.";
+
+pub const JOBS_SECTION: &str = "\
+# Background jobs
+
+A shell command can run in the background as a job, so the user can send you requests while it runs.
+- Set `background` at the start for a command that can take long or does not end, such as a build, a test run, a data generation, or a server. Do not end a command with `&`.
+- While a job runs, go on with work that does not need its result.
+- When your next step needs the result of a job, call `job_wait`. Do not wait with `sleep`, and do not call `job_status` again and again.
+- `job_wait` stops early when the user sends a steering message or when another job ends. Then answer the message or read the report, and call `job_wait` again if you still need the result.
+- When a job ends and you do not wait for it, you get a message with its report. If your turn ended, this message starts a new turn.
+- Use `job_status` to look at a job and `job_stop` to stop it.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SystemPrompt {
@@ -112,6 +124,9 @@ pub async fn build_system_prompt(inputs: &PromptInputs<'_>) -> SystemPrompt {
             .any(|tool| tool.name == "edit" || tool.name == "write")
     {
         sections.push(COMMENTS_SECTION.to_owned());
+    }
+    if inputs.tools.iter().any(|tool| tool.name == JOB_WAIT_TOOL) {
+        sections.push(JOBS_SECTION.to_owned());
     }
     if let Some(environment) = inputs.environment {
         warnings.extend(environment.warnings.iter().cloned());
@@ -308,7 +323,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn explains_the_comment_guard_when_it_is_on() {
+    async fn explains_the_comment_guard_and_jobs_when_they_apply() {
         let dir = tempfile::tempdir().unwrap();
         let missing = dir.path().join("missing.md");
         let prompt = |tools: Vec<ToolSpec>, comment_guard| {
@@ -342,6 +357,16 @@ mod tests {
                 .contains("# Comments")
         );
         assert!(!prompt(tools(), true).await.contains("# Comments"));
+        assert!(
+            prompt(vec![tool("shell"), tool(JOB_WAIT_TOOL)], false)
+                .await
+                .contains(JOBS_SECTION)
+        );
+        assert!(
+            !prompt(vec![tool("shell")], false)
+                .await
+                .contains("# Background jobs")
+        );
     }
 
     #[test]

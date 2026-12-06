@@ -159,6 +159,7 @@ pub fn session_state(name: &str) -> SessionState {
         "thinking" => SessionState::Thinking,
         "running_tool" => SessionState::RunningTool,
         "waiting_approval" => SessionState::WaitingApproval,
+        "waiting_for_job" => SessionState::WaitingForJob,
         "responding" => SessionState::Responding,
         "completed" => SessionState::Completed,
         _ => SessionState::Idle,

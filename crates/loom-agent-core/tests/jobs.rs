@@ -5,7 +5,7 @@ use std::time::Duration;
 use common::{Harness, Script, calls, collect_until, run_turn, test_config, text};
 use loom_config::PolicyAction;
 use loom_llm::{InputContent, Message};
-use loom_proto::{JobState, SessionEvent, TurnOutcome};
+use loom_proto::{Delivery, JobState, SessionEvent, SessionState, TurnOutcome};
 use loom_tools::jobs::{JOB_NOTICE_PREFIX, JOB_REMINDER_PREFIX};
 use serde_json::json;
 
@@ -100,6 +100,100 @@ async fn a_job_that_ends_during_a_turn_is_told_at_the_next_step() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(h.provider.requests().len(), 3);
     assert!(!session.is_busy());
+}
+
+#[tokio::test]
+async fn job_wait_returns_the_report_and_no_notice_follows() {
+    let h = Harness::new(
+        test_config(PolicyAction::Allow),
+        vec![
+            background("c1", "sleep 2.5; echo built"),
+            calls(&[("c2", "job_wait", json!({"id": 1}))]),
+            text("built"),
+        ],
+    );
+    let session = h.agent.create_session(None).unwrap();
+    let mut sub = session.subscribe(None);
+    let events = run_turn(&session, &mut sub, "build it").await;
+    assert_eq!(common::outcome(&events), Some(TurnOutcome::Completed));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        SessionEvent::StateChanged {
+            state: SessionState::WaitingForJob
+        }
+    )));
+    assert!(finished(&events).is_empty());
+    let requests = h.provider.requests();
+    assert_eq!(requests.len(), 3);
+    let Some(Message::ToolResult { content, .. }) = requests[2].messages.last() else {
+        panic!("the last message is not the result of job_wait");
+    };
+    let InputContent::Text { text: report } = &content[0] else {
+        panic!("the result is not text");
+    };
+    assert!(report.contains("exit code 0"), "{report}");
+    assert!(report.contains("built"), "{report}");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(h.provider.requests().len(), 3);
+}
+
+#[tokio::test]
+async fn a_steering_message_stops_job_wait_and_a_queued_one_does_not() {
+    let h = Harness::new(
+        test_config(PolicyAction::Allow),
+        vec![
+            background("c1", "sleep 30"),
+            calls(&[("c2", "job_wait", json!({"id": 1}))]),
+            text("an answer"),
+            text("the queued answer"),
+        ],
+    );
+    let session = h.agent.create_session(None).unwrap();
+    let mut sub = session.subscribe(None);
+    session
+        .send_prompt(vec![loom_proto::ContentPart::text("generate")])
+        .unwrap();
+    collect_until(&mut sub, |e| {
+        matches!(
+            e,
+            SessionEvent::StateChanged {
+                state: SessionState::WaitingForJob
+            }
+        )
+    })
+    .await;
+    session
+        .send_message(
+            vec![loom_proto::ContentPart::text("later")],
+            Delivery::Queue,
+        )
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(h.provider.requests().len(), 2);
+    session
+        .send_message(
+            vec![loom_proto::ContentPart::text("how far?")],
+            Delivery::Steer,
+        )
+        .unwrap();
+    let events = until_finished(&mut sub).await;
+    assert_eq!(common::outcome(&events), Some(TurnOutcome::Completed));
+    let requests = h.provider.requests();
+    let messages = &requests[2].messages;
+    let Message::ToolResult { content, .. } = &messages[messages.len() - 2] else {
+        panic!("the result of job_wait is not before the message");
+    };
+    let InputContent::Text { text: result } = &content[0] else {
+        panic!("the result is not text");
+    };
+    assert!(
+        result.starts_with("Stopped waiting: the user sent a message."),
+        "{result}"
+    );
+    assert!(result.contains("Job 1 still runs"), "{result}");
+    assert_eq!(last_user_text(messages), "how far?");
+    assert_eq!(session.running_jobs(), 1);
+    h.agent.shutdown().await;
 }
 
 #[tokio::test]

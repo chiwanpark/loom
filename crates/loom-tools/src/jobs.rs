@@ -27,6 +27,7 @@ use crate::vtext::PlainText;
 
 pub const JOB_STATUS_TOOL: &str = "job_status";
 pub const JOB_STOP_TOOL: &str = "job_stop";
+pub const JOB_WAIT_TOOL: &str = "job_wait";
 
 const INDEX_FILE: &str = "jobs.json";
 const KEEP_ENDED: usize = 100;
@@ -34,13 +35,17 @@ const STOP_GRACE: Duration = Duration::from_secs(3);
 const DRAIN_GRACE: Duration = Duration::from_millis(500);
 const READ_BUFFER_BYTES: usize = 8192;
 const DEFAULT_STATUS_LINES: usize = 50;
+const STATUS_LIMITS: Limits = Limits {
+    max_lines: DEFAULT_STATUS_LINES,
+    max_bytes: crate::truncate::DEFAULT_MAX_BYTES,
+};
 pub const NOTICE_LIMITS: Limits = Limits {
     max_lines: 20,
     max_bytes: 4096,
 };
 
 pub fn is_job_tool(name: &str) -> bool {
-    name == JOB_STATUS_TOOL || name == JOB_STOP_TOOL
+    name == JOB_STATUS_TOOL || name == JOB_STOP_TOOL || name == JOB_WAIT_TOOL
 }
 
 pub struct JobSpawn {
@@ -264,6 +269,28 @@ impl std::fmt::Debug for Jobs {
 pub struct JobScope {
     pub jobs: Jobs,
     pub session: SessionId,
+    pub steering: Option<watch::Receiver<bool>>,
+}
+
+impl JobScope {
+    pub fn new(jobs: Jobs, session: SessionId) -> Self {
+        Self {
+            jobs,
+            session,
+            steering: None,
+        }
+    }
+
+    pub fn with_steering(mut self, steering: watch::Receiver<bool>) -> Self {
+        self.steering = Some(steering);
+        self
+    }
+
+    fn steered(&self) -> bool {
+        self.steering
+            .as_ref()
+            .is_some_and(|steering| *steering.borrow())
+    }
 }
 
 struct Inner {
@@ -576,7 +603,6 @@ impl Jobs {
         self.prune(&mut state);
         self.save(&state);
         drop(state);
-        self.changed();
         if notify {
             let on_end = self
                 .inner
@@ -588,6 +614,7 @@ impl Jobs {
                 on_end(&info);
             }
         }
+        self.changed();
     }
 
     pub fn get(&self, id: JobId) -> Option<JobInfo> {
@@ -610,6 +637,24 @@ impl Jobs {
             .values()
             .filter(|job| job.info.is_running() && job.info.session == *session)
             .count()
+    }
+
+    pub fn ended_unreported(&self, session: &SessionId) -> Vec<JobId> {
+        self.lock()
+            .jobs
+            .values()
+            .filter(|job| {
+                job.info.session == *session
+                    && !job.info.is_running()
+                    && !job.reported
+                    && !job.forget
+            })
+            .map(|job| job.info.id)
+            .collect()
+    }
+
+    fn ended_signal(&self, id: JobId) -> Option<CancellationToken> {
+        self.lock().jobs.get(&id).map(|job| job.done.clone())
     }
 
     pub fn claim(&self, id: JobId) -> Option<JobInfo> {
@@ -939,12 +984,25 @@ pub fn job_report(info: &JobInfo, output: &str) -> String {
     text
 }
 
-pub fn job_notice(reports: &[String]) -> String {
+pub fn job_list(ids: &[JobId]) -> String {
+    let names: Vec<String> = ids.iter().map(ToString::to_string).collect();
+    match names.as_slice() {
+        [] => String::new(),
+        [one] => format!("job {one}"),
+        [first, second] => format!("jobs {first} and {second}"),
+        [rest @ .., last] => format!("jobs {}, and {last}", rest.join(", ")),
+    }
+}
+
+pub fn job_notice(reports: &[String], running: &[JobId]) -> String {
     let mut text = String::from(JOB_NOTICE_PREFIX);
     text.push_str(" The user did not write this message.\n");
     for report in reports {
         text.push('\n');
         text.push_str(report);
+    }
+    if !running.is_empty() {
+        text.push_str(&format!("\nStill running: {}.\n", job_list(running)));
     }
     text
 }
@@ -996,7 +1054,7 @@ impl Tool for JobStatusTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: JOB_STATUS_TOOL.into(),
-            description: "Show the background jobs of this session, or one job with the end of its output. It returns at once and does not wait for a job. You hear when a job ends without this tool, so use it only to look at a job that still runs, for example when the user asks about it. Do not call it again and again to wait for a job.".into(),
+            description: "Show the background jobs of this session, or one job with the end of its output. It returns at once and does not wait for a job.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -1058,6 +1116,113 @@ impl Tool for JobStatusTool {
         );
         Ok(ToolOutput {
             content: job_report(&info, &output),
+            is_error: false,
+            details: ToolDetails::Job { id: Some(id) },
+            images: Vec::new(),
+        })
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct JobWaitTool;
+
+#[derive(Debug, Deserialize)]
+struct WaitArgs {
+    #[serde(deserialize_with = "lenient_u64")]
+    id: u64,
+}
+
+async fn steered(steering: &mut Option<watch::Receiver<bool>>) {
+    if let Some(steering) = steering
+        && steering.wait_for(|steered| *steered).await.is_ok()
+    {
+        return;
+    }
+    std::future::pending::<()>().await;
+}
+
+fn stopped_waiting(id: JobId, steered: bool, ended: &[JobId]) -> String {
+    let mut reasons = Vec::new();
+    if steered {
+        reasons.push("the user sent a message".to_string());
+    }
+    if !ended.is_empty() {
+        reasons.push(format!("{} ended", job_list(ended)));
+    }
+    let next = match (steered, ended.len()) {
+        (true, 0) => "The message comes",
+        (false, 1) => "Its report comes",
+        (false, _) => "Their reports come",
+        (true, _) => "The message and the reports come",
+    };
+    format!(
+        "Stopped waiting: {}. {next} after this result. Job {id} still runs, so its result is not available yet. Call {JOB_WAIT_TOOL} again when you need it.",
+        reasons.join(", and ")
+    )
+}
+
+#[async_trait]
+impl Tool for JobWaitTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: JOB_WAIT_TOOL.into(),
+            description: "Wait until a background job of this session ends, and return its report. The wait stops early when the user sends a steering message or when another job of this session ends.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "integer",
+                        "description": "The job to wait for"
+                    }
+                },
+                "required": ["id"]
+            }),
+        }
+    }
+
+    fn risk(&self, _args: &Value) -> Risk {
+        Risk::ReadOnly
+    }
+
+    async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolOutput> {
+        let args: WaitArgs = crate::tool::parse_args(args)?;
+        let scope = scope(ctx)?;
+        let id = args.id;
+        let missing = || ToolError::failed(format!("this session has no job {id}"));
+        scope
+            .jobs
+            .get(id)
+            .filter(|job| job.session == scope.session)
+            .ok_or_else(missing)?;
+        let done = scope.jobs.ended_signal(id).ok_or_else(missing)?;
+        let mut changes = scope.jobs.subscribe();
+        let mut steering = scope.steering.clone();
+        let content = loop {
+            if done.is_cancelled() {
+                let info = scope.jobs.get(id).ok_or_else(missing)?;
+                scope.jobs.claim(id);
+                let output = scope.jobs.tail(id, STATUS_LIMITS);
+                break job_report(&info, &output);
+            }
+            let steered_now = scope.steered();
+            let ended: Vec<JobId> = scope
+                .jobs
+                .ended_unreported(&scope.session)
+                .into_iter()
+                .filter(|&other| other != id)
+                .collect();
+            if steered_now || !ended.is_empty() {
+                break stopped_waiting(id, steered_now, &ended);
+            }
+            tokio::select! {
+                _ = done.cancelled() => {}
+                _ = steered(&mut steering) => {}
+                _ = changes.changed() => {}
+                _ = ctx.cancel.cancelled() => return Err(ToolError::Cancelled),
+            }
+        };
+        Ok(ToolOutput {
+            content,
             is_error: false,
             details: ToolDetails::Job { id: Some(id) },
             images: Vec::new(),
@@ -1290,10 +1455,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let workspace = Arc::new(Workspace::new(dir.path()).unwrap());
         let jobs = Jobs::temporary().unwrap();
-        let ctx = ToolContext::new(workspace).with_jobs(JobScope {
-            jobs: jobs.clone(),
-            session: session("a"),
-        });
+        let ctx = ToolContext::new(workspace).with_jobs(JobScope::new(jobs.clone(), session("a")));
         let tool = crate::ShellTool::new(crate::ShellConfig {
             background: Some(crate::BackgroundConfig {
                 startup_wait: Duration::from_millis(1500),
@@ -1330,10 +1492,9 @@ mod tests {
             "{}",
             status.content
         );
-        let other = ctx.clone().with_jobs(JobScope {
-            jobs: jobs.clone(),
-            session: session("b"),
-        });
+        let other = ctx
+            .clone()
+            .with_jobs(JobScope::new(jobs.clone(), session("b")));
         assert!(JobStopTool.call(&other, json!({"id": 2})).await.is_err());
         let stopped = JobStopTool.call(&ctx, json!({"id": "2"})).await.unwrap();
         assert!(stopped.content.contains("stopped"), "{}", stopped.content);
@@ -1369,10 +1530,7 @@ mod tests {
                 redactor: Redactor::new([("TOKEN", "secret-value-123")]),
                 ..Default::default()
             }))
-            .with_jobs(JobScope {
-                jobs: jobs.clone(),
-                session: session("a"),
-            })
+            .with_jobs(JobScope::new(jobs.clone(), session("a")))
     }
 
     #[tokio::test]
@@ -1442,5 +1600,91 @@ mod tests {
         .await
         .unwrap();
         assert!(output.content.ends_with("[Command timed out after 1s]"));
+    }
+
+    #[tokio::test]
+    async fn job_wait_returns_the_report_of_its_job_when_it_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let jobs = Jobs::temporary().unwrap();
+        let count = counter(&jobs);
+        let ctx = jobs_context(dir.path(), &jobs);
+        let job = jobs
+            .start(spawn(dir.path(), "a", "sleep 0.5; echo done"))
+            .unwrap();
+        let output = JobWaitTool.call(&ctx, json!({"id": job.id})).await.unwrap();
+        assert!(!output.is_error);
+        assert!(output.content.contains("exit code 0"), "{}", output.content);
+        assert!(output.content.contains("done"), "{}", output.content);
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        assert!(jobs.claim(job.id).is_none());
+        let again = JobWaitTool.call(&ctx, json!({"id": job.id})).await.unwrap();
+        assert!(again.content.contains("done"), "{}", again.content);
+        let other = jobs.start(spawn(dir.path(), "b", "true")).unwrap();
+        assert!(
+            JobWaitTool
+                .call(&ctx, json!({"id": other.id}))
+                .await
+                .is_err()
+        );
+        assert!(JobWaitTool.call(&ctx, json!({"id": 99})).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn job_wait_stops_for_a_steering_message_another_job_or_a_cancel() {
+        let dir = tempfile::tempdir().unwrap();
+        let jobs = Jobs::temporary().unwrap();
+        let (steer, steering) = watch::channel(false);
+        let mut ctx = jobs_context(dir.path(), &jobs);
+        ctx.jobs = ctx.jobs.map(|scope| scope.with_steering(steering));
+        let long = jobs.start(spawn(dir.path(), "a", "sleep 30")).unwrap();
+        let wait = JobWaitTool.call(&ctx, json!({"id": long.id}));
+        let steer_later = async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            steer.send_replace(true);
+        };
+        let (output, ()) = tokio::join!(wait, steer_later);
+        let output = output.unwrap();
+        assert_eq!(
+            output.content,
+            format!(
+                "Stopped waiting: the user sent a message. The message comes after this result. Job {} still runs, so its result is not available yet. Call job_wait again when you need it.",
+                long.id
+            )
+        );
+        steer.send_replace(false);
+
+        let short = jobs.start(spawn(dir.path(), "a", "sleep 0.3")).unwrap();
+        let output = JobWaitTool
+            .call(&ctx, json!({"id": long.id}))
+            .await
+            .unwrap();
+        assert!(
+            output.content.starts_with(&format!(
+                "Stopped waiting: job {} ended. Its report comes after this result. Job {} still runs",
+                short.id, long.id
+            )),
+            "{}",
+            output.content
+        );
+        assert!(jobs.get(long.id).unwrap().is_running());
+        jobs.claim(short.id);
+
+        let cancel = CancellationToken::new();
+        let cancelled = ctx.clone().with_cancel(cancel.clone());
+        cancel.cancel();
+        let output = JobWaitTool.call(&cancelled, json!({"id": long.id})).await;
+        assert!(matches!(output, Err(ToolError::Cancelled)));
+        jobs.stop(long.id, None).unwrap();
+    }
+
+    #[test]
+    fn job_lists_read_as_english() {
+        assert_eq!(job_list(&[3]), "job 3");
+        assert_eq!(job_list(&[3, 5]), "jobs 3 and 5");
+        assert_eq!(job_list(&[3, 5, 7]), "jobs 3, 5, and 7");
+        assert_eq!(
+            stopped_waiting(3, true, &[5, 7]),
+            "Stopped waiting: the user sent a message, and jobs 5 and 7 ended. The message and the reports come after this result. Job 3 still runs, so its result is not available yet. Call job_wait again when you need it."
+        );
     }
 }

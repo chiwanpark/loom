@@ -35,6 +35,7 @@ mod tests {
             SessionState::WaitingApproval,
             SessionState::Responding,
             SessionState::Completed,
+            SessionState::WaitingForJob,
         ];
         for (position, state) in states.into_iter().enumerate() {
             assert_eq!(encode(&state).unwrap(), vec![position as u8], "{state:?}");

@@ -29,7 +29,7 @@ policy:
     action: deny
 ```
 
-The agent allows the notes, tasks, `skill`, `job_status`, and `job_stop` tools, unless a rule tells otherwise. A `shell` call that starts a [background job](sessions.md#background-jobs) gets the same rules as other shell calls.
+The agent allows the notes, tasks, `skill`, `job_status`, `job_wait`, and `job_stop` tools, unless a rule tells otherwise. A `shell` call that starts a [background job](sessions.md#background-jobs) gets the same rules as other shell calls.
 
 Rules can also use `allow_harmful`, for example to allow `git push --force` in a workspace.
 

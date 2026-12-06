@@ -161,6 +161,7 @@ pub enum SessionState {
     /// client marks it seen with [`crate::Command::MarkSessionSeen`], which
     /// makes it idle; the next turn also ends this state.
     Completed,
+    WaitingForJob,
 }
 
 impl SessionState {

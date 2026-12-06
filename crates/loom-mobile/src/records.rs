@@ -66,6 +66,7 @@ pub enum SessionStatus {
     RunningTool,
     WaitingApproval,
     Completed,
+    WaitingForJob,
 }
 
 impl From<SessionState> for SessionStatus {
@@ -77,6 +78,7 @@ impl From<SessionState> for SessionStatus {
             SessionState::RunningTool => Self::RunningTool,
             SessionState::WaitingApproval => Self::WaitingApproval,
             SessionState::Completed => Self::Completed,
+            SessionState::WaitingForJob => Self::WaitingForJob,
         }
     }
 }
@@ -347,9 +349,16 @@ pub enum Activity {
     /// The model streams its answer: text or tool calls.
     Responding,
     /// Tool calls are running.
-    RunningTools { count: u32 },
+    RunningTools {
+        count: u32,
+    },
     /// Tool calls wait for the user's approval.
-    WaitingApproval { count: u32 },
+    WaitingApproval {
+        count: u32,
+    },
+    WaitingForJob {
+        job: Option<u64>,
+    },
 }
 
 impl From<conversation::Activity> for Activity {
@@ -364,6 +373,7 @@ impl From<conversation::Activity> for Activity {
             A::WaitingApproval(count) => Self::WaitingApproval {
                 count: count as u32,
             },
+            A::WaitingForJob(job) => Self::WaitingForJob { job },
         }
     }
 }

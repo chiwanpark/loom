@@ -16,9 +16,10 @@ impl Activity {
     pub fn of(state: SessionState) -> Self {
         match state {
             SessionState::WaitingApproval => Self::NeedsApproval,
-            SessionState::Thinking | SessionState::Responding | SessionState::RunningTool => {
-                Self::Working
-            }
+            SessionState::Thinking
+            | SessionState::Responding
+            | SessionState::RunningTool
+            | SessionState::WaitingForJob => Self::Working,
             SessionState::Completed => Self::Completed,
             SessionState::Idle => Self::Idle,
         }
