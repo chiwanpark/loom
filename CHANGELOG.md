@@ -2,6 +2,12 @@
 
 All notable changes to Loom are listed here, newest first. Versions follow [Semantic Versioning](https://semver.org). While Loom is on 0.x, a minor version may include breaking changes.
 
+## Unreleased
+
+### Fixes
+
+- **Changes of a SHA-256 repository without commits.** In a Git repository that uses SHA-256 object IDs and has no commits yet, the **Changes** panel showed an error. Now it shows the changes of the repository, as for a SHA-1 repository.
+
 ## 0.13.0
 
 ### Upgrade notes

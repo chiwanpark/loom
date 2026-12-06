@@ -206,6 +206,24 @@ async fn handles_repositories_without_commits_and_plain_directories() {
 }
 
 #[tokio::test]
+async fn handles_sha256_repositories_without_commits() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    run(root, &["init", "-q", "--object-format=sha256"]);
+    write(root, "staged.txt", "s\n");
+    run(root, &["add", "staged.txt"]);
+    let found = changes(root, CommitBase::default()).await.unwrap();
+    let summary: Vec<_> = found
+        .files
+        .iter()
+        .map(|f| (f.path.as_str(), f.status))
+        .collect();
+    assert_eq!(summary, vec![("staged.txt", ChangeStatus::Added)]);
+    let diff = file_diff(root, "staged.txt", None, None).await.unwrap();
+    assert!(diff.diff.contains("+s"), "{}", diff.diff);
+}
+
+#[tokio::test]
 async fn lists_the_changes_of_repositories_in_directories() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
