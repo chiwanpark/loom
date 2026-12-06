@@ -68,7 +68,11 @@ sealed interface Screen {
 
     data class NewWorkspace(override val host: String) : Screen, OracleScreen
 
-    data class CodespaceProgress(override val host: String, val codespace: String) : Screen, OracleScreen
+    data class CodespaceProgress(
+        override val host: String,
+        val codespace: String,
+        val warnings: List<String> = emptyList(),
+    ) : Screen, OracleScreen
 }
 
 /** The screens the user went through, the current one last. */

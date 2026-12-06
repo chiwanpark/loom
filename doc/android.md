@@ -83,11 +83,11 @@ The menu of the start screen has **Oracles** and **Font**.
 2. Select the preset. The screen starts with the defaults of the workspace. For a value that the workspace does not set, it uses the value of the last codespace of the workspace. Each codespace needs a preset. The screen shows the host of the workspace and the model accounts of the preset.
 3. Set the CPU limit and the memory limit, for example `4 GiB`.
 4. Under **Repositories**, select the repositories to clone. Each repository of the workspace has a check box, and all are selected at first. Clear the check box of a repository that the codespace does not need. Select one repository or more. A cleared repository hides its fields.
-5. Optional: for each repository, type the **Base branch** and the **Branch**, for example `main` and `feature/login`. The agent makes the branch from the base branch. An empty **Base branch** uses the base branch of the workspace, or the default branch of the repository. An empty **Branch** uses `loom/<codespace>`. Two open codespaces of a workspace cannot use the same branch in the same repository.
+5. Optional: for each repository, type the **Base branch** and the **Branch**, for example `main` and `feature/login`. The agent makes the branch from the base branch. An empty **Base branch** uses the base branch of the workspace, or the default branch of the repository. An empty **Branch** uses `loom/<codespace>`. A repository of a Git provider that has no branches, such as a new empty repository, uses its base branch instead, and the progress screen shows a warning that the branch changed. See [Empty repositories](oracle.md#empty-repositories). Two open codespaces of a workspace cannot use the same branch in the same repository.
 6. Optional: type the first message and select its model.
 7. Press **Create**.
 
-A progress screen shows the steps of the start. When the codespace is ready, press **Open**.
+A progress screen shows the warnings of the oracle and the steps of the start. When the codespace is ready, press **Open**.
 
 ### New workspace
 

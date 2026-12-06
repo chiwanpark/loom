@@ -64,6 +64,26 @@ async fn has_ref(dir: &Path, reference: &str) -> bool {
     .is_ok_and(|output| output.status.success())
 }
 
+async fn current_branch(dir: &Path) -> anyhow::Result<String> {
+    let args = ["symbolic-ref", "--quiet", "--short", "HEAD"];
+    let output = git_output_within(&args, Some(dir), STATUS_TIMEOUT).await?;
+    if output.status.success() {
+        return Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned());
+    }
+    if output.status.code() == Some(1) {
+        return Ok("HEAD".to_owned());
+    }
+    bail!(
+        "git {} failed: {}",
+        args.join(" "),
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+}
+
+async fn has_commits(dir: &Path) -> bool {
+    has_ref(dir, "HEAD^{commit}").await
+}
+
 async fn count(dir: &Path, args: &[&str]) -> anyhow::Result<u32> {
     let text = git(dir, args, STATUS_TIMEOUT).await?;
     text.parse()
@@ -167,7 +187,7 @@ impl CodespaceRepositories {
         if !path.join(".git").exists() {
             bail!("the clone is missing");
         }
-        status.branch = git(path, &["rev-parse", "--abbrev-ref", "HEAD"], STATUS_TIMEOUT).await?;
+        status.branch = current_branch(path).await?;
         let changes = git(
             path,
             &["status", "--porcelain=v1", "--untracked-files=all"],
@@ -177,6 +197,9 @@ impl CodespaceRepositories {
         status.changed_files =
             u32::try_from(changes.lines().filter(|l| !l.is_empty()).count()).unwrap_or(u32::MAX);
         status.base_branch = self.base(clone).await;
+        if !has_commits(path).await {
+            return Ok(());
+        }
         if let Some(base) = &status.base_branch {
             let reference = format!("refs/remotes/origin/{base}");
             if has_ref(path, &reference).await {
@@ -248,9 +271,12 @@ impl CodespaceRepositories {
                 .await?;
             }
         }
-        let branch = git(path, &["rev-parse", "--abbrev-ref", "HEAD"], STATUS_TIMEOUT).await?;
+        let branch = current_branch(path).await?;
         if branch == "HEAD" {
             bail!("the clone is not on a branch");
+        }
+        if !has_commits(path).await {
+            return Ok(());
         }
         let unpushed = count(
             path,

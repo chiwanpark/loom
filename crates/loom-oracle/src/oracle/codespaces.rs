@@ -4,12 +4,12 @@ use std::time::Duration;
 
 use loom_crypto::decode_key;
 use loom_oracle_proto::{
-    AgentAddress, Bootstrap, Bundle, CONNECTION_RELAY, CONNECTION_SSH, Codespace, CodespaceState,
-    CreateInstance, DEFAULT_CPUS, DEFAULT_MEMORY_MIB, DeviceKey, Environment, ErrorCode, Event,
-    FirstMessage, Host, HostCall, HostChecks, HostEnvironment, HostReport, InstanceEnvironment,
-    InstanceReport, NamedEnvironment, OracleError, PrebuildImage, PrebuildResult, Reply,
-    Repository, Role, ServerMessage, VolumeKind, VolumeUsage, VolumeUsages, Workspace,
-    WorkspaceAccess, WorkspaceDefaults, WorkspaceResult, WorkspaceVolume, valid_name,
+    AgentAddress, Bootstrap, Bundle, CONNECTION_RELAY, CONNECTION_SSH, Codespace, CodespaceResult,
+    CodespaceState, CreateInstance, DEFAULT_CPUS, DEFAULT_MEMORY_MIB, DeviceKey, Environment,
+    ErrorCode, Event, FirstMessage, Host, HostCall, HostChecks, HostEnvironment, HostReport,
+    InstanceEnvironment, InstanceReport, NamedEnvironment, OracleError, PrebuildImage,
+    PrebuildResult, Reply, Repository, Role, ServerMessage, VolumeKind, VolumeUsage, VolumeUsages,
+    Workspace, WorkspaceAccess, WorkspaceDefaults, WorkspaceResult, WorkspaceVolume, valid_name,
     valid_ssh_destination,
 };
 use loom_proto::relay::HostId;
@@ -995,7 +995,7 @@ impl Oracle {
         self: &Arc<Self>,
         args: NewCodespaceArgs,
         by: Option<u64>,
-    ) -> Result<Codespace, OracleError> {
+    ) -> Result<CodespaceResult, OracleError> {
         let NewCodespaceArgs {
             workspace,
             preset,
@@ -1060,6 +1060,7 @@ impl Oracle {
         check_limits(&host, Some(cpus), Some(memory_mib))?;
         self.check_host(&host, &repositories, &workspace.volumes, true)
             .await?;
+        let empty_bases = self.empty_repository_bases(&repositories).await?;
         let volumes = self.instance_volumes(host.peer.id, &host.peer.label, &workspace.volumes)?;
         let guard = self
             .codespace_lock
@@ -1071,13 +1072,33 @@ impl Oracle {
             id = new_codespace_id();
         }
         let branch = branch.unwrap_or_else(|| format!("loom/{id}"));
+        let mut warnings = Vec::new();
         let repositories: Vec<Repository> = repositories
             .into_iter()
-            .map(|repository| Repository {
-                branch: Some(repository.branch.unwrap_or_else(|| branch.clone())),
-                ..repository
+            .zip(empty_bases)
+            .map(|(repository, empty_base)| {
+                let planned = repository.branch.clone().unwrap_or_else(|| branch.clone());
+                let chosen = match empty_base {
+                    Some(base) if base != planned => {
+                        warnings.push(format!(
+                            "{} has no branches yet, so the codespace uses the branch {base} instead of {planned}",
+                            repository.directory.as_deref().unwrap_or(&repository.url)
+                        ));
+                        base
+                    }
+                    _ => planned,
+                };
+                Repository {
+                    branch: Some(chosen),
+                    ..repository
+                }
             })
             .collect();
+        let branch = if warnings.is_empty() {
+            branch
+        } else {
+            super::git::shared_branch(&repositories).unwrap_or(branch)
+        };
         for other in self.store.codespaces()? {
             if other.workspace != workspace.id || other.state == CodespaceState::Closed {
                 continue;
@@ -1178,7 +1199,10 @@ impl Oracle {
         };
         self.volume_hosts_changed(host.peer.id, name, &call.volumes);
         tokio::spawn(self.clone().provision(row, call));
-        Ok(created)
+        Ok(CodespaceResult {
+            codespace: created,
+            warnings,
+        })
     }
 
     async fn provision(self: Arc<Self>, row: CodespaceRow, call: CreateInstance) {

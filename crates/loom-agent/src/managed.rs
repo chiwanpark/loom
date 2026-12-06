@@ -23,7 +23,9 @@ use crate::codespace_agent::{
     OracleArchive, OracleCredentials, PresetPaths, SECRET_FILES_LIST, SECRETS_FILE, first_wait,
     report_activity, report_sessions, start_first_message, write_preset,
 };
-use crate::codespace_git::{GitPaths, ManagedClone, apply_all, serve_credentials};
+use crate::codespace_git::{
+    GitPaths, ManagedClone, apply_all, git_output_within, serve_credentials,
+};
 use crate::codespace_notes::{OracleNotes, save_for_oracle};
 use crate::codespace_repos::{CodespaceRepositories, RepositoryClone};
 use crate::codespace_setup::{SETUP_TIMEOUT, SetupClone, SetupContext, SetupProgress, run_setup};
@@ -309,6 +311,37 @@ pub fn layout(workspaces_root: &Path, bundle: &Bundle) -> anyhow::Result<Layout>
     Ok(Layout { root, clones })
 }
 
+async fn has_branches(url: &str) -> anyhow::Result<bool> {
+    let output = git_output_within(&["ls-remote", "--heads", "--", url], None, GIT_TIMEOUT).await?;
+    if !output.status.success() {
+        bail!(
+            "git ls-remote failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(!output.stdout.is_empty())
+}
+
+async fn clone_into(url: &str, base_branch: Option<&str>, partial: &Path) -> anyhow::Result<()> {
+    let partial_text = partial.to_string_lossy().into_owned();
+    let mut args = vec!["clone", "--quiet"];
+    if let Some(branch) = base_branch {
+        args.extend(["--branch", branch]);
+    }
+    args.extend(["--", url, &partial_text]);
+    let Err(err) = git(&args, None).await else {
+        return Ok(());
+    };
+    if base_branch.is_none() || has_branches(url).await.unwrap_or(true) {
+        return Err(err);
+    }
+    if partial.exists() {
+        std::fs::remove_dir_all(partial)
+            .with_context(|| format!("cannot remove {}", partial.display()))?;
+    }
+    git(&["clone", "--quiet", "--", url, &partial_text], None).await
+}
+
 async fn prepare_clone(planned: &PlannedClone) -> anyhow::Result<()> {
     let path = &planned.clone.path;
     if path.join(".git").exists() {
@@ -328,13 +361,7 @@ async fn prepare_clone(planned: &PlannedClone) -> anyhow::Result<()> {
         std::fs::remove_dir_all(&partial)
             .with_context(|| format!("cannot remove {}", partial.display()))?;
     }
-    let partial_text = partial.to_string_lossy().into_owned();
-    let mut args = vec!["clone", "--quiet"];
-    if let Some(branch) = &planned.base_branch {
-        args.extend(["--branch", branch]);
-    }
-    args.extend(["--", &planned.url, &partial_text]);
-    git(&args, None)
+    clone_into(&planned.url, planned.base_branch.as_deref(), &partial)
         .await
         .with_context(|| format!("cannot clone {}", planned.url))?;
     git(
@@ -902,6 +929,54 @@ mod tests {
         missing.repositories[0].directory = Some("other".into());
         missing.repositories[0].url = dir.path().join("nothing").to_string_lossy().into_owned();
         let planned = layout(&root, &missing).unwrap();
+        let err = prepare_clones(&planned).await.unwrap_err();
+        assert!(format!("{err:#}").contains("git clone failed"), "{err:#}");
+        assert!(!root.join("other").exists());
+    }
+
+    #[tokio::test]
+    async fn an_empty_repository_is_a_clone_on_the_branch_of_the_codespace() {
+        let dir = tempfile::tempdir().unwrap();
+        let origin = dir.path().join("origin.git");
+        std::fs::create_dir_all(&origin).unwrap();
+        run(&origin, &["init", "--quiet", "--bare", "-b", "main"]).await;
+        let root = dir.path().join("workspaces");
+        let bundle = Bundle {
+            codespace: "c1".into(),
+            workspace: "acme".into(),
+            branch: "loom/c1".into(),
+            repositories: vec![Repository {
+                url: origin.to_string_lossy().into_owned(),
+                provider: None,
+                directory: Some("server".into()),
+                base_branch: Some("main".into()),
+                branch: None,
+            }],
+            devices: Vec::new(),
+            relay_url: "ws://127.0.0.1:1".into(),
+            preset: None,
+            git: Default::default(),
+            agent: Default::default(),
+            notes: None,
+            notes_revision: None,
+        };
+        let planned = layout(&root, &bundle).unwrap();
+        prepare_clones(&planned).await.unwrap();
+        let head = std::fs::read_to_string(root.join("server/.git/HEAD")).unwrap();
+        assert_eq!(head.trim(), "ref: refs/heads/loom/c1");
+
+        let mut other = bundle.clone();
+        other.repositories[0].directory = Some("other".into());
+        other.repositories[0].base_branch = Some("trunk".into());
+        std::fs::write(root.join("server/README.md"), "hi\n").unwrap();
+        run(&root.join("server"), &["add", "README.md"]).await;
+        run(&root.join("server"), &["commit", "--quiet", "-m", "first"]).await;
+        run(
+            &root.join("server"),
+            &["push", "--quiet", "origin", "loom/c1"],
+        )
+        .await;
+        let planned = layout(&root, &other).unwrap();
         let err = prepare_clones(&planned).await.unwrap_err();
         assert!(format!("{err:#}").contains("git clone failed"), "{err:#}");
         assert!(!root.join("other").exists());
