@@ -7,6 +7,7 @@ All notable changes to Loom are listed here, newest first. Versions follow [Sema
 ### Fixes
 
 - **Changes of a SHA-256 repository without commits.** In a Git repository that uses SHA-256 object IDs and has no commits yet, the **Changes** panel showed an error. Now it shows the changes of the repository, as for a SHA-1 repository.
+- **Codespaces with an empty repository.** A codespace did not start when a repository of its workspace had no branches, for example a new empty repository on GitHub. The base branch did not exist, so the clone failed. Now the codespace clones the empty repository. For a repository of a Git provider, the codespace uses the base branch instead of `loom/<codespace>` or the branch that you gave, because on GitHub the first pushed branch becomes the default branch. The desktop client shows a notification and the Android app shows a warning on the progress screen when the branch changes. Until the first commit, the **Repositories** panel shows the branch without an error, and **Push** has nothing to push. Update the oracle and the agents together. See [Empty repositories](doc/oracle.md#empty-repositories).
 
 ## 0.13.0
 

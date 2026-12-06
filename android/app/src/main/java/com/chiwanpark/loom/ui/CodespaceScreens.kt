@@ -557,7 +557,7 @@ fun NewCodespaceScreen(app: LoomApplication, oracle: OracleLink, workspace: Stri
                         model = current.model,
                     ),
                 )
-                app.navigator.replace(Screen.CodespaceProgress(oracle.host, created.id))
+                app.navigator.replace(Screen.CodespaceProgress(oracle.host, created.codespace.id, created.warnings))
             } catch (e: LoomException) {
                 snackbar.showSnackbar(e.userMessage())
             } finally {
@@ -763,7 +763,13 @@ private fun RepositoryChoices(repositories: List<RepositoryDraft>) {
 }
 
 @Composable
-fun CodespaceProgressScreen(app: LoomApplication, loom: Loom, oracle: OracleLink, id: String) {
+fun CodespaceProgressScreen(
+    app: LoomApplication,
+    loom: Loom,
+    oracle: OracleLink,
+    id: String,
+    warnings: List<String> = emptyList(),
+) {
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val codespace = oracle.codespace(id)
@@ -799,6 +805,9 @@ fun CodespaceProgressScreen(app: LoomApplication, loom: Loom, oracle: OracleLink
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            for (warning in warnings) {
+                Text("Warning: $warning.", style = MaterialTheme.typography.bodySmall, color = LoomColors.warning)
+            }
             HorizontalDivider()
             if (steps.isEmpty()) {
                 Text(

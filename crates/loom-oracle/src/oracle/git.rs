@@ -1020,6 +1020,75 @@ impl Oracle {
         ))
     }
 
+    pub(super) async fn empty_repository_bases(
+        self: &Arc<Self>,
+        repositories: &[Repository],
+    ) -> Result<Vec<Option<String>>, OracleError> {
+        let providers = self.repository_providers(repositories)?;
+        let mut bases = Vec::with_capacity(repositories.len());
+        for repository in repositories {
+            let provider = providers
+                .iter()
+                .find(|p| Some(&p.name) == repository.provider.as_ref());
+            let base = match provider {
+                Some(provider) => match self.empty_repository_base(provider, repository).await {
+                    Ok(base) => base,
+                    Err(reason) => {
+                        tracing::warn!(url = %repository.url, %reason, "cannot find whether a repository is empty");
+                        None
+                    }
+                },
+                None => None,
+            };
+            bases.push(base);
+        }
+        Ok(bases)
+    }
+
+    async fn empty_repository_base(
+        self: &Arc<Self>,
+        provider: &ProviderRow,
+        repository: &Repository,
+    ) -> Result<Option<String>, String> {
+        let (owner, name) = provider_path(&provider.web_url, &repository.url)
+            .ok_or("the URL is not a repository of its Git provider")?;
+        let mut last = None;
+        let tokens = self
+            .provider_tokens(provider, &owner, &name)
+            .map_err(|err| err.message)?;
+        for token in tokens {
+            let github = self.github(provider, token);
+            let empty = match github.branches(&owner, &name, 1).await {
+                Ok(page) => page.items.is_empty(),
+                Err(err) if err.status() == Some(409) => true,
+                Err(err) if matches!(err.status(), Some(401 | 403 | 404)) => {
+                    last = Some(err);
+                    continue;
+                }
+                Err(err) => return Err(err.to_string()),
+            };
+            if !empty {
+                return Ok(None);
+            }
+            if let Some(base) = &repository.base_branch {
+                return Ok(Some(base.clone()));
+            }
+            let found = github
+                .repository(&owner, &name)
+                .await
+                .map_err(|err| err.to_string())?;
+            return found
+                .default_branch
+                .filter(|branch| super::valid_branch(branch))
+                .map(Some)
+                .ok_or_else(|| "the Git provider tells no default branch".to_owned());
+        }
+        Err(last.map_or_else(
+            || "the Git provider has no answer".to_owned(),
+            |e| e.to_string(),
+        ))
+    }
+
     fn provider_tokens(
         &self,
         provider: &ProviderRow,

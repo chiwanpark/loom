@@ -762,22 +762,27 @@ impl OracleClient {
     }
 
     pub async fn create_codespace(&self, new: NewCodespace) -> Result<Codespace> {
-        Ok(self
-            .call::<CodespaceResult>(Command::CreateCodespace {
-                workspace: new.workspace,
-                preset: new.preset,
-                cpus: new.cpus,
-                memory_mib: new.memory_mib,
-                base_branch: new.base_branch,
-                base_branches: new.base_branches,
-                branch: new.branch,
-                branches: new.branches,
-                skip_repositories: new.skip_repositories,
-                client_version: new.client_version,
-                first_message: new.first_message,
-            })
-            .await?
-            .codespace)
+        Ok(self.create_codespace_with_warnings(new).await?.codespace)
+    }
+
+    pub async fn create_codespace_with_warnings(
+        &self,
+        new: NewCodespace,
+    ) -> Result<CodespaceResult> {
+        self.call::<CodespaceResult>(Command::CreateCodespace {
+            workspace: new.workspace,
+            preset: new.preset,
+            cpus: new.cpus,
+            memory_mib: new.memory_mib,
+            base_branch: new.base_branch,
+            base_branches: new.base_branches,
+            branch: new.branch,
+            branches: new.branches,
+            skip_repositories: new.skip_repositories,
+            client_version: new.client_version,
+            first_message: new.first_message,
+        })
+        .await
     }
 
     pub async fn close_codespace(&self, id: &str) -> Result<Codespace> {

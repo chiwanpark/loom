@@ -365,9 +365,7 @@ impl Session {
                     client_version,
                     first_message,
                 };
-                ok(CodespaceResult {
-                    codespace: oracle.create_codespace(args, me).await?,
-                })
+                ok(oracle.create_codespace(args, me).await?)
             }),
             Command::SetGitCredential(input) => Box::pin(async move {
                 ok(GitCredentialResult {
@@ -630,12 +628,15 @@ impl Session {
             }),
             Command::CloseCodespace { id } => ok(CodespaceResult {
                 codespace: oracle.close_codespace(&id, me)?,
+                warnings: Vec::new(),
             }),
             Command::StopCodespace { id } => ok(CodespaceResult {
                 codespace: oracle.stop_codespace(&id, me)?,
+                warnings: Vec::new(),
             }),
             Command::ResumeCodespace { id } => ok(CodespaceResult {
                 codespace: oracle.resume_codespace(&id, me)?,
+                warnings: Vec::new(),
             }),
             Command::CodespaceConnections { id, types } => ok(CodespaceConnections {
                 connections: oracle.codespace_connections(&id, &types)?,

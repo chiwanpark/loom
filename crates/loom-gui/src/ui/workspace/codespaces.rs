@@ -382,7 +382,7 @@ impl Workspace {
         };
         let task = read.backend().run(async move {
             client
-                .create_codespace(NewCodespace {
+                .create_codespace_with_warnings(NewCodespace {
                     workspace: request.workspace,
                     preset: Some(request.preset),
                     cpus: Some(request.cpus),
@@ -401,9 +401,12 @@ impl Workspace {
             let result = task.await;
             let _ = this.update_in(cx, |this, window, cx| match result {
                 Some(Ok(created)) => {
-                    let id = created.id.clone();
-                    link.update(cx, |link, cx| link.upsert_codespace(created, cx));
+                    let id = created.codespace.id.clone();
+                    link.update(cx, |link, cx| link.upsert_codespace(created.codespace, cx));
                     this.show_progress(link.clone(), id, window, cx);
+                    for warning in created.warnings {
+                        notify::info(window, cx, format!("Warning: {warning}."));
+                    }
                 }
                 Some(Err(err)) => notify::error(window, cx, err.to_string()),
                 None => {}

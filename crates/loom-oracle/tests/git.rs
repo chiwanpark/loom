@@ -618,6 +618,115 @@ async fn providers_credentials_and_presets_set_up_the_git_of_a_codespace() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_codespace_uses_the_base_branch_of_an_empty_repository() {
+    let oracle = start_oracle().await;
+    let (laptop, _events) = oracle.connect(Role::Device, "laptop").await;
+    let hub = github(&[]).await;
+    let web = hub.uri();
+    laptop
+        .set_git_provider(GitProviderInput {
+            name: "github".into(),
+            web_url: web.clone(),
+            api_url: Some(web.clone()),
+            git_name: None,
+            git_email: None,
+            route: ProviderRoute::Direct,
+        })
+        .await
+        .unwrap();
+    laptop.set_preset("dev", "").await.unwrap();
+    for name in ["empty", "fresh", "full"] {
+        Mock::given(method("GET"))
+            .and(path(format!("/repos/acme/{name}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(repo("acme", name, &web)))
+            .mount(&hub)
+            .await;
+    }
+    Mock::given(method("GET"))
+        .and(path("/repos/acme/empty/branches"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .mount(&hub)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/repos/acme/fresh/branches"))
+        .respond_with(
+            ResponseTemplate::new(409)
+                .set_body_json(json!({"message": "Git Repository is empty."})),
+        )
+        .mount(&hub)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/repos/acme/full/branches"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([{"name": "main"}])))
+        .mount(&hub)
+        .await;
+    let (_host, _calls) = start_host(&oracle).await;
+    laptop
+        .create_workspace(
+            "acme",
+            "box",
+            vec![
+                repository("github:acme/empty"),
+                repository("github:acme/fresh"),
+                repository("github:acme/full"),
+            ],
+        )
+        .await
+        .unwrap();
+
+    let created = laptop
+        .create_codespace_with_warnings(NewCodespace {
+            workspace: "acme".into(),
+            preset: Some("dev".into()),
+            base_branches: [("fresh".to_owned(), "trunk".to_owned())].into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let codespace = created.codespace;
+    let planned = format!("loom/{}", codespace.id);
+    let branches: Vec<Option<&str>> = codespace
+        .repositories
+        .iter()
+        .map(|r| r.branch.as_deref())
+        .collect();
+    assert_eq!(
+        branches,
+        vec![Some("main"), Some("trunk"), Some(planned.as_str())]
+    );
+    assert_eq!(codespace.branch, planned);
+    assert_eq!(
+        created.warnings,
+        vec![
+            format!(
+                "empty has no branches yet, so the codespace uses the branch main instead of {planned}"
+            ),
+            format!(
+                "fresh has no branches yet, so the codespace uses the branch trunk instead of {planned}"
+            ),
+        ]
+    );
+
+    laptop
+        .create_workspace("solo", "box", vec![repository("github:acme/empty")])
+        .await
+        .unwrap();
+    let solo = || NewCodespace {
+        workspace: "solo".into(),
+        preset: Some("dev".into()),
+        ..Default::default()
+    };
+    let created = laptop.create_codespace_with_warnings(solo()).await.unwrap();
+    assert_eq!(created.codespace.branch, "main");
+    assert_eq!(created.warnings.len(), 1);
+    let err = laptop
+        .create_codespace_with_warnings(solo())
+        .await
+        .unwrap_err();
+    assert!(message(err).contains("uses the branch main"));
+}
+
 async fn host_call(calls: &mut OracleCalls) -> (u64, HostCall) {
     tokio::time::timeout(WAIT, calls.recv())
         .await

@@ -210,6 +210,12 @@ The host of a workspace must reach the providers of all its repositories:
 - When you save a workspace, the oracle refuses it if the host is connected and cannot reach a provider.
 - When you make a codespace, the oracle refuses it if the host is not connected or cannot reach a provider.
 
+### Empty repositories
+
+A repository with no branches, such as a new empty repository on GitHub, has no base branch to start from. On GitHub, the first branch that you push to an empty repository becomes its default branch. Thus, when you create a codespace, the oracle asks the provider if each repository has branches. For an empty repository, the codespace uses the base branch of the repository instead of the branch that you gave or `loom/<codespace>`. If the repository has no base branch, the codespace uses the default branch that the provider tells. The oracle gives a warning for each repository whose branch changed. Then your first push makes the base branch.
+
+The oracle cannot do this check for a repository that has no provider. Then the codespace clones the empty repository and makes its usual branch.
+
 ### Git credentials
 
 A Git credential is a token of a provider, for example a fine-grained personal access token. The oracle keeps the token encrypted with the master key. A client cannot read a token back.
@@ -416,10 +422,10 @@ Commands of devices:
 | `create_volume` | `host`, `name`, `kind` (`incus` or `directory`), optional `size_mib` or `path` | `volume` |
 | `delete_volume` | `host`, `name` | |
 | `list_codespaces` | | `codespaces` |
-| `create_codespace` | `workspace`, optional `preset`, `cpus`, `memory_mib`, `base_branch`, `base_branches` (directory to branch), `branch` (the branch of the repositories without their own branch; default `loom/<codespace>`), `branches` (directory to branch), `skip_repositories` (directories not to clone), `client_version`, `first_message` (`text` and optional `model`) | `codespace` |
+| `create_codespace` | `workspace`, optional `preset`, `cpus`, `memory_mib`, `base_branch`, `base_branches` (directory to branch), `branch` (the branch of the repositories without their own branch; default `loom/<codespace>`), `branches` (directory to branch), `skip_repositories` (directories not to clone), `client_version`, `first_message` (`text` and optional `model`) | `codespace`, `warnings` |
 | `close_codespace` | `id` | `codespace` |
 
-In `create_codespace`, the branch of each repository is its entry in `branches`, else `branch`, else `loom/<codespace>`. The branch of the codespace, which the clients show, is `branch`, else the branch that all of the repositories share, else `loom/<codespace>`. The oracle refuses a directory that is not in the workspace, a name that is not a branch name, and a request that skips all of the repositories. It also refuses a branch that an open codespace of the workspace uses in the same repository.
+In `create_codespace`, the branch of each repository is its entry in `branches`, else `branch`, else `loom/<codespace>`. The branch of the codespace, which the clients show, is `branch`, else the branch that all of the repositories share, else `loom/<codespace>`. A repository of a provider that has no branches uses its base branch instead, and `warnings` tells about each change (see [Empty repositories](#empty-repositories)). Then the branch of the codespace is the branch that all of the repositories share, if they share one. The oracle refuses a directory that is not in the workspace, a name that is not a branch name, and a request that skips all of the repositories. It also refuses a branch that an open codespace of the workspace uses in the same repository.
 
 A named environment has `base_image`, `setup_script`, `variables`, and `features`. The environment of a host has `ca_certificates` and `docker.registry_mirrors`. All are optional.
 

@@ -283,6 +283,12 @@ pub struct CreatedWorkspace {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct CreatedCodespace {
+    pub codespace: Codespace,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct HostVolume {
     pub host: String,
     pub name: String,
@@ -967,7 +973,7 @@ impl OracleConnection {
     pub async fn create_codespace(
         self: Arc<Self>,
         request: NewCodespaceRequest,
-    ) -> Result<Codespace> {
+    ) -> Result<CreatedCodespace> {
         let memory_mib = parse_memory(&request.memory).ok_or_else(|| {
             LoomError::invalid(format!(
                 "{:?} is not an amount of memory, such as 4 GiB or 512 MiB",
@@ -1002,15 +1008,23 @@ impl OracleConnection {
         let client = self.shared.client()?;
         let shared = self.shared.clone();
         run(async move {
-            let created = client.create_codespace(new).await.map_err(oracle_error)?;
+            let created = client
+                .create_codespace_with_warnings(new)
+                .await
+                .map_err(oracle_error)?;
             let mut state = shared.lock();
-            upsert(&mut state.lists.codespaces, created.clone(), |a, b| {
-                a.id == b.id
-            });
+            upsert(
+                &mut state.lists.codespaces,
+                created.codespace.clone(),
+                |a, b| a.id == b.id,
+            );
             state.changed = true;
             drop(state);
             shared.wake.notify_one();
-            Ok(Codespace::of(&created, &[]))
+            Ok(CreatedCodespace {
+                codespace: Codespace::of(&created.codespace, &[]),
+                warnings: created.warnings,
+            })
         })
         .await
     }
