@@ -159,10 +159,10 @@ To see what the model gets in addition to the conversation, do one of these step
 
 A tab shows the system prompt of the next model call of the session. It contains:
 
-- The built-in instructions, or `instructions.system_prompt`.
+- The built-in instructions.
 - The `AGENTS.md` files.
 - How to use background jobs, if they are on.
-- The environment.
+- The environment, with the date in KST (UTC+9).
 
 Problems with the instructions show above the prompt. An example is an `AGENTS.md` file that is too large.
 

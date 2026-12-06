@@ -23,6 +23,8 @@ pub const WORKSPACE_ACCESS_SECTIONS: &[&str] = &[
     "environment.secret_files",
 ];
 
+const REMOVED_SYSTEM_PROMPT: &str = "instructions.system_prompt";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ManagedSettings {
     pub relay_url: String,
@@ -127,6 +129,7 @@ pub fn strip_managed_sections(text: &str) -> Result<(String, Vec<&'static str>),
         .iter()
         .chain(ORACLE_SECTIONS)
         .chain(WORKSPACE_ACCESS_SECTIONS)
+        .chain([&REMOVED_SYSTEM_PROMPT])
         .copied()
         .filter(|key| remove_key(&mut document, key))
         .collect();
@@ -163,13 +166,16 @@ fn parse_agent_yaml(text: &str, origin: &str) -> Result<AgentConfig, ConfigError
     };
     let mut document: Value =
         serde_saphyr::from_str(text).map_err(|err| parse_error(err.to_string()))?;
-    if !migrate_sandbox(&mut document) {
+    let sandbox = migrate_sandbox(&mut document);
+    let system_prompt = remove_key(&mut document, REMOVED_SYSTEM_PROMPT);
+    if !sandbox && !system_prompt {
         return parse_yaml(text, origin);
     }
     let yaml = serde_saphyr::to_string(&document).map_err(|err| parse_error(err.to_string()))?;
     let mut config: AgentConfig =
         serde_saphyr::from_str(&yaml).map_err(|err| parse_error(err.to_string()))?;
-    config.legacy_sandbox = true;
+    config.legacy_sandbox = sandbox;
+    config.legacy_system_prompt = system_prompt;
     Ok(config)
 }
 
@@ -241,6 +247,13 @@ impl AgentConfig {
             origin: origin.to_string(),
             message: err.to_string(),
         })?;
+        if has_key(&document, REMOVED_SYSTEM_PROMPT) {
+            return Err(ConfigError::invalid(
+                origin,
+                REMOVED_SYSTEM_PROMPT,
+                "Loom no longer replaces its built-in instructions; remove it and put the instructions in the AGENTS.md of the preset",
+            ));
+        }
         if let Some(key) = WORKSPACE_ACCESS_SECTIONS
             .iter()
             .find(|key| has_key(&document, key))
@@ -360,6 +373,15 @@ mod tests {
     }
 
     #[test]
+    fn new_presets_cannot_replace_the_built_in_instructions() {
+        let text = "instructions:\n  system_prompt: You are a reviewer.\n";
+        match AgentConfig::check_new_preset(text, "p") {
+            Err(ConfigError::Invalid { field, .. }) => assert_eq!(field, REMOVED_SYSTEM_PROMPT),
+            other => panic!("expected invalid {REMOVED_SYSTEM_PROMPT}, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn parses_documented_example() {
         let config = parse(EXAMPLE).unwrap();
         assert_eq!(
@@ -459,14 +481,23 @@ mod tests {
     }
 
     #[test]
-    fn parses_custom_system_prompt() {
+    fn ignores_the_removed_system_prompt() {
+        let text = "instructions:\n  max_bytes: 8KiB\n  system_prompt: |\n    Line one.\n";
+        let config = parse(text).unwrap();
+        assert!(config.legacy_system_prompt && !config.legacy_sandbox);
+        assert_eq!(config.instructions.max_bytes, ByteSize::kib(8));
         let config =
-            parse("instructions:\n  system_prompt: |\n    Line one.\n    Line two.\n").unwrap();
+            AgentConfig::parse_preset("instructions:\n  system_prompt: x\n", "p", &dirs()).unwrap();
+        assert!(config.legacy_system_prompt);
+        assert!(!parse("").unwrap().legacy_system_prompt);
+
+        let (yaml, removed) = strip_managed_sections(text).unwrap();
+        assert_eq!(removed, [REMOVED_SYSTEM_PROMPT]);
+        let document: Value = serde_saphyr::from_str(&yaml).unwrap();
         assert_eq!(
-            config.instructions.system_prompt.as_deref(),
-            Some("Line one.\nLine two.\n")
+            document,
+            serde_json::json!({"instructions": {"max_bytes": "8KiB"}})
         );
-        assert_eq!(parse("").unwrap().instructions.system_prompt, None);
     }
 
     #[test]
@@ -566,10 +597,6 @@ mod tests {
             ("version: 2\n", "version"),
             ("relay:\n  enabled: true\n", "relay.url"),
             ("relay:\n  enabled: true\n  url: https://x\n", "relay.url"),
-            (
-                "instructions:\n  system_prompt: \"  \"\n",
-                "instructions.system_prompt",
-            ),
             ("llm:\n  default_model: gpt-5\n", "llm.default_model"),
             ("llm:\n  default_model: /model\n", "llm.default_model"),
             ("llm:\n  default_model: provider/\n", "llm.default_model"),

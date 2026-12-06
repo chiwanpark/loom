@@ -17,6 +17,8 @@ All notable changes to Loom are listed here, newest first. Versions follow [Sema
 
 - **The notes keep knowledge about the workspace, not a log of the work.** The agent now writes facts that stay true under headings for their topics: how to set up, build, test, and run the project, the conventions, your preferences, and known problems with their workarounds. It does not write statuses, plans, branches, commits, pull requests, or CI results there. The state of the work in a session goes into its task list. The cleanup after an archive removes the progress and the history of the work from the lines that the session added. The notes that you have now do not change: edit them to remove the old status sections. See [Notes](doc/sessions.md#notes).
 - **The guidance about background jobs is in the system prompt.** The descriptions of the `shell` and `job_status` tools and the results of a started or moved job are shorter. The system prompt tells the model to wait with `job_wait`, not with `sleep`. A message about an ended job also lists the jobs that still run.
+- **The `instructions.system_prompt` setting is removed.** The agent always uses its built-in instructions. To give the model more instructions, use the `AGENTS.md` file of a preset or of the workspace. An agent ignores the setting in an existing configuration file or preset, and logs a warning. The oracle and the desktop client refuse a new or changed preset that has the setting. The **System prompt** field is removed from the agent settings.
+- **The date in the system prompt is in KST.** The environment section of the system prompt shows the date in KST (UTC+9), for example `2026-12-05 (KST)`. Before, it showed the date in UTC.
 
 ## 0.12.0
 
