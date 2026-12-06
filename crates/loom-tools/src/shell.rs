@@ -16,8 +16,8 @@ use tokio::time::{Instant, sleep_until};
 use crate::env::{Redactor, StreamRedactor};
 use crate::error::{Result, ToolError};
 use crate::jobs::{
-    EarlierOutput, JOB_MOVED_PREFIX, JOB_STARTED_PREFIX, JOB_STATUS_TOOL, JOB_STOP_TOOL, JobAdopt,
-    JobProcess, JobRedaction, JobSpawn, NOTICE_LIMITS, job_report,
+    EarlierOutput, JOB_MOVED_PREFIX, JOB_STARTED_PREFIX, JobAdopt, JobProcess, JobRedaction,
+    JobSpawn, NOTICE_LIMITS, job_report,
 };
 use crate::pty::{PtyExit, PtyProcess, PtySpawn};
 use crate::tool::{
@@ -149,7 +149,7 @@ impl ShellTool {
             }
             None => (
                 format!(
-                    "{JOB_STARTED_PREFIX}{id} in the background. Its output goes to {}. You will hear when it ends; check it with {JOB_STATUS_TOOL}, or stop it with {JOB_STOP_TOOL}.",
+                    "{JOB_STARTED_PREFIX}{id} in the background. Its output goes to {}.",
                     started.log.display()
                 ),
                 false,
@@ -192,7 +192,7 @@ impl ShellTool {
             max_output: self.config.max_saved_output,
         })?;
         let mut content = format!(
-            "{JOB_MOVED_PREFIX}{}: the command ran longer than {}s, so it continues in the background. Its output goes to {}. Do not wait for the job: go on with work that does not need its result, or end your turn and tell the user that the job runs. You will hear when it ends. Check it with {JOB_STATUS_TOOL}, or stop it with {JOB_STOP_TOOL}.",
+            "{JOB_MOVED_PREFIX}{}: the command ran longer than {}s, so it continues in the background. Its output goes to {}.",
             info.id,
             ran_for.as_secs(),
             info.log.display()
@@ -246,16 +246,12 @@ impl Tool for ShellTool {
             }
         });
         if self.config.background.is_some() {
-            let when = match limit {
-                Some(limit) => format!(
-                    " A command that runs longer than {limit}s moves to the background as a job. Set background at the start for a command that can take longer or does not end, such as a build, a test run, or a server."
-                ),
-                None => " Set background for a command that takes long or does not end, such as a build, a test run, or a server.".to_string(),
-            };
-            description.push_str(&when);
-            description.push_str(&format!(
-                " Then the call returns at once with the job's ID and the file its output goes to. Do not wait for a job: go on with work that does not need its result, or end your turn and tell the user that the job runs. When the job ends, you hear of it in a message with the end of its output, and the user can send you requests while it runs. Use {JOB_STATUS_TOOL} to look at a job and {JOB_STOP_TOOL} to stop it. Do not end a command with `&`."
-            ));
+            if let Some(limit) = limit {
+                description.push_str(&format!(
+                    " A command that runs longer than {limit}s moves to the background as a job."
+                ));
+            }
+            description.push_str(" With background, the command starts as a job, and the call returns at once with the job's ID and the file its output goes to.");
             properties["background"] = json!({
                 "type": "boolean",
                 "description": "Run the command in the background as a job; a timeout then limits how long the job runs"

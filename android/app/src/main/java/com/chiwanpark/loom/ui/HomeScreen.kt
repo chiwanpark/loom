@@ -202,6 +202,7 @@ fun statusLabel(status: SessionStatus): String = when (status) {
     SessionStatus.RESPONDING -> "Responding"
     SessionStatus.RUNNING_TOOL -> "Running a tool"
     SessionStatus.WAITING_APPROVAL -> "Waiting for approval"
+    SessionStatus.WAITING_FOR_JOB -> "Waiting for a job"
     SessionStatus.COMPLETED -> "Completed"
 }
 
@@ -228,7 +229,8 @@ fun SessionStatusIcon(status: SessionStatus) {
             size = 20.dp,
             tint = MaterialTheme.colorScheme.primary,
         )
-        SessionStatus.RUNNING_TOOL -> SpinningIcon(description, size = 20.dp, tint = MaterialTheme.colorScheme.primary)
+        SessionStatus.RUNNING_TOOL, SessionStatus.WAITING_FOR_JOB ->
+            SpinningIcon(description, size = 20.dp, tint = MaterialTheme.colorScheme.primary)
         SessionStatus.WAITING_APPROVAL -> LoomIcon(
             LoomIcons.TriangleAlert,
             description,

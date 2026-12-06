@@ -8,6 +8,7 @@
 | Responding | The model sends its answer: text or tool calls. |
 | Running a tool | The agent runs tool calls. This includes the time when a call waits for a different session to release a file or the workspace. |
 | Waiting for approval | A tool call waits for your approval. |
+| Waiting for a job | The model waits for a [background job](#background-jobs) to end. |
 | Completed | The turn is complete, but you did not open the session after it. |
 | Idle | You opened the completed session. A turn that failed or that you stopped also makes the session idle. |
 
@@ -65,11 +66,20 @@ The model starts a job with `background: true` in a call of the `shell` tool. Th
 
 A command that runs in the foreground longer than `tools.shell.timeout` (by default one minute) moves to the background as a job. The command continues, and its earlier output goes to the start of the log file. The call returns the ID of the job, the path of its log file, and the last lines of the output. A move to the background does not count against `max_jobs`. A `timeout` in the tool call still stops the command at its time, in the foreground or as a job.
 
-The model does not wait for a job. It continues with work that does not need the result of the job, or it ends its turn and tells you that the job runs. While the job runs, you can send other requests.
+While a job runs, the model continues with work that does not need the result of the job. When its next step needs the result, the model calls `job_wait`, and the session shows **Waiting for a job**. The turn continues while the model waits, so a message that you send with **Queue** waits until the turn is complete. To ask something during the wait, send the message with **Steer**:
+
+- When the job ends, `job_wait` returns the exit code and the last lines of the output. The agent does not send a second message about this job.
+- When you send a steering message, the wait stops, and the model gets your message. The model answers, and then it can wait again.
+- When a different job of the session ends, the wait stops, and the model gets the message about that job.
+- When you stop the turn, the wait stops. The job continues.
+
+When the wait stops before the job ends, the result tells the model that the job still runs and that its result is not available yet.
+
+The system prompt tells the model how to use jobs: when to start a command as a job, how to wait for a job, and that it must not wait with `sleep`.
 
 The output of a job goes to its log file. The agent hides secret values in the log, as it does in other output. A log file has the same size limit as other saved output (`tools.shell.max_saved_output`).
 
-When a job ends, the agent tells the session. The message has the exit code and the last lines of the output:
+When a job ends and the model does not wait for it, the agent tells the session. The message has the exit code and the last lines of the output, and the IDs of the jobs of the session that still run:
 
 - If a turn runs, the message goes into the turn at its next step, as a steering message does.
 - If the session is idle, the message starts a new turn. This also occurs after you stopped the last turn.
@@ -82,6 +92,7 @@ The model can use these tools for the jobs of its session. The agent allows them
 | Tool | Effect |
 | --- | --- |
 | `job_status` | Lists the jobs of the session, or shows one job and the end of its output. It does not wait for the job to end. |
+| `job_wait` | Waits for one job to end, and shows its exit code and the end of its output. A steering message or the end of a different job stops the wait early. To wait for more than one job, the model calls `job_wait` for each job. |
 | `job_stop` | Stops a job. Its processes get `SIGTERM`, and `SIGKILL` after three seconds. |
 
 When the agent compacts the context, it keeps the messages that tell which jobs started. A summary also lists the jobs that are running, with their commands and log files.
@@ -150,6 +161,7 @@ A tab shows the system prompt of the next model call of the session. It contains
 
 - The built-in instructions, or `instructions.system_prompt`.
 - The `AGENTS.md` files.
+- How to use background jobs, if they are on.
 - The environment.
 
 Problems with the instructions show above the prompt. An example is an `AGENTS.md` file that is too large.

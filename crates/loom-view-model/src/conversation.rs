@@ -103,6 +103,7 @@ pub enum Activity {
     RunningTools(Vec<String>),
     /// The number of tool calls waiting for the user.
     WaitingApproval(usize),
+    WaitingForJob(Option<u64>),
 }
 
 impl Activity {
@@ -119,6 +120,8 @@ impl Activity {
                 "Waiting for your approval of the tool call above".into()
             }
             Self::WaitingApproval(n) => format!("Waiting for your approval of {n} tool calls"),
+            Self::WaitingForJob(Some(id)) => format!("Waiting for job {id}…"),
+            Self::WaitingForJob(None) => "Waiting for a job…".into(),
         }
     }
 }
@@ -164,6 +167,7 @@ pub fn state_label(state: SessionState) -> &'static str {
         SessionState::RunningTool => "Running a tool",
         SessionState::WaitingApproval => "Waiting for approval",
         SessionState::Completed => "Completed",
+        SessionState::WaitingForJob => "Waiting for a job",
     }
 }
 
@@ -501,6 +505,25 @@ impl<I> Conversation<I> {
             ),
             SessionState::WaitingApproval => {
                 Activity::WaitingApproval(self.pending_approvals().count())
+            }
+            SessionState::WaitingForJob => {
+                Activity::WaitingForJob(self.items.iter().rev().find_map(|item| {
+                    match item {
+                        Item::Tool(tool)
+                            if tool.status == ToolStatus::Running
+                                && tool.call.name == "job_wait" =>
+                        {
+                            serde_json::from_str::<serde_json::Value>(&tool.call.arguments)
+                                .ok()?
+                                .get("id")
+                                .and_then(|id| {
+                                    id.as_u64()
+                                        .or_else(|| id.as_str().and_then(|s| s.trim().parse().ok()))
+                                })
+                        }
+                        _ => None,
+                    }
+                }))
             }
         })
     }
@@ -1903,6 +1926,27 @@ mod tests {
         );
         let activity = conv.activity().unwrap();
         assert_eq!(activity, Activity::WaitingApproval(1));
+        feed(
+            &mut conv,
+            vec![
+                SessionEvent::ToolCallFinished {
+                    call_id: "c2".into(),
+                    result: ToolResult {
+                        content: String::new(),
+                        is_error: false,
+                        details: None,
+                    },
+                },
+                SessionEvent::ToolCallRequested {
+                    call: call("c3", "job_wait", r#"{"id":"3"}"#),
+                },
+                SessionEvent::ToolCallStarted {
+                    call_id: "c3".into(),
+                },
+                state(SessionState::WaitingForJob),
+            ],
+        );
+        assert_eq!(conv.activity(), Some(Activity::WaitingForJob(Some(3))));
         feed(&mut conv, vec![state(SessionState::Completed)]);
         assert_eq!(conv.activity(), None);
         assert!(!conv.is_busy());
@@ -1924,6 +1968,11 @@ mod tests {
             Activity::WaitingApproval(2).label(),
             "Waiting for your approval of 2 tool calls"
         );
+        assert_eq!(
+            Activity::WaitingForJob(Some(3)).label(),
+            "Waiting for job 3…"
+        );
+        assert_eq!(Activity::WaitingForJob(None).label(), "Waiting for a job…");
     }
 
     #[test]

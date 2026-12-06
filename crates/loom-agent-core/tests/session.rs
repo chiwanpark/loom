@@ -199,6 +199,7 @@ async fn text_turn_streams_and_builds_request() {
             "edit",
             "job_status",
             "job_stop",
+            "job_wait",
             "notes_edit",
             "notes_read",
             "notes_write",
@@ -210,6 +211,7 @@ async fn text_turn_streams_and_builds_request() {
         ]
     );
     assert!(system.contains("# Notes and tasks"));
+    assert!(system.contains("# Background jobs"));
     assert_eq!(request.messages, vec![Message::user_text("hi")]);
     assert_eq!(request.session_id.as_deref(), Some(session.id().0.as_str()));
 

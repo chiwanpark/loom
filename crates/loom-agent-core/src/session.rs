@@ -14,10 +14,11 @@ use loom_proto::{
     ToolResult, TurnOutcome,
 };
 use loom_tools::jobs::{
-    JOB_NOTICE_PREFIX, JobScope, Jobs, NOTICE_LIMITS, job_notice, job_reminder, job_report,
+    JOB_NOTICE_PREFIX, JOB_WAIT_TOOL, JobScope, Jobs, NOTICE_LIMITS, job_notice, job_reminder,
+    job_report,
 };
 use loom_tools::{FileTracker, TasksAccess, ToolContext, ToolError, ToolSpec, Workspace};
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
@@ -111,6 +112,7 @@ struct Core {
     /// The environment of the commands the session runs.
     environment: Arc<Environment>,
     jobs: Jobs,
+    steering: watch::Sender<bool>,
 }
 
 #[derive(Clone)]
@@ -161,6 +163,12 @@ impl Core {
 
     fn persist_state(&self, state: &State) {
         self.updated_at.store(now_unix(), Ordering::Relaxed);
+        let steering = state
+            .pending
+            .iter()
+            .any(|message| message.delivery == Delivery::Steer);
+        self.steering
+            .send_if_modified(|waiting| std::mem::replace(waiting, steering) != steering);
         if let Some(store) = &self.store {
             store.save_session(
                 &self.id,
@@ -268,8 +276,15 @@ impl Core {
             .iter()
             .map(|(job, output)| job_report(job, output))
             .collect();
+        let running: Vec<JobId> = self
+            .jobs
+            .list(Some(&self.id))
+            .into_iter()
+            .filter(JobInfo::is_running)
+            .map(|job| job.id)
+            .collect();
         state.history.push(Message::User {
-            content: vec![loom_llm::InputContent::text(job_notice(&texts))],
+            content: vec![loom_llm::InputContent::text(job_notice(&texts, &running))],
         });
         for (job, output) in reports {
             self.emit(SessionEvent::JobFinished { job, output });
@@ -444,6 +459,10 @@ impl Session {
         tasks: TaskList,
     ) -> Self {
         let hub = EventHub::restore(params.store.clone().map(|s| (s, id.clone())), events);
+        let steering = state
+            .pending
+            .iter()
+            .any(|message| message.delivery == Delivery::Steer);
         Self {
             core: Arc::new(Core {
                 id,
@@ -481,6 +500,7 @@ impl Session {
                 notices: params.notices,
                 environment: params.environment,
                 jobs: params.jobs,
+                steering: watch::channel(steering).0,
             }),
         }
     }
@@ -1525,7 +1545,11 @@ async fn run_tool_call(
     core.emit(SessionEvent::ToolCallStarted {
         call_id: call_id.clone(),
     });
-    core.hub.set_state(SessionState::RunningTool);
+    core.hub.set_state(if call.name == JOB_WAIT_TOOL {
+        SessionState::WaitingForJob
+    } else {
+        SessionState::RunningTool
+    });
     let (output_tx, mut output_rx) = mpsc::channel(OUTPUT_CHANNEL);
     let skill_dirs = core
         .skill_dirs
@@ -1550,10 +1574,10 @@ async fn run_tool_call(
         .with_allowed(allowed_dirs)
         .with_files(core.files.clone())
         .with_env(environment.command.clone())
-        .with_jobs(JobScope {
-            jobs: core.jobs.clone(),
-            session: core.id.clone(),
-        })
+        .with_jobs(
+            JobScope::new(core.jobs.clone(), core.id.clone())
+                .with_steering(core.steering.subscribe()),
+        )
         .with_cancel(cancel.child_token())
         .with_output(output_tx);
     let args = call.arguments.clone();
