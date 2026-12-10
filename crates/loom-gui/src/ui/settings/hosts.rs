@@ -1,6 +1,6 @@
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div,
     prelude::FluentBuilder, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
@@ -19,86 +19,15 @@ use loom_view_model::settings::{
 };
 
 use super::form::{self, Field};
+use super::parts::{
+    section, short_error, stat, status_color, status_icon, status_line, with_tooltip,
+};
 use super::{SettingsView, card, detail, empty, header, now_unix, small_button};
 use crate::ui::component_update;
 use crate::ui::notify;
 
 fn plural(n: u32, one: &str, many: &str) -> String {
-    if n == 1 {
-        format!("1 {one}")
-    } else {
-        format!("{n} {many}")
-    }
-}
-
-fn status_color(status: HostCheckStatus, cx: &App) -> gpui::Hsla {
-    let theme = cx.theme();
-    match status {
-        HostCheckStatus::Ok => theme.muted_foreground,
-        HostCheckStatus::Warning | HostCheckStatus::Unknown => theme.warning,
-        HostCheckStatus::Failed => theme.danger,
-    }
-}
-
-fn status_icon(status: HostCheckStatus, cx: &App) -> Icon {
-    let theme = cx.theme();
-    let (icon, color) = match status {
-        HostCheckStatus::Ok => (IconName::CircleCheck, theme.success),
-        HostCheckStatus::Warning | HostCheckStatus::Unknown => {
-            (IconName::TriangleAlert, theme.warning)
-        }
-        HostCheckStatus::Failed => (IconName::CircleX, theme.danger),
-    };
-    Icon::new(icon).xsmall().text_color(color)
-}
-
-fn with_tooltip(el: Stateful<Div>, tooltip: Option<String>) -> Stateful<Div> {
-    match tooltip {
-        Some(text) => el.tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx)),
-        None => el,
-    }
-}
-
-fn stat(
-    id: String,
-    icon: IconName,
-    text: impl Into<SharedString>,
-    tooltip: Option<String>,
-    cx: &App,
-) -> Stateful<Div> {
-    with_tooltip(
-        h_flex()
-            .id(SharedString::from(id))
-            .gap_1()
-            .text_xs()
-            .text_color(cx.theme().muted_foreground)
-            .child(Icon::new(icon).xsmall())
-            .child(text.into()),
-        tooltip,
-    )
-}
-
-fn status_line(
-    id: String,
-    status: HostCheckStatus,
-    text: impl Into<SharedString>,
-    tooltip: Option<String>,
-    cx: &App,
-) -> Stateful<Div> {
-    with_tooltip(
-        h_flex()
-            .id(SharedString::from(id))
-            .gap_1p5()
-            .text_xs()
-            .text_color(status_color(status, cx))
-            .child(status_icon(status, cx))
-            .child(div().min_w_0().truncate().child(text.into())),
-        tooltip,
-    )
-}
-
-fn short_error(error: &str) -> &str {
-    error.rsplit(": ").next().unwrap_or(error)
+    super::parts::plural(n as usize, one, many)
 }
 
 fn check_text(check: &HostCheck) -> &str {
@@ -178,29 +107,6 @@ fn host_stats(ix: usize, host: &Host, cx: &App) -> Div {
             cx,
         ));
     row
-}
-
-fn section(title: &str, note: Option<String>, actions: Vec<AnyElement>, cx: &App) -> Div {
-    h_flex()
-        .pt_2()
-        .gap_2()
-        .min_h(px(26.))
-        .child(
-            div()
-                .text_xs()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(title.to_owned()),
-        )
-        .when_some(note, |el, note| {
-            el.child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(note),
-            )
-        })
-        .child(div().flex_1())
-        .children(actions)
 }
 
 fn host_environment_line(environment: &HostEnvironment) -> String {

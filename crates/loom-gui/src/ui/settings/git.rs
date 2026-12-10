@@ -1,16 +1,21 @@
 use gpui::{
-    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString, Styled,
-    Window, div, prelude::FluentBuilder,
+    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, Styled, Window, div,
+    prelude::FluentBuilder, px,
 };
-use gpui_component::button::ButtonVariants;
-use gpui_component::{Disableable, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Disableable, h_flex, v_flex};
+use gpui_kit_assets::IconName;
 use loom_client::oracle_proto::{
-    GitCredential, GitCredentialInput, GitProvider, GitProviderInput, ProviderRoute, Secret,
+    GitCredential, GitCredentialInput, GitProvider, GitProviderInput, HostCheckStatus,
+    ProviderRoute, Secret,
 };
 use loom_view_model::settings::{age, credential_environments, expiry_warning, until};
 
 use super::form::{self, Field};
-use super::{SettingsView, card, danger, detail, empty, header, now_unix, small_button, warning};
+use super::parts::{
+    INDENT, MenuEntry, capitalize, icon_button, menu_button, section, short_error, stat, stats,
+    status_icon, status_line, title,
+};
+use super::{SettingsView, card, detail, empty, header, now_unix, small_button};
 use crate::ui::notify;
 
 impl SettingsView {
@@ -243,20 +248,6 @@ impl SettingsView {
         let now = now_unix();
         let link = self.link.read(cx);
         let environments = credential_environments(link.environments(), &credential.name);
-        let mut facts = vec![format!("scope {}", credential.scope())];
-        facts.extend(credential.login.as_ref().map(|l| format!("login {l}")));
-        match credential.expires_at {
-            Some(expires) => facts.push(until(now, expires)),
-            None => facts.push("no expiry date".to_owned()),
-        }
-        if let Some(checked) = credential.checked_at {
-            facts.push(format!("checked {}", age(now, checked)));
-        }
-        facts.push(if environments.is_empty() {
-            "no environments".to_owned()
-        } else {
-            format!("environments {}", environments.join(", "))
-        });
         let checking = self.is_busy(&format!("credential:{}", credential.name));
         let name = credential.name.clone();
         let provider = credential.provider.clone();
@@ -267,70 +258,121 @@ impl SettingsView {
             name.clone(),
         );
         let (p1, p2) = (provider.clone(), provider);
-        v_flex()
-            .pl_4()
-            .gap_0p5()
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(div().flex_1().text_sm().child(name))
-                    .child(
-                        small_button(
-                            SharedString::from(format!("check-credential-{id}")),
-                            "Check",
-                        )
-                        .loading(checking)
-                        .disabled(checking)
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                this.check_credential(check.clone(), window, cx)
-                            },
-                        )),
-                    )
-                    .child(
-                        small_button(
-                            SharedString::from(format!("replace-token-{id}")),
-                            "Replace token…",
-                        )
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                this.edit_credential(&p1, Some(&replace), true, window, cx)
-                            },
-                        )),
-                    )
-                    .child(
-                        small_button(
-                            SharedString::from(format!("edit-credential-{id}")),
-                            "Scope…",
-                        )
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                this.edit_credential(&p2, Some(&edit), false, window, cx)
-                            },
-                        )),
-                    )
-                    .child(
-                        small_button(
-                            SharedString::from(format!("delete-credential-{id}")),
-                            "Delete…",
-                        )
-                        .danger()
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                this.delete_credential(delete.clone(), window, cx)
-                            },
-                        )),
-                    ),
+        let expiring = expiry_warning(now, credential.expires_at);
+        let status = if credential.check_error.is_some() {
+            HostCheckStatus::Failed
+        } else if expiring.is_some() {
+            HostCheckStatus::Warning
+        } else {
+            HostCheckStatus::Ok
+        };
+        let checked = match credential.checked_at {
+            Some(checked) => format!("Checked {}", age(now, checked)),
+            None => "Not checked yet".to_owned(),
+        };
+        let problem = credential.check_error.as_ref().map(|error| {
+            (
+                format!("Check failed: {}", short_error(error)),
+                format!("{checked}: {error}"),
             )
-            .child(detail(facts.join(" · "), cx))
-            .when_some(expiry_warning(now, credential.expires_at), |el, text| {
-                el.child(warning(
-                    format!("The token {text}. Replace it before it expires."),
+        });
+        let row = h_flex()
+            .gap_2()
+            .child(status_icon(status, cx))
+            .child(
+                div()
+                    .w(px(110.))
+                    .flex_none()
+                    .text_sm()
+                    .truncate()
+                    .child(name),
+            )
+            .child(
+                stats()
+                    .flex_1()
+                    .child(stat(
+                        format!("credential-scope-{id}"),
+                        IconName::FolderGit2,
+                        credential.scope(),
+                        Some("Repositories that the token can use".to_owned()),
+                        cx,
+                    ))
+                    .when_some(credential.login.clone(), |el, login| {
+                        el.child(stat(
+                            format!("credential-login-{id}"),
+                            IconName::User,
+                            login,
+                            Some(checked.clone()),
+                            cx,
+                        ))
+                    })
+                    .child(
+                        stat(
+                            format!("credential-expiry-{id}"),
+                            IconName::Hourglass,
+                            match credential.expires_at {
+                                Some(expires) => capitalize(&until(now, expires)),
+                                None => "No expiry".to_owned(),
+                            },
+                            expiring
+                                .as_ref()
+                                .map(|_| "Replace the token before it expires".to_owned()),
+                            cx,
+                        )
+                        .when(expiring.is_some(), |el| el.text_color(cx.theme().warning)),
+                    )
+                    .child(stat(
+                        format!("credential-environments-{id}"),
+                        IconName::Container,
+                        if environments.is_empty() {
+                            "Not used".to_owned()
+                        } else {
+                            environments.join(", ")
+                        },
+                        Some("Environments that use this credential".to_owned()),
+                        cx,
+                    )),
+            )
+            .child(
+                icon_button(
+                    format!("check-credential-{id}"),
+                    IconName::ShieldCheck,
+                    "Check the token",
+                )
+                .loading(checking)
+                .disabled(checking)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.check_credential(check.clone(), window, cx)
+                })),
+            )
+            .child(menu_button(
+                format!("credential-menu-{id}"),
+                "Credential actions",
+                vec![
+                    MenuEntry::new("Replace token…", move |this, window, cx| {
+                        this.edit_credential(&p1, Some(&replace), true, window, cx)
+                    }),
+                    MenuEntry::new("Scope…", move |this, window, cx| {
+                        this.edit_credential(&p2, Some(&edit), false, window, cx)
+                    }),
+                    MenuEntry::Separator,
+                    MenuEntry::new("Delete…", move |this, window, cx| {
+                        this.delete_credential(delete.clone(), window, cx)
+                    }),
+                ],
+                cx,
+            ));
+        v_flex()
+            .gap_0p5()
+            .child(row)
+            .when_some(problem, |el, (text, note)| {
+                el.child(div().pl(px(INDENT)).child(status_line(
+                    format!("credential-problem-{id}"),
+                    status,
+                    text,
+                    Some(note),
                     cx,
-                ))
-            })
-            .when_some(credential.check_error.clone(), |el, error| {
-                el.child(danger(format!("The last check failed: {error}"), cx))
+                )))
             })
             .into_any_element()
     }
@@ -344,7 +386,7 @@ impl SettingsView {
             .into_any_element();
         let mut page = v_flex().gap_2().child(header(
             "Git providers",
-            "The GitHub instances of your repositories, and the Git credentials for each. Select credentials on the Environments page.",
+            "GitHub instances and the credentials for your repositories. Select credentials on the Environments page.",
             vec![add],
             cx,
         ));
@@ -356,10 +398,23 @@ impl SettingsView {
         }
         for (ix, provider) in providers.iter().enumerate() {
             let identity = match (&provider.git_name, &provider.git_email) {
-                (Some(name), Some(email)) => format!("commits as {name} <{email}>"),
-                (Some(name), None) => format!("commits as {name}"),
-                (None, Some(email)) => format!("commits as <{email}>"),
-                (None, None) => "no Git name and email".to_owned(),
+                (Some(name), Some(email)) => {
+                    (name.clone(), Some(format!("Commits as {name} <{email}>")))
+                }
+                (Some(name), None) => (name.clone(), Some(format!("Commits as {name}"))),
+                (None, Some(email)) => (email.clone(), Some(format!("Commits as <{email}>"))),
+                (None, None) => ("No Git identity".to_owned(), None),
+            };
+            let site = provider
+                .web_url
+                .trim_start_matches("https://")
+                .trim_start_matches("http://")
+                .trim_end_matches('/')
+                .to_owned();
+            let route = match provider.route {
+                ProviderRoute::Hosts => "Through hosts",
+                ProviderRoute::Direct => "Direct",
+                ProviderRoute::Unknown => "Unknown route",
             };
             let (edit, delete, add) = (
                 provider.clone(),
@@ -371,11 +426,13 @@ impl SettingsView {
                 .child(
                     h_flex()
                         .gap_2()
-                        .child(div().flex_1().text_sm().child(provider.name.clone()))
+                        .child(title(IconName::Github, provider.name.clone(), cx))
+                        .child(div().flex_1())
                         .child(
-                            small_button(
-                                SharedString::from(format!("add-credential-{ix}")),
-                                "Add credential…",
+                            icon_button(
+                                format!("add-credential-{ix}"),
+                                IconName::Plus,
+                                "Add credential",
                             )
                             .on_click(cx.listener(
                                 move |this, _, window, cx| {
@@ -384,48 +441,70 @@ impl SettingsView {
                             )),
                         )
                         .child(
-                            small_button(
-                                SharedString::from(format!("edit-provider-{ix}")),
-                                "Edit…",
-                            )
-                            .on_click(cx.listener(
-                                move |this, _, window, cx| {
+                            icon_button(format!("edit-provider-{ix}"), IconName::Pencil, "Edit")
+                                .on_click(cx.listener(move |this, _, window, cx| {
                                     this.edit_provider(Some(&edit), window, cx)
-                                },
-                            )),
+                                })),
                         )
-                        .child(
-                            small_button(
-                                SharedString::from(format!("delete-provider-{ix}")),
-                                "Delete…",
-                            )
-                            .danger()
-                            .on_click(cx.listener(
-                                move |this, _, window, cx| {
-                                    this.delete_provider(delete.clone(), window, cx)
-                                },
-                            )),
-                        ),
+                        .child(menu_button(
+                            format!("provider-menu-{ix}"),
+                            "Provider actions",
+                            vec![MenuEntry::new("Delete…", move |this, window, cx| {
+                                this.delete_provider(delete.clone(), window, cx)
+                            })],
+                            cx,
+                        )),
                 )
-                .child(detail(
-                    format!(
-                        "{} · API {} · route {} · {identity}",
-                        provider.web_url, provider.api_url, provider.route
+                .child(
+                    div().pl(px(INDENT)).child(
+                        stats()
+                            .child(stat(
+                                format!("provider-site-{ix}"),
+                                IconName::Globe,
+                                site,
+                                Some(format!("{}\nAPI {}", provider.web_url, provider.api_url)),
+                                cx,
+                            ))
+                            .child(stat(
+                                format!("provider-route-{ix}"),
+                                IconName::Route,
+                                route,
+                                Some(match provider.route {
+                                    ProviderRoute::Hosts => {
+                                        "The oracle calls the API through a host".to_owned()
+                                    }
+                                    _ => "The oracle calls the API".to_owned(),
+                                }),
+                                cx,
+                            ))
+                            .child(stat(
+                                format!("provider-identity-{ix}"),
+                                IconName::User,
+                                identity.0,
+                                identity.1,
+                                cx,
+                            )),
                     ),
-                    cx,
-                ));
-            let mut any = false;
-            for (cix, credential) in credentials
+                );
+            let own: Vec<&GitCredential> = credentials
                 .iter()
                 .filter(|c| c.provider == provider.name)
-                .enumerate()
-            {
-                any = true;
-                el = el.child(self.render_credential(&format!("{ix}-{cix}"), credential, cx));
+                .collect();
+            let mut rows =
+                v_flex()
+                    .pl(px(INDENT))
+                    .gap_1()
+                    .child(section("Credentials", None, Vec::new(), cx));
+            for (cix, credential) in own.iter().enumerate() {
+                rows = rows.child(self.render_credential(&format!("{ix}-{cix}"), credential, cx));
             }
-            if !any {
-                el = el.child(detail("No Git credentials. Without one, codespaces can only read public repositories.", cx));
+            if own.is_empty() {
+                rows = rows.child(detail(
+                    "None. Codespaces can read only public repositories.",
+                    cx,
+                ));
             }
+            el = el.child(rows);
             page = page.child(el);
         }
         page.into_any_element()

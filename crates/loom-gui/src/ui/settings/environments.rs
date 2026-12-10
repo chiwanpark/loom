@@ -1,18 +1,22 @@
 use std::collections::BTreeMap;
 
 use gpui::{
-    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString, Styled,
-    Window, div,
+    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, Styled, Window, div,
+    prelude::FluentBuilder, px,
 };
-use gpui_component::button::ButtonVariants;
 use gpui_component::{Disableable, h_flex, v_flex};
-use loom_client::oracle_proto::{Feature, Image, NamedFeature, valid_name};
-use loom_view_model::settings::{
-    age, defaults_label, mount_label, parse_variables, variables_text,
+use gpui_kit_assets::IconName;
+use loom_client::oracle_proto::{
+    Feature, HostCheckStatus, Image, NamedEnvironment, NamedFeature, valid_name,
 };
+use loom_view_model::settings::{defaults_label, mount_label, parse_variables, variables_text};
 
 use super::form::{self, Field};
-use super::{SettingsView, card, danger, detail, empty, header, now_unix, small_button, subheader};
+use super::parts::{
+    INDENT, MenuEntry, age_stat, badge, icon_button, list, list_row, menu_button, stat, stats,
+    status_line, title,
+};
+use super::{SettingsView, card, detail, empty, header, now_unix, small_button, subheader};
 use crate::ui::notify;
 
 fn count(n: usize, one: &str, many: &str) -> String {
@@ -62,13 +66,6 @@ pub(super) fn startup_summary(script: Option<&String>) -> String {
         ),
         None => "no startup script".to_owned(),
     }
-}
-
-fn feature_summary(feature: &Feature) -> String {
-    let mut parts = Vec::new();
-    variables_summary(&mut parts, &feature.variables);
-    parts.push(script_summary(feature.setup_script.as_ref()));
-    parts.join(" · ")
 }
 
 pub(super) fn parse_features(lines: &[String], known: &[String]) -> Result<Vec<String>, String> {
@@ -241,55 +238,282 @@ impl SettingsView {
         let add = small_button("new-feature", "New feature…")
             .on_click(cx.listener(|this, _, window, cx| this.edit_feature(None, window, cx)))
             .into_any_element();
-        let mut page = page.child(subheader("Features", vec![add])).child(detail(
-            "A feature is a setup script and environment variables that the images of environments can share, such as the installation of a tool. The features of an image install in their sequence before its own setup script.",
+        let page = page.child(subheader("Features", vec![add])).child(detail(
+            "Setup scripts and variables that images can share. An image installs its features in sequence, before its own setup script.",
             cx,
         ));
         if features.is_empty() {
-            page = page.child(empty("No features.", cx));
+            return page.child(empty("No features.", cx));
         }
+        let mut rows = list(cx);
         for (ix, feature) in features.iter().enumerate() {
             let used: Vec<String> = environments
                 .iter()
                 .filter(|e| e.environment.image.features.contains(&feature.name))
                 .map(|e| e.name.clone())
                 .collect();
-            let mut summary = feature_summary(&feature.feature);
-            summary.push_str(&format!(" · updated {}", age(now, feature.updated_at)));
-            if !used.is_empty() {
-                summary.push_str(&format!(" · environments {}", used.join(", ")));
-            }
+            let script = feature.feature.setup_script.as_ref();
+            let variables = feature.feature.variables.len();
             let edit_feature = feature.clone();
             let delete_name = feature.name.clone();
-            let el = card(cx)
-                .debug_selector(move || format!("settings-feature-{ix}"))
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .child(div().flex_1().text_sm().child(feature.name.clone()))
-                        .child(
-                            small_button(SharedString::from(format!("edit-feature-{ix}")), "Edit…")
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.edit_feature(Some(&edit_feature), window, cx)
-                                })),
-                        )
-                        .child(
-                            small_button(
-                                SharedString::from(format!("delete-feature-{ix}")),
-                                "Delete…",
+            rows = rows.child(
+                list_row(ix == 0, cx)
+                    .debug_selector(move || format!("settings-feature-{ix}"))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(title(IconName::Puzzle, feature.name.clone(), cx))
+                            .child(div().flex_1())
+                            .child(
+                                stats()
+                                    .when(variables > 0, |el| {
+                                        el.child(stat(
+                                            format!("feature-variables-{ix}"),
+                                            IconName::Variable,
+                                            count(variables, "variable", "variables"),
+                                            None,
+                                            cx,
+                                        ))
+                                    })
+                                    .when_some(script, |el, script| {
+                                        el.child(stat(
+                                            format!("feature-script-{ix}"),
+                                            IconName::ScrollText,
+                                            "Setup script",
+                                            Some(script_summary(Some(script))),
+                                            cx,
+                                        ))
+                                    })
+                                    .child(stat(
+                                        format!("feature-used-{ix}"),
+                                        IconName::Container,
+                                        if used.is_empty() {
+                                            "Not used".to_owned()
+                                        } else {
+                                            used.join(", ")
+                                        },
+                                        Some("Environments that use this feature".to_owned()),
+                                        cx,
+                                    ))
+                                    .child(age_stat(
+                                        format!("feature-updated-{ix}"),
+                                        "Updated",
+                                        now,
+                                        feature.updated_at,
+                                        cx,
+                                    )),
                             )
-                            .danger()
-                            .on_click(cx.listener(
-                                move |this, _, window, cx| {
+                            .child(
+                                icon_button(format!("edit-feature-{ix}"), IconName::Pencil, "Edit")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.edit_feature(Some(&edit_feature), window, cx)
+                                    })),
+                            )
+                            .child(menu_button(
+                                format!("feature-menu-{ix}"),
+                                "Feature actions",
+                                vec![MenuEntry::new("Delete…", move |this, window, cx| {
                                     this.delete_feature(delete_name.clone(), window, cx)
-                                },
+                                })],
+                                cx,
                             )),
-                        ),
-                )
-                .child(detail(summary, cx));
-            page = page.child(el);
+                    ),
+            );
         }
-        page
+        page.child(rows)
+    }
+
+    fn render_environment(
+        &self,
+        ix: usize,
+        env: &NamedEnvironment,
+        open: usize,
+        online: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let now = now_unix();
+        let environment = &env.environment;
+        let host = environment.host.clone();
+        let prebuilding = self.is_busy(&format!("prebuild-environment-{}", env.name));
+        let busy = self.is_busy("default-environment");
+        let (edit_env, prebuild_name, delete_name) =
+            (env.clone(), env.name.clone(), env.name.clone());
+        let default_name = (!env.default).then(|| env.name.clone());
+        let header = h_flex()
+            .gap_2()
+            .child(title(IconName::Container, env.name.clone(), cx))
+            .when(env.default, |el| {
+                el.child(badge(Some(IconName::Star), "Default", cx))
+            })
+            .child(div().flex_1())
+            .child(
+                icon_button(
+                    format!("prebuild-environment-{ix}"),
+                    IconName::Hammer,
+                    "Prebuild the image",
+                )
+                .loading(prebuilding)
+                .disabled(prebuilding || !online)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.prebuild_environment(prebuild_name.clone(), window, cx)
+                })),
+            )
+            .child(
+                icon_button(format!("edit-environment-{ix}"), IconName::Pencil, "Edit").on_click(
+                    cx.listener(move |this, _, window, cx| {
+                        this.edit_environment(edit_env.clone(), window, cx)
+                    }),
+                ),
+            )
+            .child(menu_button(
+                format!("environment-menu-{ix}"),
+                "Environment actions",
+                vec![
+                    MenuEntry::new(
+                        if env.default {
+                            "Clear default"
+                        } else {
+                            "Make default"
+                        },
+                        move |this, window, cx| {
+                            this.set_default_environment(default_name.clone(), window, cx)
+                        },
+                    )
+                    .disabled(busy),
+                    MenuEntry::Separator,
+                    MenuEntry::new("Delete…", move |this, window, cx| {
+                        this.delete_environment(delete_name.clone(), window, cx)
+                    }),
+                ],
+                cx,
+            ));
+        let image = &environment.image;
+        let access = &environment.access;
+        let secrets = access.secrets.len() + access.secret_files.len();
+        let mut access_notes: Vec<String> = access
+            .git_credentials
+            .iter()
+            .map(|c| format!("Git credential {c}"))
+            .collect();
+        access_notes.extend(
+            access
+                .secrets
+                .iter()
+                .map(|(variable, secret)| format!("{variable} from {secret}")),
+        );
+        access_notes.extend(
+            access
+                .secret_files
+                .iter()
+                .map(|(path, secret)| format!("{path} from {secret}")),
+        );
+        let row = stats()
+            .child(stat(
+                format!("environment-host-{ix}"),
+                IconName::Server,
+                host.clone(),
+                Some("Host".to_owned()),
+                cx,
+            ))
+            .child(stat(
+                format!("environment-open-{ix}"),
+                IconName::Box,
+                count(open, "codespace", "codespaces"),
+                Some("Open codespaces".to_owned()),
+                cx,
+            ))
+            .child(stat(
+                format!("environment-image-{ix}"),
+                IconName::Layers,
+                image
+                    .base_image
+                    .clone()
+                    .unwrap_or_else(|| "Default image".to_owned()),
+                Some(image_summary(image)),
+                cx,
+            ))
+            .when(!image.features.is_empty(), |el| {
+                el.child(stat(
+                    format!("environment-features-{ix}"),
+                    IconName::Puzzle,
+                    image.features.join(", "),
+                    Some("Features".to_owned()),
+                    cx,
+                ))
+            })
+            .when_some(environment.startup_script.as_ref(), |el, script| {
+                el.child(stat(
+                    format!("environment-startup-{ix}"),
+                    IconName::SquareTerminal,
+                    "Startup script",
+                    Some(startup_summary(Some(script))),
+                    cx,
+                ))
+            })
+            .when(!environment.volumes.is_empty(), |el| {
+                el.child(stat(
+                    format!("environment-volumes-{ix}"),
+                    IconName::HardDrive,
+                    count(environment.volumes.len(), "volume", "volumes"),
+                    Some(
+                        environment
+                            .volumes
+                            .iter()
+                            .map(mount_label)
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                    ),
+                    cx,
+                ))
+            })
+            .when(!access.git_credentials.is_empty(), |el| {
+                el.child(stat(
+                    format!("environment-git-{ix}"),
+                    IconName::GitBranch,
+                    access.git_credentials.join(", "),
+                    Some("Git credentials".to_owned()),
+                    cx,
+                ))
+            })
+            .when(secrets > 0, |el| {
+                el.child(stat(
+                    format!("environment-secrets-{ix}"),
+                    IconName::KeyRound,
+                    count(secrets, "secret", "secrets"),
+                    Some(access_notes.join("\n")),
+                    cx,
+                ))
+            })
+            .when_some(defaults_label(&environment.defaults), |el, defaults| {
+                el.child(stat(
+                    format!("environment-defaults-{ix}"),
+                    IconName::SlidersHorizontal,
+                    defaults,
+                    Some("Defaults for new codespaces".to_owned()),
+                    cx,
+                ))
+            })
+            .child(age_stat(
+                format!("environment-updated-{ix}"),
+                "Updated",
+                now,
+                env.updated_at,
+                cx,
+            ));
+        card(cx)
+            .debug_selector(move || format!("settings-environment-{ix}"))
+            .child(header)
+            .child(div().pl(px(INDENT)).child(row))
+            .when(!online, |el| {
+                el.child(div().pl(px(INDENT)).child(status_line(
+                    format!("environment-offline-{ix}"),
+                    HostCheckStatus::Warning,
+                    format!("The host {host} is offline"),
+                    None,
+                    cx,
+                )))
+            })
+            .into_any_element()
     }
 
     pub(super) fn render_environments(
@@ -297,7 +521,6 @@ impl SettingsView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let now = now_unix();
         let link = self.link.read(cx);
         let environments = link.config.environments.clone();
         let hosts = link.hosts.clone();
@@ -308,7 +531,7 @@ impl SettingsView {
             .into_any_element();
         let mut page = v_flex().gap_2().child(header(
             "Environments",
-            "Each environment has a host, the image of its codespaces, a startup script, volumes, access, and defaults. A codespace is a launched environment. The hosts add their CA certificates and Docker mirrors to the images. The default environment is the first choice in the new codespace dialog.",
+            "Templates for codespaces: a host, an image, a startup script, volumes, access, and defaults. The default environment is the first choice for a new codespace.",
             vec![add],
             cx,
         ));
@@ -318,103 +541,15 @@ impl SettingsView {
         if environments.is_empty() {
             page = page.child(empty("No environments.", cx));
         }
-        let busy = self.is_busy("default-environment");
         for (ix, env) in environments.iter().enumerate() {
             let open = codespaces
                 .iter()
                 .filter(|c| c.environment == env.name && loom_view_model::codespaces::is_listed(c))
                 .count();
-            let host = &env.environment.host;
-            let online = hosts.iter().any(|h| &h.name == host && h.connected);
-            let summary = format!(
-                "host {host} · {open} open codespaces · updated {}",
-                age(now, env.updated_at)
-            );
-            let edit_env = env.clone();
-            let prebuild_name = env.name.clone();
-            let prebuilding = self.is_busy(&format!("prebuild-environment-{}", env.name));
-            let delete_name = env.name.clone();
-            let default_name = (!env.default).then(|| env.name.clone());
-            let title = if env.default {
-                format!("{} (default)", env.name)
-            } else {
-                env.name.clone()
-            };
-            let mut el = card(cx)
-                .debug_selector(move || format!("settings-environment-{ix}"))
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .child(div().flex_1().text_sm().child(title))
-                        .child(
-                            small_button(
-                                SharedString::from(format!("default-environment-{ix}")),
-                                if env.default {
-                                    "Clear default"
-                                } else {
-                                    "Make default"
-                                },
-                            )
-                            .disabled(busy)
-                            .on_click(cx.listener(
-                                move |this, _, window, cx| {
-                                    this.set_default_environment(default_name.clone(), window, cx)
-                                },
-                            )),
-                        )
-                        .child(
-                            small_button(
-                                SharedString::from(format!("edit-environment-{ix}")),
-                                "Edit",
-                            )
-                            .on_click(cx.listener(
-                                move |this, _, window, cx| {
-                                    this.edit_environment(edit_env.clone(), window, cx)
-                                },
-                            )),
-                        )
-                        .child(
-                            small_button(
-                                SharedString::from(format!("prebuild-environment-{ix}")),
-                                "Prebuild",
-                            )
-                            .loading(prebuilding)
-                            .disabled(prebuilding || !online)
-                            .on_click(cx.listener(
-                                move |this, _, window, cx| {
-                                    this.prebuild_environment(prebuild_name.clone(), window, cx)
-                                },
-                            )),
-                        )
-                        .child(
-                            small_button(
-                                SharedString::from(format!("delete-environment-{ix}")),
-                                "Delete…",
-                            )
-                            .danger()
-                            .on_click(cx.listener(
-                                move |this, _, window, cx| {
-                                    this.delete_environment(delete_name.clone(), window, cx)
-                                },
-                            )),
-                        ),
-                )
-                .child(detail(summary, cx))
-                .child(detail(image_summary(&env.environment.image), cx))
-                .child(detail(
-                    startup_summary(env.environment.startup_script.as_ref()),
-                    cx,
-                ));
-            if !online {
-                el = el.child(danger(format!("The host {host} is offline."), cx));
-            }
-            for mount in &env.environment.volumes {
-                el = el.child(detail(format!("volume {}", mount_label(mount)), cx));
-            }
-            if let Some(defaults) = defaults_label(&env.environment.defaults) {
-                el = el.child(detail(format!("defaults: {defaults}"), cx));
-            }
-            page = page.child(el);
+            let online = hosts
+                .iter()
+                .any(|h| h.name == env.environment.host && h.connected);
+            page = page.child(self.render_environment(ix, env, open, online, cx));
         }
         if features_supported {
             page = self.render_features(page, cx);
@@ -447,13 +582,5 @@ mod tests {
             "default base image · features rust, zsh · no setup script"
         );
         assert_eq!(startup_summary(None), "no startup script");
-        let feature = Feature {
-            setup_script: Some("a\nb".into()),
-            variables: BTreeMap::from([("A".into(), "1".into())]),
-        };
-        assert_eq!(
-            feature_summary(&feature),
-            "1 variable · 2 lines of setup script"
-        );
     }
 }

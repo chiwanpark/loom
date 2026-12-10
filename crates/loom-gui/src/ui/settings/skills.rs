@@ -14,10 +14,14 @@ use loom_client::oracle_proto::{
     skill_description, skill_name_from, valid_skill_name, valid_skill_path,
 };
 use loom_client::read_skill;
-use loom_view_model::settings::{age, copy_name};
+use loom_view_model::settings::copy_name;
 
 use super::editor::TextFile;
 use super::form::{self, Field};
+use super::parts::{
+    MenuEntry, age_stat, icon_button, list, list_row, menu_button, plural, stat, stats, title,
+    with_tooltip,
+};
 use super::{SettingsView, card, danger, detail, empty, header, now_unix, small_button, warning};
 use crate::ui::notify;
 
@@ -942,7 +946,7 @@ impl SettingsView {
             .into_any_element();
         let mut page = v_flex().gap_2().child(header(
             "Skills",
-            "Skills in the Agent Skills format: a SKILL.md file with a name and a description, and other files that the skill uses. Select skills in a preset to give them to its codespaces.",
+            "Agent Skills: a SKILL.md file and the files that it uses. A preset gives its skills to its codespaces.",
             vec![import, add],
             cx,
         ));
@@ -958,37 +962,63 @@ impl SettingsView {
             page = page.child(draft);
         }
         if skills.is_empty() {
-            page = page.child(empty("No skills.", cx));
+            return page.child(empty("No skills.", cx)).into_any_element();
         }
+        let mut rows = list(cx);
         for (ix, skill) in skills.iter().enumerate() {
             let uses: Vec<String> = presets
                 .iter()
                 .filter(|p| p.skills.contains(&skill.name))
                 .map(|p| p.name.clone())
                 .collect();
-            let facts = [
-                format!("{} files", skill.files.len()),
-                format!("{} KB", skill.bytes.div_ceil(1024)),
-                if uses.is_empty() {
-                    "no presets".to_owned()
-                } else {
-                    format!("presets {}", uses.join(", "))
-                },
-                format!("changed {}", age(now, skill.updated_at)),
-            ];
             let loading = self.is_busy(&format!("skill:{}", skill.name));
             let (edit, duplicate, delete) =
                 (skill.name.clone(), skill.name.clone(), skill.name.clone());
-            page = page.child(
-                card(cx)
+            let description = skill.description.clone();
+            rows = rows.child(
+                list_row(ix == 0, cx)
                     .debug_selector(move || format!("settings-skill-{ix}"))
                     .child(
                         h_flex()
                             .gap_2()
-                            .child(div().flex_1().text_sm().child(skill.name.clone()))
+                            .child(title(
+                                gpui_kit_assets::IconName::WandSparkles,
+                                skill.name.clone(),
+                                cx,
+                            ))
+                            .child(div().flex_1())
                             .child(
-                                small_button(
-                                    SharedString::from(format!("edit-skill-{ix}")),
+                                stats()
+                                    .child(stat(
+                                        format!("skill-files-{ix}"),
+                                        gpui_kit_assets::IconName::File,
+                                        plural(skill.files.len(), "file", "files"),
+                                        Some(format!("{} KB", skill.bytes.div_ceil(1024))),
+                                        cx,
+                                    ))
+                                    .child(stat(
+                                        format!("skill-presets-{ix}"),
+                                        gpui_kit_assets::IconName::SlidersHorizontal,
+                                        if uses.is_empty() {
+                                            "Not used".to_owned()
+                                        } else {
+                                            uses.join(", ")
+                                        },
+                                        Some("Presets that use this skill".to_owned()),
+                                        cx,
+                                    ))
+                                    .child(age_stat(
+                                        format!("skill-changed-{ix}"),
+                                        "Changed",
+                                        now,
+                                        skill.updated_at,
+                                        cx,
+                                    )),
+                            )
+                            .child(
+                                icon_button(
+                                    format!("edit-skill-{ix}"),
+                                    gpui_kit_assets::IconName::Pencil,
                                     "Edit",
                                 )
                                 .loading(loading)
@@ -998,42 +1028,37 @@ impl SettingsView {
                                     },
                                 )),
                             )
-                            .child(
-                                small_button(
-                                    SharedString::from(format!("duplicate-skill-{ix}")),
-                                    "Duplicate…",
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, window, cx| {
+                            .child(menu_button(
+                                format!("skill-menu-{ix}"),
+                                "Skill actions",
+                                vec![
+                                    MenuEntry::new("Duplicate…", move |this, window, cx| {
                                         this.duplicate_skill(duplicate.clone(), window, cx)
-                                    },
-                                )),
-                            )
-                            .child(
-                                small_button(
-                                    SharedString::from(format!("delete-skill-{ix}")),
-                                    "Delete…",
-                                )
-                                .danger()
-                                .on_click(cx.listener(
-                                    move |this, _, window, cx| {
+                                    }),
+                                    MenuEntry::Separator,
+                                    MenuEntry::new("Delete…", move |this, window, cx| {
                                         this.delete_skill(delete.clone(), window, cx)
-                                    },
-                                )),
-                            ),
+                                    }),
+                                ],
+                                cx,
+                            )),
                     )
-                    .when(!skill.description.is_empty(), |el| {
+                    .when(!description.is_empty(), |el| {
                         el.child(
-                            div()
-                                .text_xs()
-                                .whitespace_normal()
-                                .child(skill.description.clone()),
+                            div().pl(px(super::parts::INDENT)).child(with_tooltip(
+                                div()
+                                    .id(SharedString::from(format!("skill-description-{ix}")))
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .truncate()
+                                    .child(description.clone()),
+                                Some(description),
+                            )),
                         )
-                    })
-                    .child(detail(facts.join(" · "), cx)),
+                    }),
             );
         }
-        page.into_any_element()
+        page.child(rows).into_any_element()
     }
 }
 
