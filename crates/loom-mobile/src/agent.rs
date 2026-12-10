@@ -191,8 +191,9 @@ impl State {
                     self.open.remove(&id);
                     self.sessions_changed = true;
                 }
-                loom_client::proto::Notice::NotesChanged { version } => {
+                loom_client::proto::Notice::NotesChanged { directory, version } => {
                     self.queue.push(AgentUpdate::NotesChanged {
+                        directory,
                         version: version_text(&version),
                     });
                 }
@@ -638,11 +639,36 @@ impl AgentConnection {
     }
 
     /// Starts a session, with the agent's default model unless `model` names
-    /// one.
-    pub async fn create_session(self: Arc<Self>, model: Option<String>) -> Result<SessionSummary> {
+    /// one, in `directory`, absolute or relative to the workspace, or in the
+    /// workspace.
+    pub async fn create_session(
+        self: Arc<Self>,
+        model: Option<String>,
+        directory: Option<String>,
+    ) -> Result<SessionSummary> {
         let shared = self.shared.clone();
         let info = with_client(&self.shared, move |client| async move {
-            Ok(client.create_session(model.as_deref()).await?)
+            Ok(client
+                .create_session_in(model.as_deref(), directory.as_deref(), None)
+                .await?)
+        })
+        .await?;
+        let summary = SessionSummary::from(&info);
+        shared.lock().session_updated(info);
+        shared.wake.notify_one();
+        Ok(summary)
+    }
+
+    pub async fn set_session_directory(
+        self: Arc<Self>,
+        session: String,
+        directory: String,
+    ) -> Result<SessionSummary> {
+        let shared = self.shared.clone();
+        let info = with_client(&self.shared, move |client| async move {
+            Ok(client
+                .set_session_directory(&session_id(session), &directory)
+                .await?)
         })
         .await?;
         let summary = SessionSummary::from(&info);
@@ -982,21 +1008,29 @@ impl AgentConnection {
         .await
     }
 
-    /// The agent's notes, which its sessions share.
-    pub async fn notes(self: Arc<Self>) -> Result<Notes> {
+    /// The notes of `directory`, or of the workspace, which the sessions in
+    /// it share.
+    pub async fn notes(self: Arc<Self>, directory: Option<String>) -> Result<Notes> {
         with_client(&self.shared, move |client| async move {
-            Ok(client.notes().await?.into())
+            Ok(client.notes(directory.as_deref()).await?.into())
         })
         .await
     }
 
-    /// Replaces the agent's notes if they are still at `expected`, the
-    /// version that was read; returns the new version.
-    pub async fn write_notes(self: Arc<Self>, text: String, expected: String) -> Result<String> {
+    /// Replaces the notes of `directory` if they are still at `expected`,
+    /// the version that was read; returns the new version.
+    pub async fn write_notes(
+        self: Arc<Self>,
+        directory: Option<String>,
+        text: String,
+        expected: String,
+    ) -> Result<String> {
         let expected =
             parse_version(&expected).ok_or_else(|| LoomError::invalid("not a notes version"))?;
         with_client(&self.shared, move |client| async move {
-            let version = client.write_notes(text, expected).await?;
+            let version = client
+                .write_notes(directory.as_deref(), text, expected)
+                .await?;
             Ok(version_text(&version))
         })
         .await

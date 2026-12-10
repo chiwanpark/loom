@@ -424,6 +424,7 @@ pub struct SessionInfo {
     pub created_at: u64,
     pub title: Option<String>,
     pub archived: bool,
+    pub directory: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

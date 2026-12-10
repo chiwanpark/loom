@@ -14,7 +14,7 @@ use crate::session::{
     UsageSoFar,
 };
 
-pub const PROTOCOL_VERSION: u16 = 26;
+pub const PROTOCOL_VERSION: u16 = 27;
 pub const UPDATE_PROTOCOL_MIN: u16 = 15;
 
 pub type RequestId = u64;
@@ -119,6 +119,8 @@ pub enum Command {
     ListSessions,
     CreateSession {
         model: Option<String>,
+        directory: Option<String>,
+        worktree: Option<NewWorktree>,
     },
     /// Follows a session's events. The agent answers with the session's
     /// info, then sends its events in [`ServerMessage::Events`] batches.
@@ -224,11 +226,14 @@ pub enum Command {
     DeleteSession {
         session: SessionId,
     },
-    GetWorkspaceChanges,
+    GetWorkspaceChanges {
+        directory: Option<String>,
+    },
     /// With `committed`, the diff of the file in the commits of
     /// [`WorkspaceChanges::committed`], from its merge base to `HEAD`;
     /// otherwise the uncommitted changes against `HEAD`.
     GetFileDiff {
+        directory: Option<String>,
         path: String,
         old_path: Option<String>,
         committed: bool,
@@ -297,15 +302,19 @@ pub enum Command {
     ClearSession {
         session: SessionId,
     },
-    /// The agent's notes: the knowledge about its workspace, which all of
-    /// its sessions share and which stays when a conversation is compacted
-    /// or cleared. Answered with [`Payload::Notes`].
-    GetNotes,
-    /// Replaces the agent's notes, during a turn too; an empty `text` clears
-    /// them. Fails with [`ErrorCode::Conflict`] when the notes no longer have
-    /// the `expected` version, that is, they changed since the client read
-    /// them. Answered with [`Payload::NotesWritten`].
+    /// The notes of a directory: the knowledge about it, which all of the
+    /// sessions that work in it share and which stays when a conversation
+    /// is compacted or cleared. `None` is the workspace. Answered with
+    /// [`Payload::Notes`].
+    GetNotes {
+        directory: Option<String>,
+    },
+    /// Replaces the notes of a directory, during a turn too; an empty `text`
+    /// clears them. Fails with [`ErrorCode::Conflict`] when the notes no
+    /// longer have the `expected` version, that is, they changed since the
+    /// client read them. Answered with [`Payload::NotesWritten`].
     WriteNotes {
+        directory: Option<String>,
         text: String,
         expected: FileVersion,
     },
@@ -463,6 +472,16 @@ pub enum Command {
     ContinueSession {
         session: SessionId,
     },
+    SetSessionDirectory {
+        session: SessionId,
+        directory: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewWorktree {
+    pub branch: String,
+    pub base: Option<String>,
 }
 
 /// The most bytes in one [`Command::UploadChunk`].
@@ -676,6 +695,7 @@ pub enum ConfigReload {
 /// A session's notes.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NotesContent {
+    pub directory: String,
     pub text: String,
     /// A SHA-256 hash of `text`, for [`Command::WriteNotes`].
     pub version: FileVersion,
@@ -1056,9 +1076,11 @@ pub enum Notice {
     ShuttingDown,
     SessionUpdated(SessionInfo),
     SessionRemoved(SessionId),
-    /// The agent's notes changed, by a session or a client. The `version` is
-    /// the hash of their new text, as in [`NotesContent`].
+    /// The notes of `directory`, an absolute path, changed, by a session or
+    /// a client. The `version` is the hash of their new text, as in
+    /// [`NotesContent`].
     NotesChanged {
+        directory: String,
         version: FileVersion,
     },
     /// A session's task list changed, by the agent or a client.

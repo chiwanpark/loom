@@ -8,10 +8,11 @@ use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 
 use crate::error::{Result, ToolError};
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Workspace {
     root: PathBuf,
-    locks: LockManager,
+    dir: PathBuf,
+    locks: Arc<LockManager>,
 }
 
 impl Workspace {
@@ -27,13 +28,39 @@ impl Workspace {
             )));
         }
         Ok(Self {
+            dir: root.clone(),
             root,
-            locks: LockManager::default(),
+            locks: Arc::default(),
+        })
+    }
+
+    pub fn with_dir(&self, dir: impl AsRef<Path>) -> Result<Self> {
+        let dir = self.root.join(dir.as_ref());
+        let dir = dir
+            .canonicalize()
+            .map_err(|err| ToolError::io(format!("cannot open {}", dir.display()), err))?;
+        if !dir.starts_with(&self.root) {
+            return Err(ToolError::OutsideWorkspace(dir));
+        }
+        if !dir.is_dir() {
+            return Err(ToolError::failed(format!(
+                "{} is not a directory",
+                dir.display()
+            )));
+        }
+        Ok(Self {
+            root: self.root.clone(),
+            dir,
+            locks: self.locks.clone(),
         })
     }
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
     }
 
     pub fn locks(&self) -> &LockManager {
@@ -54,7 +81,7 @@ impl Workspace {
         let joined = if expanded.is_absolute() {
             expanded
         } else {
-            self.root.join(expanded)
+            self.dir.join(expanded)
         };
         let normalized = normalize_lexically(&joined);
         let resolved = resolve_existing_prefix(&normalized);
@@ -66,7 +93,7 @@ impl Workspace {
     }
 
     pub fn display_path(&self, path: &Path) -> String {
-        match path.strip_prefix(&self.root) {
+        match path.strip_prefix(&self.dir) {
             Ok(relative) if relative.as_os_str().is_empty() => ".".into(),
             Ok(relative) => relative.display().to_string(),
             Err(_) => path.display().to_string(),
@@ -338,6 +365,28 @@ mod tests {
             Err(ToolError::OutsideWorkspace(_))
         ));
         assert!(workspace.resolve(allowed.to_str().unwrap()).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_directory_in_the_workspace_resolves_relative_paths_and_shares_locks() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("app/src")).unwrap();
+        let workspace = Workspace::new(dir.path()).unwrap();
+        let app = workspace.with_dir("app").unwrap();
+        assert_eq!(app.root(), workspace.root());
+        assert_eq!(app.dir(), workspace.root().join("app"));
+        let resolved = app.resolve("src/main.rs").unwrap();
+        assert_eq!(resolved, workspace.root().join("app/src/main.rs"));
+        assert_eq!(app.display_path(&resolved), "src/main.rs");
+        assert!(app.resolve("../other.txt").is_ok());
+        assert!(app.resolve("../../escape.txt").is_err());
+        assert!(workspace.with_dir("..").is_err());
+        assert!(workspace.with_dir("missing").is_err());
+        let absolute = workspace.with_dir(workspace.root().join("app")).unwrap();
+        assert_eq!(absolute.dir(), app.dir());
+        let path = workspace.root().join("app/a");
+        let _held = workspace.locks().lock_file(&path, FileAccess::Write).await;
+        assert!(app.locks().try_lock_file(&path, FileAccess::Read).is_none());
     }
 
     #[tokio::test]

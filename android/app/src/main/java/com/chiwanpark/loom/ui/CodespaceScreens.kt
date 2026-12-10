@@ -102,12 +102,12 @@ fun openCodespace(
     val open = oracle.lists?.sessions.orEmpty()
         .any { it.codespace == codespace.id && !it.session.archived }
     val session = if (fresh) {
-        codespaceConnection(app, loom, oracle, codespace).createSession(null).id
+        codespaceConnection(app, loom, oracle, codespace).createSession(null, null).id
     } else if (open) {
         null
     } else {
         val agent = codespaceConnection(app, loom, oracle, codespace)
-        if (agent.listSessions().none { !it.archived }) agent.createSession(null).id else null
+        if (agent.listSessions().none { !it.archived }) agent.createSession(null, null).id else null
     }
     val screen = Screen.Codespace(oracle.host, instance, session)
     if (replace) {

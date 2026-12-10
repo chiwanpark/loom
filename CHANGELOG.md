@@ -6,7 +6,7 @@ All notable changes to Loom are listed here, newest first. Versions follow [Sema
 
 ### Upgrade notes
 
-- **Update the oracle, the hosts, the agents, and the clients together.** The protocol version of the agents is now 26, and the commands and the events of the oracle changed. A component of this version does not work with a component of an earlier version.
+- **Update the oracle, the hosts, the agents, and the clients together.** The protocol version of the agents is now 27, and the commands and the events of the oracle changed. A component of this version does not work with a component of an earlier version.
 - **Workspaces become environments.** When the oracle starts, it changes each workspace to an environment with the same name. The environment gets the host, the volumes, the access, and the defaults of the workspace, and the image of the environment that the workspace used. The codespaces and the notes of the workspace move to the environment. When a workspace had two or more Git credentials for one Git provider, the environment keeps the first. Codespaces no longer clone repositories: to clone them in new codespaces, add `git clone` to the startup script of the environment. See [Upgrade from workspaces](doc/oracle.md#upgrade-from-workspaces).
 
 ### Changes
@@ -16,13 +16,17 @@ All notable changes to Loom are listed here, newest first. Versions follow [Sema
 - **Startup script.** An environment can have a startup script. The agent runs it with `bash` once, when the codespace is created, as the user `dev` in `/workspaces`, after the secrets, the secret files, and Git are ready. Use it to clone and prepare repositories. When the script fails, the codespace starts with a warning. See [Startup script](doc/host.md#startup-script).
 - **One Git credential for each Git provider.** The access of an environment has at most one Git credential for each Git provider. The codespace signs in `gh` and sets the Git identity for each provider.
 - **The working directory of a codespace is `/workspaces`.** The agent finds the Git repositories in `/workspaces` and in its subdirectories, two levels deep. The **Changes** panel shows the changes of each repository under its directory.
-- **Notes for each directory.** The notes of the oracle belong to a directory in `/workspaces` of an environment, for example `/workspaces/server`. The control service has the new `list_notes`, `get_notes`, and `set_notes` commands. See [Notes](doc/oracle.md#notes).
+- **Notes for each directory.** The notes belong to a directory in `/workspaces` of an environment, for example `/workspaces/server`. A session uses the notes of its working directory, and the **Notes** tab shows the notes of the working directory of the active session. An agent puts its earlier notes in the notes of the directory that the environment had for its notes. The control service has the new `list_notes`, `get_notes`, and `set_notes` commands. See [Notes](doc/oracle.md#notes) and [Notes](doc/sessions.md#notes).
+- **The harmful check covers all of `/workspaces`.** Changes anywhere in `/workspaces` are inside the workspace, also when the working directory of the session is a subdirectory. The `.env` files and the `.git` directory are protected at the root of each repository in `/workspaces`. See [Harmful tool calls](doc/policy.md#harmful-tool-calls).
+- **The Changes panel shows the working directory of the session.** On the desktop and in the Android app, the panel shows the uncommitted changes of the working directory of the session that shows.
 - **The session archive belongs to the environment.** **Resume** lists the sessions of the closed codespaces of the same environment.
 - **Removed commands.** The control service no longer has the workspace commands, `search_repositories`, and `list_branches`. See [Control service](doc/oracle.md#control-service).
 
 ### New features
 
 - **Default environment.** On the **Environments** page of the desktop client, **Make default** makes an environment the first choice of the **New codespace** dialogs, and **Clear default** clears it. The oracle has the new `set_default_environment` command. See [Control service](doc/oracle.md#control-service).
+- **A working directory for each session.** **New session** asks for the working directory of the session. The default is `/workspaces`. `/new <directory>` starts a session in a directory, and `/cd <directory>` changes the directory of a session when no turn runs. Shell commands start in the working directory, and the system prompt has the `AGENTS.md` files of the directories between `/workspaces` and the working directory. See [Working directory](doc/sessions.md#working-directory).
+- **Worktree sessions.** In the **New session** dialog of the desktop client, type a branch in **Worktree branch**. The agent makes a git worktree of the repository in the directory, with the new branch, in `/workspaces/worktrees`. The session works in the worktree and uses the notes of the repository. When you delete the session, the agent removes a worktree without uncommitted changes. See [Worktree sessions](doc/sessions.md#worktree-sessions).
 
 ### Fixes
 

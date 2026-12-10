@@ -36,6 +36,7 @@ pub struct ServeOptions {
     pub config_loader: Option<ConfigLoader>,
     pub repository_dirs: Vec<PathBuf>,
     pub shared_notes: Option<Arc<dyn SharedNotes>>,
+    pub legacy_notes_directory: Option<PathBuf>,
 }
 
 pub struct Started {
@@ -68,6 +69,7 @@ pub async fn serve(options: ServeOptions) -> anyhow::Result<i32> {
         config_loader,
         repository_dirs,
         shared_notes,
+        legacy_notes_directory,
     } = options;
     let workspace = resolve_workspace(workspace.as_deref(), &config, &dirs)?;
     let instance = new_instance_id();
@@ -104,6 +106,7 @@ pub async fn serve(options: ServeOptions) -> anyhow::Result<i32> {
     options.config_loader = config_loader;
     options.repository_dirs = repository_dirs;
     options.shared_notes = shared_notes;
+    options.legacy_notes_directory = legacy_notes_directory;
     // Notifications go through the relay, so only an agent with one sends them.
     let (push_observer, push_events) = match relay_endpoint {
         Some(_) => {

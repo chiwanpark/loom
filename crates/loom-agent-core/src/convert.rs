@@ -259,7 +259,10 @@ pub fn api_error(err: &crate::CoreError) -> loom_proto::ApiError {
         | CoreError::NothingToContinue
         | CoreError::NotesTooLarge { .. }
         | CoreError::TooManyTasks { .. }
-        | CoreError::EmptyTask => ErrorCode::BadRequest,
+        | CoreError::EmptyTask
+        | CoreError::DirectoryMissing(_)
+        | CoreError::BadDirectory(_) => ErrorCode::BadRequest,
+        CoreError::Worktree(_) => ErrorCode::Conflict,
         CoreError::NotesChanged => ErrorCode::Conflict,
         CoreError::NoSuchTask { .. } => ErrorCode::NotFound,
         CoreError::ConfigRejected(_) => ErrorCode::Config,

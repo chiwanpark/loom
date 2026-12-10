@@ -46,8 +46,8 @@ sealed interface Screen {
 
     /**
      * A file's diff: what `session` changed in it when there is one, else its
-     * uncommitted changes in git in the workspace (`oldPath` is where a
-     * renamed file came from).
+     * uncommitted changes in git in `directory`, or in the workspace
+     * (`oldPath` is where a renamed file came from).
      */
     data class Diff(
         override val host: String,
@@ -55,6 +55,7 @@ sealed interface Screen {
         val path: String,
         val oldPath: String? = null,
         val session: String? = null,
+        val directory: String? = null,
     ) : Screen, AgentScreen
 
     /** The text size and the fonts of text and code. */

@@ -243,8 +243,11 @@ mod tests {
                 session: session.clone(),
                 default: PolicyAction::Deny,
             },
-            Command::GetWorkspaceChanges,
+            Command::GetWorkspaceChanges {
+                directory: Some("app".into()),
+            },
             Command::GetFileDiff {
+                directory: None,
                 path: "src/new.rs".into(),
                 old_path: Some("src/old.rs".into()),
                 committed: true,
@@ -303,8 +306,9 @@ mod tests {
                 session: session.clone(),
             },
             Command::ReloadConfig,
-            Command::GetNotes,
+            Command::GetNotes { directory: None },
             Command::WriteNotes {
+                directory: Some("/workspaces/app".into()),
                 text: "- plan\n".into(),
                 expected: FileVersion([3; 32]),
             },
@@ -356,7 +360,23 @@ mod tests {
                 session: session.clone(),
                 seq: 12,
             },
-            Command::CreateSession { model: None },
+            Command::CreateSession {
+                model: None,
+                directory: None,
+                worktree: None,
+            },
+            Command::CreateSession {
+                model: Some("openai/gpt-5".into()),
+                directory: Some("app".into()),
+                worktree: Some(NewWorktree {
+                    branch: "fix/login".into(),
+                    base: Some("main".into()),
+                }),
+            },
+            Command::SetSessionDirectory {
+                session: session.clone(),
+                directory: "/workspaces/app".into(),
+            },
             Command::SetCommentGuard {
                 session: session.clone(),
                 enabled: false,
@@ -553,6 +573,7 @@ mod tests {
         message_roundtrip(ServerMessage::Response {
             id: 10,
             result: Ok(Payload::Notes(NotesContent {
+                directory: "/workspaces".into(),
                 text: "- plan\n".into(),
                 version: FileVersion([4; 32]),
                 max_bytes: 65536,
@@ -612,6 +633,7 @@ mod tests {
             });
         }
         message_roundtrip(ServerMessage::Notice(Notice::NotesChanged {
+            directory: "/workspaces/app".into(),
             version: FileVersion([6; 32]),
         }));
         let tasks = vec![Task {

@@ -409,8 +409,31 @@ impl Client {
     }
 
     pub async fn create_session(&self, model: Option<&str>) -> Result<SessionInfo> {
+        self.create_session_in(model, None, None).await
+    }
+
+    pub async fn create_session_in(
+        &self,
+        model: Option<&str>,
+        directory: Option<&str>,
+        worktree: Option<loom_proto::NewWorktree>,
+    ) -> Result<SessionInfo> {
         self.session(Command::CreateSession {
             model: model.map(str::to_owned),
+            directory: directory.map(str::to_owned),
+            worktree,
+        })
+        .await
+    }
+
+    pub async fn set_session_directory(
+        &self,
+        session: &SessionId,
+        directory: &str,
+    ) -> Result<SessionInfo> {
+        self.session(Command::SetSessionDirectory {
+            session: session.clone(),
+            directory: directory.to_owned(),
         })
         .await
     }
@@ -664,23 +687,31 @@ impl Client {
         }
     }
 
-    pub async fn workspace_changes(&self) -> Result<loom_proto::WorkspaceChanges> {
-        let command = Command::GetWorkspaceChanges;
+    pub async fn workspace_changes(
+        &self,
+        directory: Option<&str>,
+    ) -> Result<loom_proto::WorkspaceChanges> {
+        let command = Command::GetWorkspaceChanges {
+            directory: directory.map(str::to_owned),
+        };
         match self.request(command).await? {
             Payload::WorkspaceChanges(changes) => Ok(changes),
             other => Err(unexpected(other)),
         }
     }
 
-    /// The diff of a file: its uncommitted changes, or with `committed`,
-    /// its changes in the commits of [`loom_proto::CommittedChanges`].
+    /// The diff of a file of `directory`, or of the workspace: its
+    /// uncommitted changes, or with `committed`, its changes in the commits
+    /// of [`loom_proto::CommittedChanges`].
     pub async fn file_diff(
         &self,
+        directory: Option<&str>,
         path: &str,
         old_path: Option<&str>,
         committed: bool,
     ) -> Result<loom_proto::FileDiff> {
         let command = Command::GetFileDiff {
+            directory: directory.map(str::to_owned),
             path: path.to_string(),
             old_path: old_path.map(str::to_string),
             committed,
@@ -814,24 +845,31 @@ impl Client {
         .await
     }
 
-    /// The agent's notes, which its sessions share. Every connection gets a
-    /// `NotesChanged` notice when they change.
-    pub async fn notes(&self) -> Result<loom_proto::NotesContent> {
-        match self.request(Command::GetNotes).await? {
+    /// The notes of `directory`, or of the workspace, which the sessions in
+    /// it share. Every connection gets a `NotesChanged` notice when they
+    /// change.
+    pub async fn notes(&self, directory: Option<&str>) -> Result<loom_proto::NotesContent> {
+        let directory = directory.map(str::to_owned);
+        match self.request(Command::GetNotes { directory }).await? {
             Payload::Notes(notes) => Ok(notes),
             other => Err(unexpected(other)),
         }
     }
 
-    /// Replaces the agent's notes if they still have the `expected` version,
-    /// and returns their new version. Fails with `Conflict` when the notes
-    /// changed since the client read them.
+    /// Replaces the notes of `directory` if they still have the `expected`
+    /// version, and returns their new version. Fails with `Conflict` when
+    /// the notes changed since the client read them.
     pub async fn write_notes(
         &self,
+        directory: Option<&str>,
         text: String,
         expected: loom_proto::FileVersion,
     ) -> Result<loom_proto::FileVersion> {
-        let command = Command::WriteNotes { text, expected };
+        let command = Command::WriteNotes {
+            directory: directory.map(str::to_owned),
+            text,
+            expected,
+        };
         match self.request(command).await? {
             Payload::NotesWritten(version) => Ok(version),
             other => Err(unexpected(other)),

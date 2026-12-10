@@ -11,6 +11,7 @@ pub enum SlashCommand {
     CommentGuard,
     Rename,
     New,
+    Cd,
     Resume,
     Archive,
     Unarchive,
@@ -18,7 +19,7 @@ pub enum SlashCommand {
     Help,
 }
 
-pub const COMMANDS: [SlashCommand; 14] = [
+pub const COMMANDS: [SlashCommand; 15] = [
     SlashCommand::Compact,
     SlashCommand::Clear,
     SlashCommand::Continue,
@@ -28,6 +29,7 @@ pub const COMMANDS: [SlashCommand; 14] = [
     SlashCommand::CommentGuard,
     SlashCommand::Rename,
     SlashCommand::New,
+    SlashCommand::Cd,
     SlashCommand::Resume,
     SlashCommand::Archive,
     SlashCommand::Unarchive,
@@ -77,6 +79,7 @@ impl SlashCommand {
             Self::CommentGuard => "comment-guard",
             Self::Rename => "rename",
             Self::New => "new",
+            Self::Cd => "cd",
             Self::Resume => "resume",
             Self::Archive => "archive",
             Self::Unarchive => "unarchive",
@@ -92,6 +95,8 @@ impl SlashCommand {
             Self::Policy => Some("[ask|allow|allow-harmful|deny]"),
             Self::CommentGuard => Some("[on|off]"),
             Self::Rename => Some("[title]"),
+            Self::New => Some("[directory]"),
+            Self::Cd => Some("[directory]"),
             _ => None,
         }
     }
@@ -107,6 +112,7 @@ impl SlashCommand {
             Self::CommentGuard => "Turn the comment guard of this session on or off",
             Self::Rename => "Rename this session",
             Self::New => "Start a new session in this codespace",
+            Self::Cd => "Change the working directory of this session",
             Self::Resume => "Open an archived session",
             Self::Archive => "Archive this session and close its tab",
             Self::Unarchive => "Restore this archived session to the list",
@@ -139,7 +145,7 @@ impl SlashCommand {
 
     pub fn unavailable(self, status: &SessionStatus) -> Option<&'static str> {
         match self {
-            Self::Compact | Self::Clear | Self::Continue if status.busy => Some(BUSY),
+            Self::Compact | Self::Clear | Self::Continue | Self::Cd if status.busy => Some(BUSY),
             Self::Compact | Self::Clear if status.empty => Some(EMPTY),
             Self::Continue if !status.can_continue => Some(NOTHING_TO_CONTINUE),
             _ => None,
@@ -161,7 +167,8 @@ pub enum Invocation {
     Policy(Option<PolicyAction>),
     CommentGuard(Option<bool>),
     Rename(Option<String>),
-    New,
+    New(Option<String>),
+    Cd(Option<String>),
     Resume,
     Archive,
     Unarchive,
@@ -180,7 +187,8 @@ impl Invocation {
             Self::Policy(_) => SlashCommand::Policy,
             Self::CommentGuard(_) => SlashCommand::CommentGuard,
             Self::Rename(_) => SlashCommand::Rename,
-            Self::New => SlashCommand::New,
+            Self::New(_) => SlashCommand::New,
+            Self::Cd(_) => SlashCommand::Cd,
             Self::Resume => SlashCommand::Resume,
             Self::Archive => SlashCommand::Archive,
             Self::Unarchive => SlashCommand::Unarchive,
@@ -243,7 +251,8 @@ pub fn parse(text: &str) -> Result<Option<Invocation>, String> {
             Invocation::CommentGuard(value(command, &COMMENT_GUARD_VALUES, argument)?)
         }
         SlashCommand::Rename => Invocation::Rename(owned),
-        SlashCommand::New => Invocation::New,
+        SlashCommand::New => Invocation::New(owned),
+        SlashCommand::Cd => Invocation::Cd(owned),
         SlashCommand::Resume => Invocation::Resume,
         SlashCommand::Archive => Invocation::Archive,
         SlashCommand::Unarchive => Invocation::Unarchive,
@@ -336,6 +345,15 @@ mod tests {
             Ok(Some(Invocation::Rename(Some("New title".into()))))
         );
         assert_eq!(parse("/rename"), Ok(Some(Invocation::Rename(None))));
+        assert_eq!(
+            parse("/cd  /workspaces/app "),
+            Ok(Some(Invocation::Cd(Some("/workspaces/app".into()))))
+        );
+        assert_eq!(
+            parse("/new app"),
+            Ok(Some(Invocation::New(Some("app".into()))))
+        );
+        assert_eq!(parse("/new"), Ok(Some(Invocation::New(None))));
         for command in COMMANDS {
             assert_eq!(
                 parse(&format!("/{}", command.name())).map(|i| i.map(|i| i.command())),
@@ -369,6 +387,7 @@ mod tests {
             SlashCommand::Compact,
             SlashCommand::Clear,
             SlashCommand::Continue,
+            SlashCommand::Cd,
         ] {
             assert_eq!(command.unavailable(&busy), Some(BUSY));
         }
@@ -404,7 +423,7 @@ mod tests {
         assert!(!names(&all).contains(&"unarchive"));
         assert_eq!(
             names(&suggestions("/c", &status)),
-            ["compact", "clear", "continue", "comment-guard"]
+            ["compact", "clear", "continue", "comment-guard", "cd"]
         );
         assert_eq!(names(&suggestions("/RE", &status)), ["rename", "resume"]);
         assert_eq!(names(&suggestions("/arch", &status)), ["archive"]);

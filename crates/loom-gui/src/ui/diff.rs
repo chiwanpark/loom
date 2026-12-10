@@ -46,6 +46,7 @@ enum Source {
     },
     Git {
         connection: Entity<AgentConnection>,
+        directory: Option<String>,
         relative: String,
         old_path: Option<String>,
         committed: bool,
@@ -117,7 +118,11 @@ impl DiffView {
         wrap: bool,
         cx: &mut Context<Self>,
     ) -> Self {
-        let path = connection.read(cx).info.workspace.join(&relative);
+        let directory = connection.read(cx).git_directory.clone();
+        let path = match &directory {
+            Some(directory) => PathBuf::from(directory).join(&relative),
+            None => connection.read(cx).info.workspace.join(&relative),
+        };
         let mut title = match &old_path {
             Some(old) => format!("{old} → {relative}"),
             None => relative.clone(),
@@ -128,6 +133,7 @@ impl DiffView {
         let mut this = Self {
             source: Source::Git {
                 connection,
+                directory,
                 relative,
                 old_path,
                 committed,
@@ -202,6 +208,7 @@ impl DiffView {
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         let Source::Git {
             connection,
+            directory,
             relative,
             old_path,
             committed,
@@ -215,9 +222,12 @@ impl DiffView {
             return;
         }
         *loading = true;
-        let task = connection
-            .read(cx)
-            .file_diff(relative.clone(), old_path.clone(), *committed);
+        let task = connection.read(cx).file_diff(
+            directory.clone(),
+            relative.clone(),
+            old_path.clone(),
+            *committed,
+        );
         cx.spawn(async move |this, cx: &mut AsyncApp| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
@@ -635,6 +645,7 @@ mod view_tests {
             created_at: 0,
             title: None,
             archived: false,
+            directory: String::new(),
         }
     }
 

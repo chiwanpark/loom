@@ -28,7 +28,8 @@ Type `/` at the start of the prompt box to see the commands of the session. The 
 | `/policy [ask\|allow\|allow-harmful\|deny]` | Set the action for tool calls that no policy rule matches. See [Policy and harmful tool calls](policy.md). |
 | `/comment-guard [on\|off]` | Turn the [comment guard](comment-guard.md) of the session on or off. |
 | `/rename [title]` | Rename the session. |
-| `/new` | Start a new session in the codespace. |
+| `/new [directory]` | Start a new session in the codespace. With a directory, the session works in it. See [Working directory](#working-directory). |
+| `/cd [directory]` | Change the [working directory](#working-directory) of the session. |
 | `/resume` | Open an archived session. |
 | `/archive` | Archive the session and close its tab. |
 | `/unarchive` | Restore an archived session to the list. Only an archived session has this command. |
@@ -41,9 +42,32 @@ The list of commands shows only the command names, not the argument values. On t
 
 A message is a command only when its first word is a known command. For example, `/etc/hosts is wrong` goes to the model as a usual message. A known command with an incorrect argument shows an error and stays in the prompt box.
 
-`/compact`, `/clear`, and `/continue` are not available during a turn. The other commands are available during a turn: the agent uses a new setting at the next model call.
+`/compact`, `/clear`, `/continue`, and `/cd` are not available during a turn. The other commands are available during a turn: the agent uses a new setting at the next model call.
 
 The status bar of the desktop client and the row above the prompt box of the Android app show the settings of the session. To change a setting, use its command.
+
+## Working directory
+
+Each session has a working directory. The shell commands of the session start in it, and the tools resolve relative paths from it. In a codespace, the default is `/workspaces`, the root of the codespace. The session can still read and change all files under the root.
+
+To choose the directory:
+
+- When you start a session, type the directory in the **New session** dialog. The desktop client and the Android app show this dialog. `/new <directory>` starts a session in the directory immediately.
+- To change the directory of a session, run `/cd <directory>`. `/cd` without a directory opens a dialog. You cannot change the directory during a turn.
+
+A directory can be absolute or relative to the root. It must be a directory under the root.
+
+The working directory also selects:
+
+- The [notes](#notes) that the session uses.
+- The `AGENTS.md` files in the system prompt: the file of the root, and the file of each directory between the root and the working directory.
+- The **Changes** panel of the desktop client and the Android app. It shows the changes of the working directory of the active session.
+
+If the working directory is deleted, the next message fails until you change the directory with `/cd`.
+
+### Worktree sessions
+
+On the desktop, the **New session** dialog has a **Worktree branch** field. When you type a branch, the agent makes a new git worktree of the repository in the directory, with a new branch, under `/workspaces/worktrees`. The directory must be the top of a repository. The session works in the worktree and uses the notes of the repository. When you delete the session, the agent removes the worktree if it has no uncommitted changes.
 
 ## Messages during a turn
 
@@ -116,7 +140,7 @@ These items stay:
 - The name, the model, and the reasoning effort of the session.
 - The tasks of the session.
 - The tool approvals that you gave to the session.
-- The notes of the agent.
+- The notes.
 
 The agent stops the [background jobs](#background-jobs) of the session.
 
@@ -132,7 +156,7 @@ The agent deletes the message and all messages after it. The message goes back i
 A rewind changes only the conversation:
 
 - Files in the workspace do not change. The agent does not undo the changes of the deleted turns.
-- The tasks, the notes of the agent, the settings of the session, and the waiting messages do not change.
+- The tasks, the notes, the settings of the session, and the waiting messages do not change.
 - The [background jobs](#background-jobs) continue.
 
 Limits:
@@ -172,7 +196,7 @@ The refresh button reads the prompt again. For example, use it after you change 
 
 ## Notes and tasks
 
-Each agent has notes, and each session has a task list. The agent uses them for its work.
+Each directory has notes, and each session has a task list. The agent uses them for its work.
 
 - They stay when a conversation is compacted or cleared.
 - They are not files in the workspace.
@@ -180,7 +204,7 @@ Each agent has notes, and each session has a task list. The agent uses them for 
 
 ### Notes
 
-The notes are the knowledge about the workspace of the agent: how to set up, build, test, and run the project, the conventions, your preferences, the decisions that stay true, and known problems with their causes and workarounds. All sessions of the agent share them. In a codespace, the notes belong to a directory of the environment, for example `/workspaces/server`, and the other codespaces of the environment also get them. Thus, the next session can use what a session found. The notes stay when you delete a session.
+The notes are the knowledge about a directory: how to set up, build, test, and run the project, the conventions, your preferences, the decisions that stay true, and known problems with their causes and workarounds. Each directory has its own notes, and all sessions with that [working directory](#working-directory) share them. A worktree session shares the notes of its repository. In a codespace, the other codespaces of the environment also get the notes of each directory, for example `/workspaces/server`. Thus, the next session can use what a session found. The notes stay when you delete a session.
 
 The agent uses these tools:
 
@@ -208,6 +232,8 @@ In a codespace, the agent then sends its notes to the oracle. If a different cod
 
 An agent from a version with notes for each session starts with the old notes of all its sessions. Each part has a heading with the title of the session.
 
+An agent from a version with one set of notes for the agent puts them in the notes of its root. In a codespace, they go to the directory that the environment had for its notes.
+
 ### Tasks
 
 The task list is the plan and the state of the work in the session. It has numbered tasks. The status of a task is created, in progress, or done. The text of a task can also have what the agent needs to continue it, such as its branch or pull request.
@@ -217,7 +243,7 @@ The task list is the plan and the state of the work in the session. It has numbe
 
 ### Notes and Tasks tabs
 
-The **Notes** tab shows the notes of the agent of the active codespace. It opens as a tab of the codespace, next to the sessions and the terminals, so long notes have more space. To open it, press `ctrl-shift-n`, choose **Notes** in the **+** menu of a pane, or choose **agent: notes** in the command palette. If the tab is open already, it shows. You can edit the notes there:
+The **Notes** tab shows the notes of the working directory of the active session of the codespace. The top of the tab shows the directory. It opens as a tab of the codespace, next to the sessions and the terminals, so long notes have more space. To open it, press `ctrl-shift-n`, choose **Notes** in the **+** menu of a pane, or choose **agent: notes** in the command palette. If the tab is open already, it shows. When you show a session with a different directory, the tab shows the notes of that directory. If the tab has unsaved changes, it waits until you save or revert them. You can edit the notes there:
 
 - **Save** (`ctrl-s`) keeps your text.
 - **Revert** deletes your changes.

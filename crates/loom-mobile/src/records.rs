@@ -251,6 +251,7 @@ pub struct SessionSummary {
     pub archived: bool,
     /// Seconds since the Unix epoch.
     pub created_at: u64,
+    pub directory: String,
 }
 
 impl From<&SessionInfo> for SessionSummary {
@@ -266,6 +267,7 @@ impl From<&SessionInfo> for SessionSummary {
             status: info.state.into(),
             archived: info.archived,
             created_at: info.created_at,
+            directory: info.directory.clone(),
         }
     }
 }
@@ -669,6 +671,7 @@ impl From<ApprovalDecision> for proto::Decision {
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct Notes {
+    pub directory: String,
     pub text: String,
     /// Pass it back to `write_notes`, which fails if the notes changed since.
     pub version: String,
@@ -678,6 +681,7 @@ pub struct Notes {
 impl From<NotesContent> for Notes {
     fn from(notes: NotesContent) -> Self {
         Self {
+            directory: notes.directory,
             text: notes.text,
             version: version_text(&notes.version),
             max_bytes: notes.max_bytes,
@@ -833,8 +837,9 @@ pub enum AgentUpdate {
     Conversation {
         update: ConversationUpdate,
     },
-    /// The agent's notes changed; read them again if they are shown.
+    /// The notes of `directory` changed; read them again if they are shown.
     NotesChanged {
+        directory: String,
         version: String,
     },
     TasksChanged {

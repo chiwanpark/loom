@@ -283,7 +283,7 @@ The agent of a codespace writes its preset and the secrets of its environment to
 - The secrets go to `~/.local/share/loom/secrets.env`, with mode 0600. The agent reads this file as its environment file. The model sees only the variable names.
 - The secret files go to their paths, with mode 0600. The agent hides their secret values from the model. See [Secret files](environment.md#secret-files).
 
-The agent also reads `AGENTS.md`, `.loom/skills/`, and `.agents/skills/` of each repository in `/workspaces` when it starts.
+The agent also finds the repositories in `/workspaces` when it starts. A session reads `AGENTS.md`, `.loom/skills/`, and `.agents/skills/` of each repository in its [working directory](sessions.md#working-directory), and the `AGENTS.md` files of the directories between `/workspaces` and its working directory.
 
 The oracle keeps the notes of each directory of an environment, with a revision number. A new codespace gets the notes of its environment. While the codespace runs, the agent does not send each change of its notes to the oracle. The agent sends its notes at these times:
 

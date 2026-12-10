@@ -601,7 +601,7 @@ impl Workspace {
         self.with_codespace_agent(
             &link,
             id,
-            Box::new(|ws, conn, window, cx| ws.new_session(conn, window, cx)),
+            Box::new(|ws, conn, window, cx| ws.ask_new_session(conn, window, cx)),
             window,
             cx,
         );
@@ -1172,7 +1172,7 @@ impl Workspace {
                             }
                         };
                         menu.item(
-                            PopupMenuItem::new("New session")
+                            PopupMenuItem::new("New session…")
                                 .disabled(!ready)
                                 .on_click(action(Workspace::codespace_new_session)),
                         )

@@ -244,6 +244,20 @@ impl Connection {
                     let _ = out.send(ServerMessage::Response { id, result }).await;
                 }));
             }
+            Command::CreateSession {
+                model,
+                directory,
+                worktree,
+            } => {
+                let agent = self.agent.clone();
+                self.spawn_reply(id, async move {
+                    agent
+                        .create_session_in(model.as_deref(), directory.as_deref(), worktree)
+                        .await
+                        .map(|s| Payload::Session(s.info()))
+                        .map_err(|e| convert::api_error(&e))
+                });
+            }
             Command::DeleteSession { session } => {
                 let agent = self.agent.clone();
                 self.spawn_reply(id, async move {
@@ -263,7 +277,7 @@ impl Connection {
                 let archive = self.archive.clone();
                 self.spawn_reply(id, resume_session(agent, archive, session, codespace));
             }
-            Command::GetWorkspaceChanges
+            Command::GetWorkspaceChanges { .. }
             | Command::GetFileDiff { .. }
             | Command::ListDirectory { .. }
             | Command::ReadFile { .. }
@@ -274,8 +288,28 @@ impl Connection {
                 let codespace = self.repositories.is_some();
                 self.spawn_reply(id, async move {
                     let base = crate::git::CommitBase::default();
+                    let directory = match &command {
+                        Command::GetWorkspaceChanges { directory }
+                        | Command::GetFileDiff { directory, .. } => directory.as_deref(),
+                        _ => None,
+                    };
+                    let root = match directory {
+                        Some(directory) => match crate::directories::resolve(&root, directory) {
+                            Ok(dir) if dir.is_dir() => dir,
+                            Ok(dir) => {
+                                return Err(ApiError::new(
+                                    ErrorCode::NotFound,
+                                    format!("{} is not a directory", dir.display()),
+                                ));
+                            }
+                            Err(err) => return Err(convert::api_error(&err)),
+                        },
+                        None => root,
+                    };
                     let nested = match &command {
-                        Command::GetWorkspaceChanges | Command::GetFileDiff { .. } if codespace => {
+                        Command::GetWorkspaceChanges { .. } | Command::GetFileDiff { .. }
+                            if codespace =>
+                        {
                             crate::git::nested_repositories(&root).await
                         }
                         _ => Vec::new(),
@@ -608,10 +642,6 @@ impl Connection {
                 Ok(Payload::Ok)
             }
             Command::ListSessions => Ok(Payload::Sessions(agent.list_sessions())),
-            Command::CreateSession { model } => agent
-                .create_session(model.as_deref())
-                .map(|s| Payload::Session(s.info()))
-                .map_err(|e| convert::api_error(&e)),
             Command::SendPrompt {
                 session: id,
                 content,
@@ -666,9 +696,16 @@ impl Connection {
             } => Ok(Payload::History(
                 session(&id)?.older_events(before_seq, items),
             )),
-            Command::GetNotes => Ok(Payload::Notes(agent.notes_content())),
-            Command::WriteNotes { text, expected } => agent
-                .write_notes(text, expected)
+            Command::GetNotes { directory } => agent
+                .notes_content(directory.as_deref())
+                .map(Payload::Notes)
+                .map_err(|e| convert::api_error(&e)),
+            Command::WriteNotes {
+                directory,
+                text,
+                expected,
+            } => agent
+                .write_notes(directory.as_deref(), text, expected)
                 .map(Payload::NotesWritten)
                 .map_err(|e| convert::api_error(&e)),
             Command::GetTasks { session: id } => Ok(Payload::Tasks(session(&id)?.tasks_content())),
@@ -696,6 +733,13 @@ impl Connection {
                     .map_err(|e| convert::api_error(&e))?;
                 Ok(Payload::Session(handle.info()))
             }
+            Command::SetSessionDirectory {
+                session: id,
+                directory,
+            } => agent
+                .set_session_directory(&id, &directory)
+                .map(Payload::Session)
+                .map_err(|e| convert::api_error(&e)),
             Command::SetReasoning {
                 session: id,
                 effort,
@@ -784,7 +828,8 @@ impl Connection {
             | Command::DeleteSession { .. }
             | Command::ListArchivedSessions
             | Command::ResumeSession { .. }
-            | Command::GetWorkspaceChanges
+            | Command::CreateSession { .. }
+            | Command::GetWorkspaceChanges { .. }
             | Command::GetFileDiff { .. }
             | Command::ListDirectory { .. }
             | Command::ReadFile { .. }
@@ -1034,7 +1079,9 @@ async fn forward_notices(
             Ok(AgentNotice::ShuttingDown) => Notice::ShuttingDown,
             Ok(AgentNotice::SessionUpdated(info)) => Notice::SessionUpdated(*info),
             Ok(AgentNotice::SessionRemoved(id)) => Notice::SessionRemoved(id),
-            Ok(AgentNotice::NotesChanged { version }) => Notice::NotesChanged { version },
+            Ok(AgentNotice::NotesChanged { directory, version }) => {
+                Notice::NotesChanged { directory, version }
+            }
             Ok(AgentNotice::TasksChanged { session, tasks }) => {
                 Notice::TasksChanged { session, tasks }
             }

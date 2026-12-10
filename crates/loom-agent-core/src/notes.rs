@@ -1,9 +1,9 @@
-//! The notes: the knowledge about the agent's workspace, such as its setup,
-//! conventions, and known problems, which all of its sessions share. They
-//! stay when a conversation is compacted or cleared, and the user can read
-//! and edit them too.
+//! The notes: the knowledge about a directory of the workspace, such as its
+//! setup, conventions, and known problems, which all of the sessions in it
+//! share. They stay when a conversation is compacted or cleared, and the
+//! user can read and edit them too.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use async_trait::async_trait;
@@ -41,8 +41,9 @@ const LABEL: &str = "the notes";
 
 pub const FULL_READ_BYTES: usize = 8 * 1024;
 
-/// The agent's notes, shared by its sessions.
+/// The notes of one directory, shared by the sessions in it.
 pub(crate) struct AgentNotes {
+    directory: String,
     state: Mutex<NotesState>,
     store: Option<EventStore>,
     notices: Option<broadcast::Sender<AgentNotice>>,
@@ -62,12 +63,14 @@ struct NotesState {
 
 impl AgentNotes {
     pub(crate) fn new(
+        directory: String,
         text: String,
         store: Option<EventStore>,
         notices: Option<broadcast::Sender<AgentNotice>>,
         runtime: RuntimeCell,
     ) -> Self {
         Self {
+            directory,
             state: Mutex::new(NotesState {
                 text,
                 revision: 0,
@@ -77,6 +80,10 @@ impl AgentNotes {
             notices,
             runtime,
         }
+    }
+
+    pub(crate) fn directory(&self) -> &str {
+        &self.directory
     }
 
     fn lock(&self) -> MutexGuard<'_, NotesState> {
@@ -95,6 +102,7 @@ impl AgentNotes {
     pub(crate) fn content(&self) -> NotesContent {
         let text = self.text();
         NotesContent {
+            directory: self.directory.clone(),
             version: version(&text),
             text,
             max_bytes: self.limit(),
@@ -116,10 +124,11 @@ impl AgentNotes {
             return Ok(false);
         }
         if let Some(store) = &self.store {
-            store.save_agent_notes(&text);
+            store.save_directory_notes(&self.directory, &text);
         }
         if let Some(notices) = &self.notices {
             let _ = notices.send(AgentNotice::NotesChanged {
+                directory: self.directory.clone(),
                 version: version(&text),
             });
         }
@@ -161,6 +170,68 @@ impl AgentNotes {
             notes: self.clone(),
             session,
         })
+    }
+}
+
+pub(crate) struct NotesBook {
+    notes: Mutex<BTreeMap<String, Arc<AgentNotes>>>,
+    store: Option<EventStore>,
+    notices: Option<broadcast::Sender<AgentNotice>>,
+    runtime: RuntimeCell,
+}
+
+impl NotesBook {
+    pub(crate) fn new(
+        texts: BTreeMap<String, String>,
+        store: Option<EventStore>,
+        notices: Option<broadcast::Sender<AgentNotice>>,
+        runtime: RuntimeCell,
+    ) -> Self {
+        let book = Self {
+            notes: Mutex::new(BTreeMap::new()),
+            store,
+            notices,
+            runtime,
+        };
+        for (directory, text) in texts {
+            let notes = book.make(directory.clone(), text);
+            book.lock().insert(directory, notes);
+        }
+        book
+    }
+
+    fn lock(&self) -> MutexGuard<'_, BTreeMap<String, Arc<AgentNotes>>> {
+        self.notes.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn make(&self, directory: String, text: String) -> Arc<AgentNotes> {
+        Arc::new(AgentNotes::new(
+            directory,
+            text,
+            self.store.clone(),
+            self.notices.clone(),
+            self.runtime.clone(),
+        ))
+    }
+
+    pub(crate) fn get(&self, directory: &str) -> Arc<AgentNotes> {
+        let mut notes = self.lock();
+        if let Some(found) = notes.get(directory) {
+            return found.clone();
+        }
+        let made = self.make(directory.to_owned(), String::new());
+        notes.insert(directory.to_owned(), made.clone());
+        made
+    }
+
+    pub(crate) fn all(&self) -> Vec<Arc<AgentNotes>> {
+        self.lock().values().cloned().collect()
+    }
+
+    pub(crate) fn unsee(&self, session: &SessionId) {
+        for notes in self.all() {
+            notes.unsee(session);
+        }
     }
 }
 
@@ -276,7 +347,7 @@ impl Tool for NotesReadTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: NOTES_READ_TOOL.into(),
-            description: "Read the notes: the knowledge about this workspace, such as its setup, conventions, and known problems, which all sessions of this agent share and which stays when the conversation is compacted or cleared. The user or another session may have changed them since you last read them. Without arguments, you get all of the notes when they are 8 KiB or less; when they are longer, you get their headings with the size and first line of each section. Then read the sections you need with `section`, or all of the notes with `all`.".into(),
+            description: "Read the notes: the knowledge about your working directory, such as its setup, conventions, and known problems, which all sessions in this directory share and which stays when the conversation is compacted or cleared. The user or another session may have changed them since you last read them. Without arguments, you get all of the notes when they are 8 KiB or less; when they are longer, you get their headings with the size and first line of each section. Then read the sections you need with `section`, or all of the notes with `all`.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -343,7 +414,7 @@ impl Tool for NotesEditTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: NOTES_EDIT_TOOL.into(),
-            description: "Change a part of the notes, which all sessions of this agent share, with a patch in unified diff format, without file headers. The notes keep knowledge about the workspace that stays true, not the progress of the work. Each hunk starts with an `@@ -<line>,<count> +<line>,<count> @@` line, and each of its lines starts with ' ' (unchanged), '-' (removed) or '+' (added). Hunks are placed by their unchanged and removed lines, which must match the current notes, so include a few unchanged lines around each change; line numbers only help choose between several matching places.".into(),
+            description: "Change a part of the notes, which all sessions in your working directory share, with a patch in unified diff format, without file headers. The notes keep knowledge about the directory that stays true, not the progress of the work. Each hunk starts with an `@@ -<line>,<count> +<line>,<count> @@` line, and each of its lines starts with ' ' (unchanged), '-' (removed) or '+' (added). Hunks are placed by their unchanged and removed lines, which must match the current notes, so include a few unchanged lines around each change; line numbers only help choose between several matching places.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -384,7 +455,7 @@ impl Tool for NotesWriteTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: NOTES_WRITE_TOOL.into(),
-            description: "Replace all of the notes, which all sessions of this agent share. The notes keep knowledge about the workspace that stays true, not the progress of the work. Read them first: notes with changes you have not read, by the user or another session, are not replaced. Prefer notes_edit for changing a part.".into(),
+            description: "Replace all of the notes, which all sessions in your working directory share. The notes keep knowledge about the directory that stays true, not the progress of the work. Read them first: notes with changes you have not read, by the user or another session, are not replaced. Prefer notes_edit for changing a part.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {

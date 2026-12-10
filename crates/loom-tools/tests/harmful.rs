@@ -398,3 +398,38 @@ fn honors_denied_paths_over_allowed_paths() {
     f.allows("touch ./source.txt");
     assert!(f.analyzer.validate_path("./other.txt").is_ok());
 }
+
+#[test]
+fn protects_each_repository_in_the_root_and_starts_in_the_session_directory() {
+    let dir = tempfile::Builder::new()
+        .prefix("harmful-")
+        .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+        .unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    std::fs::create_dir_all(root.join("app/.git")).unwrap();
+    std::fs::create_dir_all(root.join("app/src")).unwrap();
+    std::fs::create_dir_all(root.join("worktrees/app-fix")).unwrap();
+    std::fs::write(
+        root.join("worktrees/app-fix/.git"),
+        "gitdir: ../../app/.git",
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("web")).unwrap();
+    let analyzer = CommandAnalyzer::new(&root, root.join("home"), &[], &[], HashMap::new())
+        .in_dir(&root.join("web"));
+    assert!(analyzer.analyze("rm -rf ../app/src").is_ok());
+    assert!(analyzer.analyze("touch ../app/src/.env").is_ok());
+    assert!(analyzer.analyze("rm -rf ../app/.git").is_err());
+    assert!(analyzer.analyze("echo x > ../app/.env").is_err());
+    assert!(analyzer.analyze("rm ../worktrees/app-fix/.git").is_err());
+    assert!(analyzer.analyze("rm ../worktrees/app-fix/.e*").is_err());
+    assert!(analyzer.analyze("touch .env").is_ok());
+    assert!(analyzer.analyze("touch ../.env").is_err());
+    assert!(analyzer.analyze("cd ../app && rm -rf .git").is_err());
+    assert!(analyzer.analyze("rm -rf ../../outside").is_err());
+    assert!(analyzer.validate_path("notes.md").is_ok());
+    assert!(analyzer.validate_path("../app/.git/config").is_err());
+    let outside = CommandAnalyzer::new(&root, root.join("home"), &[], &[], HashMap::new())
+        .in_dir(Path::new("/etc"));
+    assert!(outside.analyze("touch a").is_ok());
+}

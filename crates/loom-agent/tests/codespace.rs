@@ -678,15 +678,18 @@ async fn a_codespace_pushes_and_opens_pull_requests_with_environment_credentials
     );
 
     std::fs::write(lib.join("more.txt"), "more\n").unwrap();
-    let changes = agent.workspace_changes().await.unwrap();
+    let changes = agent.workspace_changes(None).await.unwrap();
     assert!(changes.repository);
     let paths: Vec<&str> = changes.files.iter().map(|f| f.path.as_str()).collect();
     assert_eq!(paths, ["lib/more.txt"]);
-    let diff = agent.file_diff("lib/more.txt", None, false).await.unwrap();
+    let diff = agent
+        .file_diff(None, "lib/more.txt", None, false)
+        .await
+        .unwrap();
     assert_eq!(diff.path, "lib/more.txt");
     assert!(diff.diff.contains("+more"), "{}", diff.diff);
     let err = agent
-        .file_diff("other/more.txt", None, false)
+        .file_diff(None, "other/more.txt", None, false)
         .await
         .unwrap_err();
     assert!(err.to_string().contains("not a git repository"), "{err}");
@@ -1090,10 +1093,16 @@ async fn a_codespace_starts_its_first_turn_with_the_model_account_of_its_preset(
             .await
             .is_err()
     );
-    let notes = agent.notes().await.unwrap();
+    let notes = agent.notes(Some("app")).await.unwrap();
     assert_eq!(notes.text, "NOTE FROM THE ORACLE");
+    assert!(
+        notes.directory.ends_with("/workspaces/app"),
+        "{}",
+        notes.directory
+    );
+    assert_eq!(agent.notes(None).await.unwrap().text, "");
     agent
-        .write_notes("NOTE FROM THE AGENT".into(), notes.version)
+        .write_notes(Some("app"), "NOTE FROM THE AGENT".into(), notes.version)
         .await
         .unwrap();
 

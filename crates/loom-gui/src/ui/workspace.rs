@@ -22,8 +22,8 @@ use gpui_component::{
     resizable_panel, v_flex, v_resizable,
 };
 use loom_client::proto::{
-    ChangeStatus, FileChange as GitChange, JobId, Notice, SessionId, SessionInfo, SessionState,
-    TerminalHolder, WorkspaceChanges,
+    ChangeStatus, FileChange as GitChange, JobId, NewWorktree, Notice, SessionId, SessionInfo,
+    SessionState, TerminalHolder, WorkspaceChanges,
 };
 use loom_config::{ClientConfig, HostEntry};
 use loom_view_model::codespace_list::Activity;
@@ -148,6 +148,12 @@ actions!(
         About
     ]
 );
+
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = loom, no_json)]
+pub struct NewSessionIn {
+    pub directory: String,
+}
 
 const CONTEXT: &str = "Workspace";
 const RECONNECT_INITIAL: Duration = Duration::from_secs(1);
@@ -1068,6 +1074,18 @@ impl Workspace {
         self.open_job(action.id, window, cx);
     }
 
+    fn on_new_session_in(
+        &mut self,
+        action: &NewSessionIn,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(conn) = self.active_connection.clone() {
+            let directory = Some(action.directory.clone());
+            self.start_session(conn, directory, None, window, cx);
+        }
+    }
+
     fn open_job(&mut self, job: JobId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(conn) = self.active_group().map(|group| group.connection.clone()) else {
             notify::info(window, cx, "Open a codespace to view the output of a job.");
@@ -1489,6 +1507,7 @@ impl Workspace {
                 ConnectionEvent::TerminalsChanged { closed } => {
                     this.sync_terminal_tabs(conn, closed, window, cx)
                 }
+                ConnectionEvent::DirectoryChanged => cx.notify(),
                 ConnectionEvent::LoginFinished(_)
                 | ConnectionEvent::NotesChanged { .. }
                 | ConnectionEvent::TasksChanged { .. }
@@ -2054,7 +2073,7 @@ impl Workspace {
         }
     }
 
-    fn update_current_sessions(&mut self, cx: &App) {
+    fn update_current_sessions(&mut self, cx: &mut App) {
         for group in &mut self.groups {
             let active = match group.active_panel() {
                 Some(Panel::Chat(view)) => Some(view.read(cx).session_id(cx)),
@@ -2072,6 +2091,17 @@ impl Workspace {
                     .next()
                     .map(|view| view.read(cx).session_id(cx))
             });
+        }
+        let mut focus: Vec<(Entity<AgentConnection>, Option<SessionId>)> = self
+            .groups
+            .iter()
+            .map(|group| (group.connection.clone(), group.session.clone()))
+            .collect();
+        if let Some(group) = self.active_group() {
+            focus.push((group.connection.clone(), group.session.clone()));
+        }
+        for (connection, session) in focus {
+            connection.update(cx, |conn, cx| conn.focus_session(session, cx));
         }
     }
 
@@ -2235,7 +2265,7 @@ impl Workspace {
             ),
             [_] => (
                 "Save your changes to the notes?".to_string(),
-                "The agent's notes have changes that are not saved.".to_string(),
+                "The notes have changes that are not saved.".to_string(),
             ),
             many if files => (
                 format!("Save your changes to {} files?", many.len()),
@@ -2523,17 +2553,66 @@ impl Workspace {
         );
     }
 
+    fn ask_new_session(
+        &mut self,
+        conn: Entity<AgentConnection>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let root = conn.read(cx).info.workspace.display().to_string();
+        let workspace = cx.entity().downgrade();
+        open_form(
+            "New session",
+            Some(
+                "The session works in the directory. With a branch, it works in a new git \
+                 worktree of the repository in the directory, under worktrees/."
+                    .into(),
+            ),
+            vec![
+                FormField::new("Directory", "The workspace").value(root.clone()),
+                FormField::new("Worktree branch", "None"),
+            ],
+            "Create",
+            move |values, window, cx| {
+                let directory = values
+                    .first()
+                    .filter(|dir| !dir.is_empty() && **dir != root)
+                    .cloned();
+                let worktree = values
+                    .get(1)
+                    .filter(|branch| !branch.is_empty())
+                    .map(|branch| NewWorktree {
+                        branch: branch.clone(),
+                        base: None,
+                    });
+                let conn = conn.clone();
+                let _ = workspace.update(cx, |ws, cx| {
+                    ws.start_session(conn, directory, worktree, window, cx)
+                });
+            },
+            window,
+            cx,
+        );
+    }
+
     fn new_session(
         &mut self,
         conn: Entity<AgentConnection>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let read = conn.read(cx);
-        let client = read.client.clone();
-        let task = read
-            .backend
-            .run(async move { client.create_session(None).await });
+        self.start_session(conn, None, None, window, cx);
+    }
+
+    fn start_session(
+        &mut self,
+        conn: Entity<AgentConnection>,
+        directory: Option<String>,
+        worktree: Option<NewWorktree>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let task = conn.read(cx).create_session(directory, worktree);
         cx.spawn_in(window, async move |this, cx: &mut AsyncWindowContext| {
             let result = task.await;
             let _ = this.update_in(cx, |this, window, cx| match result {
@@ -2988,7 +3067,17 @@ impl Workspace {
                     ),
                     None => (git_count, list),
                 };
-                (count, listing.branch.clone(), body)
+                let directory = conn
+                    .read(cx)
+                    .git_directory
+                    .as_deref()
+                    .and_then(|dir| std::path::Path::new(dir).file_name())
+                    .map(|name| name.to_string_lossy().into_owned());
+                let branch = match (directory, listing.branch.clone()) {
+                    (Some(directory), Some(branch)) => Some(format!("{directory} · {branch}")),
+                    (directory, branch) => branch.or(directory),
+                };
+                (count, branch, body)
             }
             (_, None) if error.is_none() => (
                 0,
@@ -3621,7 +3710,7 @@ impl Workspace {
 
     fn on_new_session(&mut self, _: &NewSession, window: &mut Window, cx: &mut Context<Self>) {
         match self.active_connection.clone() {
-            Some(conn) => self.new_session(conn, window, cx),
+            Some(conn) => self.ask_new_session(conn, window, cx),
             None if !self.hosts.is_empty() => self.oracle_picker(window, cx),
             None => notify::info(window, cx, "Pair with an oracle first."),
         }
@@ -4361,13 +4450,13 @@ impl Workspace {
                                 let new_session = workspace.clone();
                                 let new_terminal = workspace.clone();
                                 let notes = workspace.clone();
-                                menu.item(PopupMenuItem::new("New session").on_click(
+                                menu.item(PopupMenuItem::new("New session…").on_click(
                                     move |_, window, cx| {
                                         let _ = new_session.update(cx, |ws, cx| {
                                             if let Some(conn) =
                                                 ws.active_group().map(|g| g.connection.clone())
                                             {
-                                                ws.new_session(conn, window, cx);
+                                                ws.ask_new_session(conn, window, cx);
                                             }
                                         });
                                     },
@@ -4654,6 +4743,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_show_ports))
             .on_action(cx.listener(Self::on_show_jobs))
             .on_action(cx.listener(Self::on_show_job))
+            .on_action(cx.listener(Self::on_new_session_in))
             .on_action(cx.listener(Self::on_show_tasks))
             .on_action(cx.listener(Self::on_next_tab))
             .on_action(cx.listener(Self::on_previous_tab))
@@ -5778,7 +5868,7 @@ mod tests {
         wait_until(cx, |cx| !view.read(cx).is_saving());
         assert!(futures::executor::block_on(saved));
         let conn = view.read_with(cx, |view, _| view.connection().clone());
-        let task = conn.read_with(cx, |conn, _| conn.read_notes());
+        let task = conn.read_with(cx, |conn, _| conn.read_notes(None));
         assert_eq!(
             futures::executor::block_on(task).unwrap().unwrap().text,
             "plan"
@@ -5826,7 +5916,7 @@ mod tests {
         cx.run_until_parked();
         click("unsaved-discard", cx);
         assert!(notes_tabs(cx).is_empty());
-        let task = view.read_with(cx, |view, cx| view.connection().read(cx).read_notes());
+        let task = view.read_with(cx, |view, cx| view.connection().read(cx).read_notes(None));
         let notes = futures::executor::block_on(task).unwrap().unwrap();
         assert_eq!(notes.text, "");
     }

@@ -298,12 +298,12 @@ impl Tool for TasksUpdateTool {
 pub(crate) const PROMPT_SECTION: &str = "\
 # Notes and tasks
 
-This agent has notes, and this session has a task list. Both stay when the \
-conversation is compacted or cleared, and the user can read and change them \
-too.
-- The notes are the knowledge about this workspace that all sessions of this \
-agent share. Other sessions, the user, and in a codespace the agents of the \
-other codespaces of the workspace read them, so write what they need to work \
+Your working directory has notes, and this session has a task list. Both stay \
+when the conversation is compacted or cleared, and the user can read and \
+change them too.
+- The notes are the knowledge about your working directory that all sessions \
+in it share. Other sessions, the user, and the agents of the other codespaces \
+of the environment read them, so write what they need to work \
 here: how to set up, build, test, and run the project; the conventions, the \
 user's preferences, and the decisions that stay true; and the problems you \
 found, with their causes and workarounds. Read them with notes_read; when \

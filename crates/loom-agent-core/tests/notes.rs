@@ -510,23 +510,30 @@ async fn notes_changes_are_announced() {
     let mut changes = move || {
         let mut versions = Vec::new();
         while let Ok(notice) = notices.try_recv() {
-            if let AgentNotice::NotesChanged { version } = notice {
+            if let AgentNotice::NotesChanged { version, .. } = notice {
                 versions.push(version);
             }
         }
         versions
     };
 
-    let empty = h.agent.notes_content();
+    let empty = h.agent.notes_content(None).unwrap();
     assert_eq!(empty.version, version(""));
+    assert_eq!(
+        empty.directory,
+        h.agent.workspace_root().display().to_string()
+    );
     // Any change makes another version, whitespace too.
     assert_ne!(version("a"), version("a\n"));
-    let v1 = h.agent.write_notes("a".into(), empty.version).unwrap();
+    let v1 = h
+        .agent
+        .write_notes(None, "a".into(), empty.version)
+        .unwrap();
     assert_eq!(v1, version("a"));
     h.agent.set_notes("b".into()).unwrap();
     assert_eq!(changes(), [v1, version("b")]);
 
-    let err = h.agent.write_notes("c".into(), v1).unwrap_err();
+    let err = h.agent.write_notes(None, "c".into(), v1).unwrap_err();
     assert!(matches!(err, CoreError::NotesChanged), "{err}");
     assert_eq!(h.agent.notes(), "b");
     assert_eq!(changes(), []);
@@ -536,7 +543,7 @@ async fn notes_changes_are_announced() {
     let mut sub = session.subscribe(None);
     run_turn(&session, &mut sub, "read").await;
     assert_eq!(
-        h.agent.write_notes("b".into(), version("b")).unwrap(),
+        h.agent.write_notes(None, "b".into(), version("b")).unwrap(),
         version("b")
     );
     assert_eq!(changes(), []);
@@ -606,4 +613,69 @@ async fn sessions_share_the_notes_and_see_each_others_changes() {
     assert_eq!(result(&third, "a-read2").content, "- plan\n- found by b");
     assert!(!result(&third, "a-write2").is_error);
     assert_eq!(h.agent.notes(), "- plan\n- found by b\n- a");
+}
+
+#[tokio::test]
+async fn each_directory_has_its_own_notes_and_a_session_follows_its_directory() {
+    let h = Harness::with_workspace(
+        test_config(PolicyAction::Allow),
+        vec![
+            calls(&[("w", "notes_write", json!({"text": "app notes"}))]),
+            text("ok"),
+            calls(&[("r", "notes_read", json!({}))]),
+            text("ok"),
+            calls(&[("s", "shell", json!({"command": "pwd"}))]),
+            text("ok"),
+        ],
+        |ws| std::fs::create_dir_all(ws.join("app")).unwrap(),
+        |_| {},
+    );
+    let root = h.agent.workspace_root().to_path_buf();
+    h.agent.set_notes("root notes".into()).unwrap();
+    assert!(matches!(
+        h.agent
+            .create_session_in(Some(MODEL_REF), Some("missing"), None)
+            .await,
+        Err(CoreError::BadDirectory(_))
+    ));
+    let session = h
+        .agent
+        .create_session_in(Some(MODEL_REF), Some("app"), None)
+        .await
+        .unwrap();
+    let app = root.join("app").display().to_string();
+    assert_eq!(session.info().directory, app);
+    let mut sub = session.subscribe(None);
+    run_turn(&session, &mut sub, "write").await;
+    assert_eq!(h.agent.notes(), "root notes");
+    assert_eq!(h.agent.notes_in(Some("app")).unwrap(), "app notes");
+    assert_eq!(h.agent.notes_in(Some(&app)).unwrap(), "app notes");
+
+    assert!(
+        h.agent
+            .set_session_directory(session.id(), "missing")
+            .is_err()
+    );
+    assert!(h.agent.set_session_directory(session.id(), "..").is_err());
+    let info = h
+        .agent
+        .set_session_directory(session.id(), &root.display().to_string())
+        .unwrap();
+    assert_eq!(info.directory, root.display().to_string());
+    let read = results(&run_turn(&session, &mut sub, "read").await);
+    assert_eq!(result(&read, "r").content, "root notes");
+
+    h.agent.set_session_directory(session.id(), "app").unwrap();
+    let shell = results(&run_turn(&session, &mut sub, "pwd").await);
+    assert!(
+        result(&shell, "s").content.contains(&app),
+        "{}",
+        result(&shell, "s").content
+    );
+    h.agent.flush().await;
+    let (reopened, _) = h.reopen(test_config(PolicyAction::Allow), Vec::new());
+    assert_eq!(
+        reopened.session(session.id()).unwrap().info().directory,
+        app
+    );
 }

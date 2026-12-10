@@ -128,7 +128,7 @@ internal fun ColumnScope.SwitcherContent(
                 LoomIcon(LoomIcons.Notes, null, size = 20.dp, tint = MaterialTheme.colorScheme.onSurfaceVariant)
             },
             title = "Notes",
-            detail = "All sessions of this agent share them",
+            detail = "All sessions in the directory share them",
         )
         SwitcherLabel("New")
         SwitcherAction(LoomIcons.MessageSquarePlus, "New session", onNewSession)

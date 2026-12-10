@@ -1,6 +1,6 @@
-//! The Notes tab of the right panel: an agent's notes, the workspace
-//! knowledge its sessions share and keep with their notes tools. The user
-//! reads and edits the same text here.
+//! The Notes tab of the right panel: the notes of the focused session's
+//! working directory, the knowledge that the sessions in it share and keep
+//! with their notes tools. The user reads and edits the same text here.
 
 use gpui::{
     App, AppContext, AsyncWindowContext, Context, Entity, FocusHandle, Focusable, FontWeight,
@@ -22,12 +22,14 @@ pub(crate) const CONTEXT: &str = "NotesView";
 /// The notes as the agent holds them, as far as this view knows: the text
 /// it last read or saved, and that text's version.
 struct Saved {
+    directory: String,
     text: String,
     version: FileVersion,
 }
 
 pub struct NotesView {
     connection: Entity<AgentConnection>,
+    directory: Option<String>,
     editor: Entity<EditorState>,
     /// `None` until the notes are first read.
     saved: Option<Saved>,
@@ -61,7 +63,7 @@ impl NotesView {
                 .line_number(false)
                 .searchable(true)
                 .soft_wrap(true)
-                .placeholder("Notes the agent's sessions and you keep for this workspace")
+                .placeholder("Notes the sessions and you keep for this directory")
         });
         let subscriptions = vec![
             cx.subscribe(&editor, |this: &mut Self, _, event, cx| {
@@ -71,19 +73,25 @@ impl NotesView {
             }),
             cx.subscribe_in(&connection, window, |this, _, event, window, cx| {
                 match event {
-                    ConnectionEvent::NotesChanged { version }
-                        if this.saved.as_ref().is_none_or(|s| s.version != *version) =>
+                    ConnectionEvent::NotesChanged { directory, version }
+                        if this
+                            .saved
+                            .as_ref()
+                            .is_none_or(|s| s.directory == *directory && s.version != *version) =>
                     {
                         this.load(false, window, cx)
                     }
+                    ConnectionEvent::DirectoryChanged => this.follow_directory(window, cx),
                     // Changes made while the link was down sent no notice.
                     ConnectionEvent::SessionsLoaded => this.load(false, window, cx),
                     _ => {}
                 }
             }),
         ];
+        let directory = connection.read(cx).git_directory.clone();
         let mut this = Self {
             connection,
+            directory,
             editor,
             saved: None,
             max_bytes: 0,
@@ -102,6 +110,18 @@ impl NotesView {
 
     pub fn connection(&self) -> &Entity<AgentConnection> {
         &self.connection
+    }
+
+    fn follow_directory(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let directory = self.connection.read(cx).git_directory.clone();
+        if directory == self.directory || self.dirty || self.saving {
+            return;
+        }
+        self.directory = directory;
+        self.saved = None;
+        self.remote = None;
+        self.load(true, window, cx);
+        cx.notify();
     }
 
     /// Whether the editor has changes that are not saved.
@@ -141,12 +161,15 @@ impl NotesView {
     /// no changes by the time it arrives, or when `discard` says to throw
     /// them away; otherwise the view only learns that the notes moved on.
     fn load(&mut self, discard: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if discard {
+            self.directory = self.connection.read(cx).git_directory.clone();
+        }
         if self.loading {
             self.load_again = Some(discard || self.load_again == Some(true));
             return;
         }
         self.loading = true;
-        let task = self.connection.read(cx).read_notes();
+        let task = self.connection.read(cx).read_notes(self.directory.clone());
         cx.spawn_in(window, async move |this, cx: &mut AsyncWindowContext| {
             let result = task.await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -189,6 +212,7 @@ impl NotesView {
             });
         }
         self.saved = Some(Saved {
+            directory: content.directory,
             text: content.text,
             version: content.version,
         });
@@ -238,9 +262,17 @@ impl NotesView {
             );
             return Task::ready(false);
         }
+        let directory = self
+            .saved
+            .as_ref()
+            .map(|saved| saved.directory.clone())
+            .or_else(|| self.directory.clone());
         self.saving = true;
         cx.notify();
-        let task = self.connection.read(cx).write_notes(text.clone(), expected);
+        let task = self
+            .connection
+            .read(cx)
+            .write_notes(directory.clone(), text.clone(), expected);
         cx.spawn_in(window, async move |this, cx: &mut AsyncWindowContext| {
             let result = task.await;
             this.update_in(cx, |this, window, cx| {
@@ -248,9 +280,14 @@ impl NotesView {
                 cx.notify();
                 match result {
                     Some(Ok(version)) => {
-                        this.saved = Some(Saved { text, version });
+                        this.saved = Some(Saved {
+                            directory: directory.unwrap_or_default(),
+                            text,
+                            version,
+                        });
                         this.remote = None;
                         this.update_dirty(cx);
+                        this.follow_directory(window, cx);
                         true
                     }
                     Some(Err(err)) => {
@@ -302,8 +339,8 @@ impl NotesView {
 
     /// Empties the notes, for the agent too, after asking.
     fn clear_clicked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mut description = "The notes are deleted for the agent and all of its sessions. The \
-             conversations stay."
+        let mut description = "The notes are deleted for all of the sessions in this directory. \
+             The conversations stay."
             .to_string();
         if self.dirty {
             description.push_str(" Your changes that are not saved are thrown away too.");
@@ -351,8 +388,13 @@ impl Render for NotesView {
         let size = self.editor.read(cx).text().len() as u64;
         let too_large = loaded && size > self.max_bytes;
         let empty = size == 0 && self.saved.as_ref().is_none_or(|s| s.text.is_empty());
-        let detail = if loaded {
-            let mut detail = format!("{} of {}", human_size(size), human_size(self.max_bytes));
+        let detail = if let Some(saved) = &self.saved {
+            let mut detail = format!(
+                "{} · {} of {}",
+                saved.directory,
+                human_size(size),
+                human_size(self.max_bytes)
+            );
             if self.saving {
                 detail.push_str(" · saving…");
             }
@@ -558,14 +600,14 @@ mod tests {
 
     /// The notes on the agent, read over the other connection.
     fn notes(other: &Entity<AgentConnection>, cx: &mut VisualTestContext) -> NotesContent {
-        let task = other.read_with(cx, |conn, _| conn.read_notes());
+        let task = other.read_with(cx, |conn, _| conn.read_notes(None));
         futures::executor::block_on(task).unwrap().unwrap()
     }
 
     /// Replaces the notes from the other connection.
     fn write_elsewhere(other: &Entity<AgentConnection>, text: &str, cx: &mut VisualTestContext) {
         let current = notes(other, cx).version;
-        let task = other.read_with(cx, |conn, _| conn.write_notes(text.into(), current));
+        let task = other.read_with(cx, |conn, _| conn.write_notes(None, text.into(), current));
         futures::executor::block_on(task).unwrap().unwrap();
     }
 
@@ -670,6 +712,7 @@ mod tests {
             view.editor
                 .update(cx, |editor, cx| editor.set_value("", window, cx));
             view.saved = Some(Saved {
+                directory: view.saved.as_ref().unwrap().directory.clone(),
                 text: String::new(),
                 version: FileVersion::default(),
             });
@@ -720,5 +763,47 @@ mod tests {
         set(max, cx);
         assert!(save(&view, cx));
         assert_eq!(notes(&other, cx).text.len(), max);
+    }
+
+    #[gpui::test]
+    fn the_view_follows_the_directory_of_the_focused_session(cx: &mut TestAppContext) {
+        let agent = TestAgent::start();
+        std::fs::create_dir(agent.workspace.join("app")).unwrap();
+        let (view, other, cx) = open(&agent, cx);
+        write_elsewhere(&other, "root notes", cx);
+        wait_until(cx, |cx| view.read(cx).text(cx) == "root notes");
+        let current = other.read_with(cx, |conn, _| conn.read_notes(Some("app".into())));
+        let current = futures::executor::block_on(current).unwrap().unwrap();
+        let write = other.read_with(cx, |conn, _| {
+            conn.write_notes(Some("app".into()), "app notes".into(), current.version)
+        });
+        futures::executor::block_on(write).unwrap().unwrap();
+
+        let conn = view.read_with(cx, |view, _| view.connection.clone());
+        let create = conn.read_with(cx, |conn, _| conn.create_session(Some("app".into()), None));
+        let info = futures::executor::block_on(create).unwrap().unwrap();
+        assert!(info.directory.ends_with("/app"), "{}", info.directory);
+        conn.update(cx, |conn, cx| {
+            conn.update_session_info(info.clone(), cx);
+            conn.focus_session(Some(info.id.clone()), cx);
+        });
+        wait_until(cx, |cx| view.read(cx).text(cx) == "app notes");
+
+        cx.simulate_input("more ");
+        assert!(save(&view, cx));
+        assert_eq!(current.directory, info.directory);
+        let app = other.read_with(cx, |conn, _| conn.read_notes(Some("app".into())));
+        assert_eq!(
+            futures::executor::block_on(app).unwrap().unwrap().text,
+            "more app notes"
+        );
+        assert_eq!(notes(&other, cx).text, "root notes");
+
+        cx.simulate_input("unsaved ");
+        conn.update(cx, |conn, cx| conn.focus_session(None, cx));
+        cx.run_until_parked();
+        assert_eq!(text(&view, cx), "more unsaved app notes");
+        view.update_in(cx, |view, window, cx| view.load(true, window, cx));
+        wait_until(cx, |cx| view.read(cx).text(cx) == "root notes");
     }
 }

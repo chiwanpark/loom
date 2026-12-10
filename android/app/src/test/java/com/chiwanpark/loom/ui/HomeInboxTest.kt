@@ -19,7 +19,7 @@ class HomeInboxTest {
         environment = "loom",
         name = "main",
         instance = instance,
-        session = SessionSummary(id, id, null, Reasoning.MEDIUM, status, archived, 0u),
+        session = SessionSummary(id, id, null, Reasoning.MEDIUM, status, archived, 0u, "/workspaces"),
         updatedAt = updatedAt,
     )
 

@@ -50,15 +50,16 @@ import com.chiwanpark.loom.ui.components.IconAction
 import kotlinx.coroutines.launch
 
 /**
- * What changed in the agent's workspace: its uncommitted changes in git, with
- * the files this session changed marked, and the files this session changed
- * with its tool calls, as the desktop's Changes panel shows them. Without a
- * session, only the uncommitted changes show.
+ * What changed in the session's working directory: its uncommitted changes in
+ * git, with the files this session changed marked, and the files this session
+ * changed with its tool calls, as the desktop's Changes panel shows them.
+ * Without a session, only the uncommitted changes of the workspace show.
  */
 @Composable
 fun ChangesPanel(app: LoomApplication, link: AgentLink, session: String?) {
     var reload by remember { mutableIntStateOf(0) }
-    val git = rememberLoaded(link, reload) { link.connection().gitChanges() }
+    val directory = link.sessionDirectory(session)
+    val git = rememberLoaded(link, reload, directory) { link.connection().gitChanges(directory) }
     val touched = rememberLoaded(link, reload, session) {
         session?.let { link.connection().sessionChanges(it) }.orEmpty()
     }
@@ -74,7 +75,10 @@ fun ChangesPanel(app: LoomApplication, link: AgentLink, session: String?) {
     }
 
     Column(Modifier.fillMaxSize()) {
-        PanelHeader(gitChanges?.branch?.let { "On $it" } ?: link.workspace, isPath = gitChanges?.branch == null) {
+        PanelHeader(
+            gitChanges?.branch?.let { "On $it" } ?: directory ?: link.workspace,
+            isPath = gitChanges?.branch == null,
+        ) {
             IconButton(onClick = { reload++ }) { LoomIcon(LoomIcons.Refresh, "Refresh") }
         }
         if (session != null) {
@@ -99,7 +103,7 @@ fun ChangesPanel(app: LoomApplication, link: AgentLink, session: String?) {
             LoadedContent(git, onRetry = { reload++ }) { changes ->
                 val mine = sessionChanges.orEmpty().map { it.displayPath }.toSet()
                 when {
-                    !changes.repository -> CenteredMessage("The workspace is not a git repository.")
+                    !changes.repository -> CenteredMessage("The directory is not a git repository.")
                     changes.files.isEmpty() -> CenteredMessage("No uncommitted changes.")
                     else -> LazyColumn(Modifier.fillMaxSize()) {
                         changes.files.forEachIndexed { index, change ->
@@ -125,7 +129,13 @@ fun ChangesPanel(app: LoomApplication, link: AgentLink, session: String?) {
                                     bySession = change.path in mine,
                                 ) {
                                     app.navigator.push(
-                                        Screen.Diff(link.host, link.instance, change.path, change.oldPath),
+                                        Screen.Diff(
+                                            link.host,
+                                            link.instance,
+                                            change.path,
+                                            change.oldPath,
+                                            directory = directory,
+                                        ),
                                     )
                                 }
                                 HorizontalDivider()
@@ -306,15 +316,16 @@ fun DiffScreen(
     path: String,
     oldPath: String?,
     session: String?,
+    directory: String? = null,
 ) {
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     var reload by remember { mutableIntStateOf(0) }
-    val listed = rememberLoaded(link, reload, session) {
+    val listed = rememberLoaded(link, reload, session, directory) {
         if (session != null) {
             sessionDiffTargets(link.connection().sessionChanges(session))
         } else {
-            gitDiffTargets(link.connection().gitChanges())
+            gitDiffTargets(link.connection().gitChanges(directory))
         }
     }
     val (pages, start) = diffPages((listed as? Loaded.Ready)?.value, path, oldPath)
@@ -359,7 +370,7 @@ fun DiffScreen(
                     key = { pages[it].path },
                     beyondViewportPageCount = 0,
                 ) { index ->
-                    DiffPage(app, link, pages[index], session, reload, onRetry = { reload++ })
+                    DiffPage(app, link, pages[index], session, directory, reload, onRetry = { reload++ })
                 }
             }
         }
@@ -367,12 +378,20 @@ fun DiffScreen(
 }
 
 @Composable
-private fun DiffPage(app: LoomApplication, link: AgentLink, target: DiffTarget, session: String?, reload: Int, onRetry: () -> Unit) {
-    val diff = rememberLoaded(link, reload, target.path, target.oldPath, session) {
+private fun DiffPage(
+    app: LoomApplication,
+    link: AgentLink,
+    target: DiffTarget,
+    session: String?,
+    directory: String?,
+    reload: Int,
+    onRetry: () -> Unit,
+) {
+    val diff = rememberLoaded(link, reload, target.path, target.oldPath, session, directory) {
         if (session != null) {
             link.connection().sessionDiff(session, target.path)
         } else {
-            link.connection().gitDiff(target.path, target.oldPath)
+            link.connection().gitDiff(directory, target.path, target.oldPath)
         }
     }
     Column(Modifier.fillMaxSize()) {

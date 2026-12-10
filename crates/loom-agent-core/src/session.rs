@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -25,13 +25,14 @@ use tokio_util::sync::CancellationToken;
 use crate::agent::AgentNotice;
 use crate::compaction;
 use crate::convert;
+use crate::directories;
 use crate::environment::Environment;
 use crate::error::{CoreError, Result};
 use crate::events::{EventHub, Subscription};
 use crate::harmful;
 use crate::instructions::{PromptInputs, SystemPrompt, build_system_prompt};
 use crate::metrics::Metrics;
-use crate::notes::{AgentNotes, NOTES_EDIT_TOOL, NOTES_READ_TOOL, NOTES_WRITE_TOOL};
+use crate::notes::{AgentNotes, NOTES_EDIT_TOOL, NOTES_READ_TOOL, NOTES_WRITE_TOOL, NotesBook};
 use crate::notes_cleanup::CleanupInput;
 use crate::observer::SessionObserver;
 use crate::policy::{self, SessionPolicy};
@@ -77,6 +78,8 @@ struct State {
     comment_guard: bool,
     job_notices: Vec<(JobId, String)>,
     wrote_notes: bool,
+    directory: PathBuf,
+    notes_directory: String,
 }
 
 /// What became of a message sent to a session.
@@ -93,14 +96,15 @@ struct Core {
     created_at: u64,
     updated_at: AtomicU64,
     store: Option<EventStore>,
-    /// The agent's notes, which the session shares with the others.
-    notes: Arc<AgentNotes>,
+    /// The notes of each directory, which the sessions in it share.
+    notes: Arc<NotesBook>,
     metrics: Arc<Metrics>,
     hub: EventHub,
     state: Mutex<State>,
     runtime: RuntimeCell,
-    /// The agent's workspace.
-    workspace: Arc<Workspace>,
+    /// The agent's workspace, and the same in the session's directory.
+    root: Arc<Workspace>,
+    workspace: Mutex<Arc<Workspace>>,
     files: Arc<FileTracker>,
     system_agents_md: PathBuf,
     repository_dirs: Arc<Vec<PathBuf>>,
@@ -127,7 +131,7 @@ pub(crate) struct SessionParams {
     pub repository_dirs: Arc<Vec<PathBuf>>,
     pub model: Option<ModelRef>,
     pub store: Option<EventStore>,
-    pub notes: Arc<AgentNotes>,
+    pub notes: Arc<NotesBook>,
     pub metrics: Arc<Metrics>,
     pub observer: Option<Arc<dyn SessionObserver>>,
     /// Where the session reports changes of its tasks.
@@ -153,7 +157,15 @@ impl Core {
     }
 
     fn workspace(&self) -> Arc<Workspace> {
-        self.workspace.clone()
+        self.workspace
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    fn notes(&self) -> Arc<AgentNotes> {
+        let directory = self.lock().notes_directory.clone();
+        self.notes.get(&directory)
     }
 
     fn emit(&self, event: SessionEvent) {
@@ -184,6 +196,7 @@ impl Core {
                     pending: state.pending.clone(),
                     comment_guard: state.comment_guard,
                     wrote_notes: state.wrote_notes,
+                    directory: Some(state.directory.clone()),
                 },
             );
         }
@@ -378,7 +391,7 @@ impl Core {
 }
 
 impl Session {
-    pub(crate) fn new(params: SessionParams) -> Self {
+    pub(crate) fn new(params: SessionParams, directory: PathBuf) -> Self {
         let id = SessionId(uuid::Uuid::new_v4().to_string());
         let observer = params.observer.clone();
         let runtime = params.runtime.current();
@@ -390,6 +403,7 @@ impl Session {
                 rules: Vec::new(),
             },
             comment_guard: config.tools.comment_guard.mode != CommentGuardMode::Off,
+            directory: Some(directory),
             ..StoredState::default()
         };
         let now = now_unix();
@@ -463,6 +477,16 @@ impl Session {
             .pending
             .iter()
             .any(|message| message.delivery == Delivery::Steer);
+        let root = params.workspace;
+        let directory = state
+            .directory
+            .clone()
+            .unwrap_or_else(|| root.root().to_path_buf());
+        let workspace = Arc::new(root.with_dir(&directory).unwrap_or_else(|err| {
+            tracing::warn!(error = %err, directory = %directory.display(), "the working directory of a session is missing");
+            (*root).clone()
+        }));
+        let notes_directory = directories::notes_key(root.root(), &directory);
         Self {
             core: Arc::new(Core {
                 id,
@@ -489,9 +513,12 @@ impl Session {
                     comment_guard: state.comment_guard,
                     job_notices: Vec::new(),
                     wrote_notes: state.wrote_notes,
+                    directory,
+                    notes_directory,
                 }),
                 runtime: params.runtime,
-                workspace: params.workspace,
+                root,
+                workspace: Mutex::new(workspace),
                 files: Arc::new(FileTracker::default()),
                 system_agents_md: params.system_agents_md,
                 repository_dirs: params.repository_dirs,
@@ -527,7 +554,7 @@ impl Session {
     }
 
     pub fn info(&self) -> SessionInfo {
-        let (model, reasoning, policy_default, comment_guard, title, archived) = {
+        let (model, reasoning, policy_default, comment_guard, title, archived, directory) = {
             let state = self.core.lock();
             (
                 state.model.as_ref().map(|m| m.to_string()),
@@ -536,6 +563,7 @@ impl Session {
                 state.comment_guard,
                 state.title.clone().or_else(|| title(&state.history)),
                 state.archived,
+                state.directory.display().to_string(),
             )
         };
         SessionInfo {
@@ -549,7 +577,45 @@ impl Session {
             archived,
             state: self.core.hub.state(),
             last_seq: self.core.hub.last_seq(),
+            directory,
         }
+    }
+
+    pub fn directory(&self) -> PathBuf {
+        self.core.lock().directory.clone()
+    }
+
+    pub(crate) fn notes(&self) -> Arc<AgentNotes> {
+        self.core.notes()
+    }
+
+    pub fn set_directory(&self, directory: &Path) -> Result<()> {
+        let workspace = self
+            .core
+            .root
+            .with_dir(directory)
+            .map_err(|err| CoreError::BadDirectory(err.to_string()))?;
+        let mut state = self.core.lock();
+        if state.turn.is_some() {
+            return Err(CoreError::Busy);
+        }
+        let notes_directory = directories::notes_key(self.core.root.root(), workspace.dir());
+        if notes_directory != state.notes_directory {
+            self.core
+                .notes
+                .get(&state.notes_directory)
+                .unsee(&self.core.id);
+        }
+        state.directory = workspace.dir().to_path_buf();
+        state.notes_directory = notes_directory;
+        *self
+            .core
+            .workspace
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Arc::new(workspace);
+        self.core.files.clear();
+        self.core.persist_state(&state);
+        Ok(())
     }
 
     pub fn subscribe(&self, since_seq: Option<u64>) -> Subscription {
@@ -708,6 +774,17 @@ impl Session {
         let runtime = self.core.runtime.current();
         let model = self.core.model()?;
         runtime.providers.get(&model.provider)?;
+        let directory = self.directory();
+        if self.core.workspace().dir() != directory {
+            let Ok(workspace) = self.core.root.with_dir(&directory) else {
+                return Err(CoreError::DirectoryMissing(directory.display().to_string()));
+            };
+            *self
+                .core
+                .workspace
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Arc::new(workspace);
+        }
         let mut state = self.core.lock();
         if state.turn.is_none() {
             self.core.start_turn(&mut state, content);
@@ -1064,12 +1141,19 @@ async fn run_compaction(core: Arc<Core>, cancel: CancellationToken, instructions
 async fn prompt_and_tools(core: &Core, runtime: &Runtime) -> (SystemPrompt, Vec<ToolSpec>) {
     let mut specs = runtime.tools.available_specs().await;
     let workspace = core.workspace();
+    let repositories: Arc<Vec<PathBuf>> = Arc::new(
+        core.repository_dirs
+            .iter()
+            .filter(|dir| dir.starts_with(workspace.dir()))
+            .cloned()
+            .collect(),
+    );
     let catalog = if runtime.skills.enabled() {
         let sources = runtime.skills.clone();
-        let workspace = workspace.root().to_path_buf();
-        let repositories = core.repository_dirs.clone();
+        let directory = workspace.dir().to_path_buf();
+        let repositories = repositories.clone();
         tokio::task::spawn_blocking(move || {
-            sources.discover_with(&workspace, repositories.as_slice())
+            sources.discover_with(&directory, repositories.as_slice())
         })
         .await
         .unwrap_or_default()
@@ -1086,7 +1170,8 @@ async fn prompt_and_tools(core: &Core, runtime: &Runtime) -> (SystemPrompt, Vec<
     let prompt = build_system_prompt(&PromptInputs {
         system_agents_md: &core.system_agents_md,
         workspace_root: workspace.root(),
-        repository_dirs: core.repository_dirs.as_slice(),
+        working_dir: workspace.dir(),
+        repository_dirs: repositories.as_slice(),
         max_bytes: runtime.config.instructions.max_bytes.as_usize(),
         tools: &specs,
         skills: Some(&catalog),
@@ -1567,7 +1652,7 @@ async fn run_tool_call(
     let comment_guard = core.lock().comment_guard;
     let ctx = ToolContext::new(core.workspace())
         .with_comment_guard(Some(comment_guard))
-        .with_notes(core.notes.access(core.id.clone()))
+        .with_notes(core.notes().access(core.id.clone()))
         .with_tasks(Arc::new(SessionTasks(core.clone())))
         .with_readable(skill_dirs)
         .with_allowed(allowed_dirs)
