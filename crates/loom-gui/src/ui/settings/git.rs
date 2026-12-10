@@ -7,7 +7,7 @@ use gpui_component::{Disableable, h_flex, v_flex};
 use loom_client::oracle_proto::{
     GitCredential, GitCredentialInput, GitProvider, GitProviderInput, ProviderRoute, Secret,
 };
-use loom_view_model::settings::{age, credential_workspaces, expiry_warning, until};
+use loom_view_model::settings::{age, credential_environments, expiry_warning, until};
 
 use super::form::{self, Field};
 use super::{SettingsView, card, danger, detail, empty, header, now_unix, small_button, warning};
@@ -86,8 +86,7 @@ impl SettingsView {
     fn delete_provider(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
         self.confirm_then(
             format!("Delete the Git provider {name}?"),
-            "The oracle refuses this while Git credentials or workspaces use the provider."
-                .to_owned(),
+            "The oracle refuses this while Git credentials use the provider.".to_owned(),
             "Delete",
             move |this, window, cx| {
                 let provider = name.clone();
@@ -221,7 +220,7 @@ impl SettingsView {
     fn delete_credential(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
         self.confirm_then(
             format!("Delete the Git credential {name}?"),
-            "The oracle refuses this while a workspace uses the credential.".to_owned(),
+            "The oracle refuses this while an environment uses the credential.".to_owned(),
             "Delete",
             move |this, window, cx| {
                 let credential = name.clone();
@@ -243,7 +242,7 @@ impl SettingsView {
     ) -> AnyElement {
         let now = now_unix();
         let link = self.link.read(cx);
-        let workspaces = credential_workspaces(&link.workspaces, &credential.name);
+        let environments = credential_environments(link.environments(), &credential.name);
         let mut facts = vec![format!("scope {}", credential.scope())];
         facts.extend(credential.login.as_ref().map(|l| format!("login {l}")));
         match credential.expires_at {
@@ -253,10 +252,10 @@ impl SettingsView {
         if let Some(checked) = credential.checked_at {
             facts.push(format!("checked {}", age(now, checked)));
         }
-        facts.push(if workspaces.is_empty() {
-            "no workspaces".to_owned()
+        facts.push(if environments.is_empty() {
+            "no environments".to_owned()
         } else {
-            format!("workspaces {}", workspaces.join(", "))
+            format!("environments {}", environments.join(", "))
         });
         let checking = self.is_busy(&format!("credential:{}", credential.name));
         let name = credential.name.clone();
@@ -345,7 +344,7 @@ impl SettingsView {
             .into_any_element();
         let mut page = v_flex().gap_2().child(header(
             "Git providers",
-            "The GitHub instances of your repositories, and the Git credentials for each. Select credentials on the Workspaces page.",
+            "The GitHub instances of your repositories, and the Git credentials for each. Select credentials on the Environments page.",
             vec![add],
             cx,
         ));

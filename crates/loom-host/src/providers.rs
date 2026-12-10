@@ -1,5 +1,5 @@
 use loom_client::oracle_proto::{
-    CheckResult, ErrorCode, OracleError, ProviderRequest, WorkspaceCheck, WorkspaceCheckResult,
+    CheckResult, EnvironmentCheck, EnvironmentCheckResult, ErrorCode, OracleError, ProviderRequest,
 };
 use loom_github::{ApiRequest, Http, Method};
 use serde_json::Value;
@@ -21,8 +21,8 @@ fn valid_api_url(url: &str) -> bool {
     })
 }
 
-pub async fn check(http: &Http, check: &WorkspaceCheck) -> WorkspaceCheckResult {
-    let mut result = WorkspaceCheckResult::default();
+pub async fn check(http: &Http, check: &EnvironmentCheck) -> EnvironmentCheckResult {
+    let mut result = EnvironmentCheckResult::default();
     for provider in check.providers.iter().take(MAX_PROVIDERS) {
         let error = if valid_api_url(&provider.api_url) {
             http.reach(&provider.api_url).await.err()
@@ -76,7 +76,7 @@ mod tests {
         let http = Http::new().unwrap();
         let result = check(
             &http,
-            &WorkspaceCheck {
+            &EnvironmentCheck {
                 providers: vec![
                     ProviderEndpoint {
                         name: "bad".into(),

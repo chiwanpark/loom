@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    CheckResult, GitSetup, InstanceVolume, PresetBundle, ProviderRequest, WorkspaceCheck,
-    WorkspaceVolume,
+    CheckResult, EnvironmentCheck, EnvironmentVolume, GitSetup, InstanceVolume, PresetBundle,
+    ProviderRequest, SharedNotes,
 };
 
 pub const DEFAULT_CPUS: u32 = 2;
@@ -32,7 +32,7 @@ pub struct HostEnvironment {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Environment {
+pub struct Image {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_image: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -41,6 +41,54 @@ pub struct Environment {
     pub variables: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub features: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnvironmentDefaults {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpus: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_mib: Option<u64>,
+}
+
+impl EnvironmentDefaults {
+    pub fn is_empty(&self) -> bool {
+        self.preset.is_none() && self.cpus.is_none() && self.memory_mib.is_none()
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnvironmentAccess {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub git_credentials: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub secrets: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub secret_files: BTreeMap<String, String>,
+}
+
+impl EnvironmentAccess {
+    pub fn is_empty(&self) -> bool {
+        self.git_credentials.is_empty() && self.secrets.is_empty() && self.secret_files.is_empty()
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Environment {
+    #[serde(default)]
+    pub host: String,
+    #[serde(default)]
+    pub image: Image,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub volumes: Vec<EnvironmentVolume>,
+    #[serde(default, skip_serializing_if = "EnvironmentDefaults::is_empty")]
+    pub defaults: EnvironmentDefaults,
+    #[serde(default, skip_serializing_if = "EnvironmentAccess::is_empty")]
+    pub access: EnvironmentAccess,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub startup_script: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,7 +122,7 @@ pub struct NamedFeature {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstanceEnvironment {
     #[serde(default)]
-    pub environment: Environment,
+    pub environment: Image,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ca_certificates: Vec<String>,
     #[serde(default)]
@@ -211,67 +259,6 @@ pub struct Host {
     pub checked_at: Option<u64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Repository {
-    pub url: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub provider: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub directory: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub base_branch: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub branch: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WorkspaceDefaults {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub preset: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cpus: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub memory_mib: Option<u64>,
-}
-
-impl WorkspaceDefaults {
-    pub fn is_empty(&self) -> bool {
-        self.preset.is_none() && self.cpus.is_none() && self.memory_mib.is_none()
-    }
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WorkspaceAccess {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub git_credentials: Vec<String>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub secrets: BTreeMap<String, String>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub secret_files: BTreeMap<String, String>,
-}
-
-impl WorkspaceAccess {
-    pub fn is_empty(&self) -> bool {
-        self.git_credentials.is_empty() && self.secrets.is_empty() && self.secret_files.is_empty()
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Workspace {
-    pub name: String,
-    pub host: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub environment: Option<String>,
-    pub repositories: Vec<Repository>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub volumes: Vec<WorkspaceVolume>,
-    #[serde(default, skip_serializing_if = "WorkspaceDefaults::is_empty")]
-    pub defaults: WorkspaceDefaults,
-    #[serde(default, skip_serializing_if = "WorkspaceAccess::is_empty")]
-    pub access: WorkspaceAccess,
-    pub created_at: u64,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CodespaceState {
@@ -374,7 +361,8 @@ pub struct CodespaceMetrics {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Codespace {
     pub id: String,
-    pub workspace: String,
+    pub name: String,
+    pub environment: String,
     pub host: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset: Option<String>,
@@ -382,11 +370,6 @@ pub struct Codespace {
     pub cpus: u32,
     pub memory_mib: u64,
     pub instance: String,
-    pub branch: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub base_branch: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub repositories: Vec<Repository>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<AgentAddress>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -411,6 +394,12 @@ pub struct Codespace {
     pub delete_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archive: Option<CodespaceArchive>,
+}
+
+impl Codespace {
+    pub fn title(&self) -> String {
+        format!("{} / {}", self.environment, self.name)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -462,9 +451,8 @@ pub struct DeviceKey {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Bundle {
     pub codespace: String,
-    pub workspace: String,
-    pub branch: String,
-    pub repositories: Vec<Repository>,
+    pub name: String,
+    pub environment: String,
     pub devices: Vec<DeviceKey>,
     pub relay_url: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -473,10 +461,10 @@ pub struct Bundle {
     pub git: GitSetup,
     #[serde(default)]
     pub agent: PresetBundle,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub notes: BTreeMap<String, SharedNotes>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub notes: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub notes_revision: Option<u64>,
+    pub startup_script: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -545,7 +533,7 @@ pub enum HostCall {
         instance: String,
     },
     ListInstances,
-    CheckWorkspace(WorkspaceCheck),
+    CheckEnvironment(EnvironmentCheck),
     ProviderRequest(Box<ProviderRequest>),
     DeleteVolume {
         volume: String,
@@ -620,7 +608,7 @@ pub struct ArchivePage {
 pub struct ArchivedSession {
     pub codespace: String,
     #[serde(default)]
-    pub branch: String,
+    pub name: String,
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
@@ -681,6 +669,8 @@ pub struct Environments {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EnvironmentResult {
     pub environment: NamedEnvironment,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -691,18 +681,6 @@ pub struct Features {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FeatureResult {
     pub feature: NamedFeature,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Workspaces {
-    pub workspaces: Vec<Workspace>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WorkspaceResult {
-    pub workspace: Workspace,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -732,12 +710,6 @@ pub fn valid_name(name: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
         && !name.ends_with('-')
         && !name.contains("--")
-}
-
-pub fn repository_directory(url: &str) -> Option<String> {
-    let path = url.trim_end_matches('/').trim_end_matches(".git");
-    let name = path.rsplit(['/', ':']).next()?;
-    valid_directory(name).then(|| name.to_owned())
 }
 
 pub fn valid_directory(name: &str) -> bool {
@@ -778,23 +750,6 @@ mod tests {
         ] {
             assert!(!valid_ssh_destination(bad), "{bad}");
         }
-    }
-
-    #[test]
-    fn the_directory_comes_from_the_url() {
-        assert_eq!(
-            repository_directory("https://github.com/acme/server.git").as_deref(),
-            Some("server")
-        );
-        assert_eq!(
-            repository_directory("https://github.com/acme/web.app/").as_deref(),
-            Some("web.app")
-        );
-        assert_eq!(
-            repository_directory("git@github.com:acme/tool").as_deref(),
-            Some("tool")
-        );
-        assert_eq!(repository_directory("https://github.com/.."), None);
     }
 
     #[test]

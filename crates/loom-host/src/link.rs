@@ -371,7 +371,7 @@ impl Host {
                     .map_err(internal)?;
                 to_value(Instances { instances })
             }
-            HostCall::CheckWorkspace(check) => {
+            HostCall::CheckEnvironment(check) => {
                 let mut result = crate::providers::check(&self.http, &check).await;
                 result.volumes = true;
                 result.directories = crate::volumes::check_directories(

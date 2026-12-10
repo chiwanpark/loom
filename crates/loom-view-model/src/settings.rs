@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
 use loom_oracle_proto::{
-    AuditEntry, GitCredential, HostCheck, HostCheckStatus, HostLimits, RemoteRepository,
-    Repository, Volume, VolumeKind, VolumeUsage, Workspace, WorkspaceDefaults, WorkspaceVolume,
+    AuditEntry, EnvironmentDefaults, EnvironmentVolume, GitCredential, HostCheck, HostCheckStatus,
+    HostLimits, NamedEnvironment, Volume, VolumeKind, VolumeUsage,
 };
 
 pub const SIGN_IN_PROVIDERS: &[&str] = &["anthropic", "openai", "openai-codex"];
@@ -227,28 +227,30 @@ pub fn split_certificates(text: &str) -> Vec<String> {
     certificates
 }
 
-pub fn secret_uses(workspaces: &[Workspace], secret: &str) -> Vec<(String, String)> {
+pub fn secret_uses(environments: &[NamedEnvironment], secret: &str) -> Vec<(String, String)> {
     let mut uses = Vec::new();
-    for workspace in workspaces {
-        for (variable, name) in workspace
-            .access
-            .secrets
-            .iter()
-            .chain(&workspace.access.secret_files)
-        {
+    for named in environments {
+        let access = &named.environment.access;
+        for (variable, name) in access.secrets.iter().chain(&access.secret_files) {
             if name == secret {
-                uses.push((workspace.name.clone(), variable.clone()));
+                uses.push((named.name.clone(), variable.clone()));
             }
         }
     }
     uses
 }
 
-pub fn credential_workspaces(workspaces: &[Workspace], credential: &str) -> Vec<String> {
-    workspaces
+pub fn credential_environments(environments: &[NamedEnvironment], credential: &str) -> Vec<String> {
+    environments
         .iter()
-        .filter(|w| w.access.git_credentials.iter().any(|c| c == credential))
-        .map(|p| p.name.clone())
+        .filter(|e| {
+            e.environment
+                .access
+                .git_credentials
+                .iter()
+                .any(|c| c == credential)
+        })
+        .map(|e| e.name.clone())
         .collect()
 }
 
@@ -280,7 +282,7 @@ pub fn volume_label(volume: &Volume) -> String {
     parts.join(" · ")
 }
 
-pub fn mount_label(mount: &WorkspaceVolume) -> String {
+pub fn mount_label(mount: &EnvironmentVolume) -> String {
     if mount.read_only {
         format!("{} at {} (read-only)", mount.volume, mount.path)
     } else {
@@ -288,7 +290,7 @@ pub fn mount_label(mount: &WorkspaceVolume) -> String {
     }
 }
 
-pub fn defaults_label(defaults: &WorkspaceDefaults) -> Option<String> {
+pub fn defaults_label(defaults: &EnvironmentDefaults) -> Option<String> {
     let mut parts = Vec::new();
     if let Some(preset) = &defaults.preset {
         parts.push(format!("preset {preset}"));
@@ -302,31 +304,6 @@ pub fn defaults_label(defaults: &WorkspaceDefaults) -> Option<String> {
         parts.push(crate::codespaces::format_memory(mib));
     }
     (!parts.is_empty()).then(|| parts.join(" · "))
-}
-
-pub fn picked_repository(found: &RemoteRepository, provider: &str) -> Repository {
-    Repository {
-        url: found.url.clone(),
-        provider: Some(provider.to_owned()),
-        directory: None,
-        base_branch: found.default_branch.clone(),
-        branch: None,
-    }
-}
-
-pub fn repository_label(repository: &Repository) -> String {
-    let mut text = repository.url.clone();
-    let directory = crate::codespaces::directory(repository);
-    if repository.directory.is_some() {
-        text.push_str(&format!(" → {directory}"));
-    }
-    if let Some(branch) = &repository.base_branch {
-        text.push_str(&format!(" · base {branch}"));
-    }
-    if let Some(provider) = &repository.provider {
-        text.push_str(&format!(" · {provider}"));
-    }
-    text
 }
 
 pub struct Redirect {
@@ -372,7 +349,7 @@ pub fn suggest_name(text: &str, taken: &[String]) -> String {
     }
     name.truncate(34);
     let name = name.trim_end_matches('-');
-    let name = if name.is_empty() { "workspace" } else { name };
+    let name = if name.is_empty() { "codespace" } else { name };
     if taken.iter().any(|t| t == name) {
         copy_name(name, taken)
     } else {
@@ -384,23 +361,24 @@ pub fn suggest_name(text: &str, taken: &[String]) -> String {
 mod tests {
     use super::*;
 
-    fn workspace(name: &str, credentials: &[&str], secrets: &[(&str, &str)]) -> Workspace {
-        Workspace {
+    fn environment(name: &str, credentials: &[&str], secrets: &[(&str, &str)]) -> NamedEnvironment {
+        NamedEnvironment {
             name: name.into(),
-            host: "box".into(),
-            environment: None,
-            repositories: Vec::new(),
-            volumes: Vec::new(),
-            defaults: Default::default(),
-            access: loom_oracle_proto::WorkspaceAccess {
-                git_credentials: credentials.iter().map(|c| (*c).to_owned()).collect(),
-                secrets: secrets
-                    .iter()
-                    .map(|(v, s)| ((*v).to_owned(), (*s).to_owned()))
-                    .collect(),
-                secret_files: BTreeMap::new(),
+            environment: loom_oracle_proto::Environment {
+                host: "box".into(),
+                access: loom_oracle_proto::EnvironmentAccess {
+                    git_credentials: credentials.iter().map(|c| (*c).to_owned()).collect(),
+                    secrets: secrets
+                        .iter()
+                        .map(|(v, s)| ((*v).to_owned(), (*s).to_owned()))
+                        .collect(),
+                    secret_files: BTreeMap::new(),
+                },
+                ..Default::default()
             },
+            default: false,
             created_at: 0,
+            updated_at: 0,
         }
     }
 
@@ -456,28 +434,32 @@ mod tests {
     }
 
     #[test]
-    fn workspaces_show_where_credentials_and_secrets_go() {
-        let mut workspaces = vec![
-            workspace(
+    fn environments_show_where_credentials_and_secrets_go() {
+        let mut environments = vec![
+            environment(
                 "work",
                 &["ghe"],
                 &[("NPM_TOKEN", "npm-work"), ("X", "npm-work")],
             ),
-            workspace("personal", &["github"], &[("NPM_TOKEN", "npm-mine")]),
+            environment("personal", &["github"], &[("NPM_TOKEN", "npm-mine")]),
         ];
-        workspaces[0]
+        environments[0]
+            .environment
             .access
             .secret_files
             .insert("~/.npmrc".to_owned(), "npm-work".to_owned());
         assert_eq!(
-            secret_uses(&workspaces, "npm-work"),
+            secret_uses(&environments, "npm-work"),
             [
                 ("work".to_owned(), "NPM_TOKEN".to_owned()),
                 ("work".to_owned(), "X".to_owned()),
                 ("work".to_owned(), "~/.npmrc".to_owned())
             ]
         );
-        assert_eq!(credential_workspaces(&workspaces, "github"), ["personal"]);
+        assert_eq!(
+            credential_environments(&environments, "github"),
+            ["personal"]
+        );
     }
 
     #[test]
@@ -555,9 +537,9 @@ mod tests {
     }
 
     #[test]
-    fn workspace_defaults_read_as_one_line() {
-        assert_eq!(defaults_label(&WorkspaceDefaults::default()), None);
-        let defaults = WorkspaceDefaults {
+    fn environment_defaults_read_as_one_line() {
+        assert_eq!(defaults_label(&EnvironmentDefaults::default()), None);
+        let defaults = EnvironmentDefaults {
             preset: Some("dev".into()),
             cpus: Some(1),
             memory_mib: Some(4096),
@@ -569,32 +551,9 @@ mod tests {
     }
 
     #[test]
-    fn a_picked_repository_starts_on_its_default_branch() {
-        let mut found = RemoteRepository {
-            owner: "acme".into(),
-            name: "server".into(),
-            url: "https://github.com/acme/server.git".into(),
-            web_url: "https://github.com/acme/server".into(),
-            description: None,
-            private: false,
-            default_branch: Some("trunk".into()),
-        };
-        let picked = picked_repository(&found, "github");
-        assert_eq!(picked.url, found.url);
-        assert_eq!(picked.provider.as_deref(), Some("github"));
-        assert_eq!(picked.base_branch.as_deref(), Some("trunk"));
-        assert_eq!(
-            repository_label(&picked),
-            "https://github.com/acme/server.git · base trunk · github"
-        );
-        found.default_branch = None;
-        assert_eq!(picked_repository(&found, "github").base_branch, None);
-    }
-
-    #[test]
-    fn names_come_from_repositories() {
+    fn names_come_from_text() {
         assert_eq!(suggest_name("Web_Server.v2", &[]), "web-server-v2");
-        assert_eq!(suggest_name("2048", &[]), "workspace");
+        assert_eq!(suggest_name("2048", &[]), "codespace");
         assert_eq!(suggest_name("api", &["api".to_owned()]), "api-2");
         assert!(loom_oracle_proto::valid_name(&suggest_name(
             &"x".repeat(80),

@@ -1,19 +1,18 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use loom_config::{AgentConfig, Dirs};
 use loom_github::{
-    ApiRequest, ApiResponse, Direct, GitHub, GitHubError, Page, Transport, default_api_url,
+    ApiRequest, ApiResponse, Direct, GitHub, GitHubError, Transport, default_api_url,
     repository_path,
 };
 use loom_oracle_proto::{
-    Branches, CheckResult, ErrorCode, Event, GhLogin, GitCredential, GitCredentialInput,
-    GitProvider, GitProviderInput, GitProviderSetup, GitSetup, GitToken, GitTokenResult, HostCall,
-    OracleError, Preset, ProviderEndpoint, ProviderRequest, ProviderRoute, RemoteRepository,
-    Repository, RepositorySearch, Secret, WorkspaceCheck, WorkspaceCheckResult,
-    repository_directory, valid_directory, valid_name,
+    CheckResult, EnvironmentCheck, EnvironmentCheckResult, ErrorCode, Event, GhLogin,
+    GitCredential, GitCredentialInput, GitProvider, GitProviderInput, GitProviderSetup, GitSetup,
+    GitToken, GitTokenResult, HostCall, OracleError, Preset, ProviderEndpoint, ProviderRequest,
+    ProviderRoute, Secret, valid_name,
 };
 
 use super::{Oracle, bad_request, not_found};
@@ -24,10 +23,6 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
 const PROVIDER_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_PRESET: usize = 256 * 1024;
 const MAX_TOKEN: usize = 1000;
-const MAX_REPOSITORIES: usize = 20;
-const SEARCH_LIMIT: u32 = 30;
-const MAX_FOUND: usize = 50;
-const BRANCH_LIMIT: u32 = 100;
 const PRESET_HOME: &str = "/home/dev";
 const GITHUB_HOST: &str = "github.com";
 const TOKEN_USER: &str = "x-access-token";
@@ -93,13 +88,6 @@ pub fn select_credential<'a>(
         .min_by_key(|c| rank(c))
 }
 
-fn widest(credentials: &[CredentialRow], provider: u64) -> Option<&CredentialRow> {
-    credentials
-        .iter()
-        .filter(|c| c.provider == provider)
-        .min_by_key(|c| 2 - rank(c))
-}
-
 pub(super) fn git_provider(row: &ProviderRow) -> GitProvider {
     GitProvider {
         name: row.name.clone(),
@@ -140,35 +128,6 @@ pub(super) fn preset(row: &PresetRow) -> Preset {
             .collect(),
         created_at: row.created_at,
         updated_at: row.updated_at,
-    }
-}
-
-fn remote(repository: loom_github::RemoteRepository) -> RemoteRepository {
-    RemoteRepository {
-        url: repository.clone_url,
-        web_url: repository.web_url,
-        owner: repository.owner,
-        name: repository.name,
-        description: repository.description,
-        private: repository.private,
-        default_branch: repository.default_branch,
-    }
-}
-
-fn github_error(err: GitHubError) -> OracleError {
-    match err {
-        GitHubError::Status { status: 401, .. } => OracleError::new(
-            ErrorCode::Forbidden,
-            format!("the Git provider refused the token: {err}"),
-        ),
-        GitHubError::Status {
-            status: 403 | 404, ..
-        } => OracleError::new(
-            ErrorCode::NotFound,
-            format!("the Git provider did not find it or refused it: {err}"),
-        ),
-        GitHubError::Status { .. } => OracleError::new(ErrorCode::Conflict, err.to_string()),
-        other => unavailable(other.to_string()),
     }
 }
 
@@ -288,14 +247,14 @@ impl Oracle {
         let value = self
             .call_host(
                 host,
-                HostCall::CheckWorkspace(WorkspaceCheck {
+                HostCall::CheckEnvironment(EnvironmentCheck {
                     providers: missing.clone(),
                     directories: Vec::new(),
                 }),
                 CHECK_TIMEOUT,
             )
             .await?;
-        let checked: WorkspaceCheckResult = serde_json::from_value(value).map_err(|err| {
+        let checked: EnvironmentCheckResult = serde_json::from_value(value).map_err(|err| {
             OracleError::new(
                 ErrorCode::Internal,
                 format!("the host sent a malformed check: {err}"),
@@ -397,14 +356,14 @@ impl Oracle {
 
     fn git_changed(&self) {
         self.emit(Event::GitChanged {
-            workspaces: Vec::new(),
+            environments: Vec::new(),
         });
     }
 
     fn credential_changed(&self, id: u64) -> Result<(), OracleError> {
-        let workspaces = self.store.workspaces_with_credential(id)?;
-        if !workspaces.is_empty() {
-            self.emit(Event::GitChanged { workspaces });
+        let environments = self.store.environments_with_credential(id)?;
+        if !environments.is_empty() {
+            self.emit(Event::GitChanged { environments });
         }
         Ok(())
     }
@@ -619,7 +578,7 @@ impl Oracle {
         Ok(self.store.presets()?.iter().map(preset).collect())
     }
 
-    pub(super) fn resolve_workspace_credentials(
+    pub(super) fn resolve_environment_credentials(
         &self,
         name: &str,
         names: &[String],
@@ -628,12 +587,21 @@ impl Oracle {
         for credential in names {
             let row = self.store.credential_by_name(credential)?.ok_or_else(|| {
                 bad_request(format!(
-                    "workspace {name}: no Git credential has the name {credential:?}"
+                    "environment {name}: no Git credential has the name {credential:?}"
                 ))
             })?;
             if credentials.iter().any(|other| other.id == row.id) {
                 return Err(bad_request(format!(
-                    "workspace {name}: Git credential {credential:?} is listed twice"
+                    "environment {name}: Git credential {credential:?} is listed twice"
+                )));
+            }
+            if let Some(other) = credentials
+                .iter()
+                .find(|other| other.provider == row.provider)
+            {
+                return Err(bad_request(format!(
+                    "environment {name}: the Git credentials {} and {credential} are both for the Git provider {}; select one",
+                    other.name, row.provider_name
                 )));
             }
             credentials.push(row);
@@ -658,38 +626,17 @@ impl Oracle {
             .ok_or_else(|| not_found(format!("no preset has the name {name}")))
     }
 
-    pub(super) fn resolve_repositories(
+    pub(super) fn credential_providers(
         &self,
-        inputs: &[Repository],
-    ) -> Result<Vec<Repository>, OracleError> {
-        if inputs.is_empty() || inputs.len() > MAX_REPOSITORIES {
-            return Err(bad_request(format!(
-                "a workspace has 1 to {MAX_REPOSITORIES} repositories"
-            )));
-        }
-        let providers = self.store.providers()?;
-        let mut resolved: Vec<Repository> = Vec::new();
-        for input in inputs {
-            let repository = resolve_repository(input, &providers)?;
-            if resolved.iter().any(|r| r.directory == repository.directory) {
-                return Err(bad_request(format!(
-                    "two repositories have the directory {}; set a different directory for one",
-                    repository.directory.as_deref().unwrap_or_default()
-                )));
-            }
-            resolved.push(repository);
-        }
-        Ok(resolved)
-    }
-
-    pub(super) fn repository_providers(
-        &self,
-        repositories: &[Repository],
+        credentials: &[String],
     ) -> Result<Vec<ProviderRow>, OracleError> {
         let mut rows: Vec<ProviderRow> = Vec::new();
-        for name in repositories.iter().filter_map(|r| r.provider.as_deref()) {
-            if !rows.iter().any(|row| row.name == name) {
-                rows.push(self.provider_row(name)?);
+        for name in credentials {
+            let Some(credential) = self.store.credential_by_name(name)? else {
+                continue;
+            };
+            if !rows.iter().any(|row| row.id == credential.provider) {
+                rows.push(self.provider_row(&credential.provider_name)?);
             }
         }
         Ok(rows)
@@ -699,10 +646,9 @@ impl Oracle {
         &self,
         host: u64,
         host_name: &str,
-        repositories: &[Repository],
+        providers: &[ProviderRow],
         required: bool,
     ) -> Result<(), OracleError> {
-        let providers = self.repository_providers(repositories)?;
         if providers.is_empty() {
             return Ok(());
         }
@@ -715,7 +661,7 @@ impl Oracle {
                 Ok(())
             };
         }
-        let results = match self.reach(host, &providers).await {
+        let results = match self.reach(host, providers).await {
             Ok(results) => results,
             Err(err) if err.code == ErrorCode::UnknownCommand => {
                 return Err(unavailable(format!(
@@ -724,7 +670,7 @@ impl Oracle {
             }
             Err(err) => return Err(err),
         };
-        for provider in &providers {
+        for provider in providers {
             if let Some(Some(error)) = results.get(&provider.name) {
                 return Err(unavailable(format!(
                     "the host {host_name} cannot reach the Git provider {}: {error}",
@@ -737,34 +683,14 @@ impl Oracle {
 
     pub(super) fn credential_warnings(
         &self,
-        workspace: &str,
-        repositories: &[Repository],
         credentials: &[CredentialRow],
     ) -> Result<Vec<String>, OracleError> {
-        let providers = self.repository_providers(repositories)?;
         let mut warnings = Vec::new();
-        for repository in repositories {
-            let Some(provider) = providers
-                .iter()
-                .find(|p| Some(&p.name) == repository.provider.as_ref())
-            else {
-                continue;
-            };
-            let Some((owner, name)) = provider_path(&provider.web_url, &repository.url) else {
-                continue;
-            };
-            if select_credential(credentials, provider.id, &owner, &name).is_none() {
+        for credential in credentials {
+            let provider = self.provider_row(&credential.provider_name)?;
+            if identity(&provider, Some(credential)).1.is_none() {
                 warnings.push(format!(
-                    "the workspace {workspace} has no Git credential for {owner}/{name} on {}; the codespace can only read it if it is public",
-                    provider.name
-                ));
-            }
-        }
-        for provider in &providers {
-            let chosen = main_credential(provider, repositories, credentials);
-            if identity(provider, chosen).1.is_none() {
-                warnings.push(format!(
-                    "the Git provider {} has no Git email; set one, or commits in its clones fail",
+                    "the Git provider {} has no Git email; set one, or commits to its repositories fail",
                     provider.name
                 ));
             }
@@ -772,47 +698,32 @@ impl Oracle {
         Ok(warnings)
     }
 
-    pub(super) fn git_setup(
-        &self,
-        workspace: u64,
-        repositories: &[Repository],
-    ) -> Result<GitSetup, OracleError> {
+    pub(super) fn git_setup(&self, environment: u64) -> Result<GitSetup, OracleError> {
         let all = self.store.providers()?;
-        let credentials = self.store.workspace_credentials(workspace)?;
-        let mut names: Vec<&str> = Vec::new();
-        for name in repositories
-            .iter()
-            .filter_map(|r| r.provider.as_deref())
-            .chain(credentials.iter().map(|c| c.provider_name.as_str()))
-        {
-            if !names.contains(&name) {
-                names.push(name);
-            }
-        }
+        let credentials = self.store.environment_credentials(environment)?;
         let mut setup = GitSetup::default();
-        for name in names {
-            let Some(provider) = all.iter().find(|p| p.name == name) else {
+        for credential in &credentials {
+            let Some(provider) = all.iter().find(|p| p.id == credential.provider) else {
                 continue;
             };
-            let chosen = main_credential(provider, repositories, &credentials);
-            let (git_name, git_email) = identity(provider, chosen);
-            let gh = match chosen {
-                Some(credential) => Some(GhLogin {
-                    user: credential
-                        .login
-                        .clone()
-                        .unwrap_or_else(|| TOKEN_USER.to_owned()),
-                    token: self.token(credential)?,
-                }),
-                None => None,
-            };
+            if setup.providers.iter().any(|p| p.name == provider.name) {
+                continue;
+            }
+            let (git_name, git_email) = identity(provider, Some(credential));
+            let gh = Some(GhLogin {
+                user: credential
+                    .login
+                    .clone()
+                    .unwrap_or_else(|| TOKEN_USER.to_owned()),
+                token: self.token(credential)?,
+            });
             setup.providers.push(GitProviderSetup {
                 name: provider.name.clone(),
                 web_url: provider.web_url.clone(),
                 api_url: provider.api_url.clone(),
                 git_name,
                 git_email,
-                credentials: credentials.iter().any(|c| c.provider == provider.id),
+                credentials: true,
                 gh,
             });
         }
@@ -831,7 +742,7 @@ impl Oracle {
         let Some((provider, (owner, repository))) = found else {
             return Ok(GitTokenResult { token: None });
         };
-        let credentials = self.store.workspace_credentials(row.workspace)?;
+        let credentials = self.store.environment_credentials(row.environment)?;
         let Some(credential) = select_credential(&credentials, provider.id, &owner, &repository)
         else {
             return Ok(GitTokenResult { token: None });
@@ -848,288 +759,6 @@ impl Oracle {
             }),
         })
     }
-
-    pub async fn search_repositories(
-        self: &Arc<Self>,
-        provider: &str,
-        query: &str,
-    ) -> Result<RepositorySearch, OracleError> {
-        let provider = self.provider_row(provider)?;
-        let query = query.trim();
-        if query.len() > 200 || query.chars().any(char::is_control) {
-            return Err(bad_request("the query is one line of up to 200 bytes"));
-        }
-        let credentials: Vec<CredentialRow> = self
-            .store
-            .credentials()?
-            .into_iter()
-            .filter(|c| c.provider == provider.id)
-            .collect();
-        let mut clients = Vec::new();
-        for credential in &credentials {
-            clients.push((
-                Some(credential.name.clone()),
-                self.github(&provider, Some(self.token(credential)?)),
-            ));
-        }
-        if clients.is_empty() {
-            clients.push((None, self.github(&provider, None)));
-        }
-        let lower = query.to_lowercase();
-        let mut found: Vec<RemoteRepository> = Vec::new();
-        let mut errors = Vec::new();
-        let mut more = false;
-        let mut add =
-            |page: Page<loom_github::RemoteRepository>, filter: bool, more_flag: &mut bool| {
-                *more_flag |= page.more;
-                for repository in page.items {
-                    let full = format!("{}/{}", repository.owner, repository.name).to_lowercase();
-                    if filter && !full.contains(&lower) {
-                        continue;
-                    }
-                    if !found
-                        .iter()
-                        .any(|r| format!("{}/{}", r.owner, r.name).to_lowercase() == full)
-                    {
-                        found.push(remote(repository));
-                    }
-                }
-            };
-        for (name, github) in &clients {
-            let label = name.as_deref().unwrap_or("no credential");
-            if name.is_some() {
-                match github.user_repositories(100).await {
-                    Ok(page) => add(page, !query.is_empty(), &mut more),
-                    Err(err) => errors.push(format!("{label}: {err}")),
-                }
-            }
-            if !query.is_empty() {
-                let search = if query.contains(':') {
-                    query.to_owned()
-                } else {
-                    format!("{query} in:name")
-                };
-                match github.search_repositories(&search, SEARCH_LIMIT).await {
-                    Ok(page) => add(page, false, &mut more),
-                    Err(err) => errors.push(format!("{label}: {err}")),
-                }
-            }
-        }
-        if found.is_empty() && !errors.is_empty() && errors.len() >= clients.len() {
-            return Err(unavailable(errors.join("; ")));
-        }
-        more |= found.len() > MAX_FOUND;
-        found.truncate(MAX_FOUND);
-        Ok(RepositorySearch {
-            repositories: found,
-            more,
-            errors,
-        })
-    }
-
-    pub async fn list_branches(
-        self: &Arc<Self>,
-        provider: &str,
-        owner: &str,
-        repository: &str,
-    ) -> Result<Branches, OracleError> {
-        let provider = self.provider_row(provider)?;
-        if repository_path(&format!("{owner}/{repository}")).is_none() {
-            return Err(bad_request(format!(
-                "{owner}/{repository} is not a repository of GitHub"
-            )));
-        }
-        let mut last = None;
-        for token in self.provider_tokens(&provider, owner, repository)? {
-            let github = self.github(&provider, token);
-            let result = async {
-                let found = github.repository(owner, repository).await?;
-                let branches = github.branches(owner, repository, BRANCH_LIMIT).await?;
-                Ok::<_, GitHubError>(Branches {
-                    branches: branches.items,
-                    default_branch: found.default_branch,
-                    more: branches.more,
-                })
-            }
-            .await;
-            match result {
-                Ok(branches) => return Ok(branches),
-                Err(err) if matches!(err.status(), Some(401 | 403 | 404)) => last = Some(err),
-                Err(err) => return Err(github_error(err)),
-            }
-        }
-        Err(last.map_or_else(
-            || not_found(format!("cannot find {owner}/{repository}")),
-            github_error,
-        ))
-    }
-
-    pub(super) async fn with_default_branches(
-        self: &Arc<Self>,
-        repositories: Vec<Repository>,
-        warnings: &mut Vec<String>,
-    ) -> Result<Vec<Repository>, OracleError> {
-        let providers = self.repository_providers(&repositories)?;
-        let mut filled = Vec::with_capacity(repositories.len());
-        for mut repository in repositories {
-            if repository.base_branch.is_none() {
-                let provider = providers
-                    .iter()
-                    .find(|p| Some(&p.name) == repository.provider.as_ref());
-                match self.default_branch(provider, &repository.url).await {
-                    Ok(branch) => repository.base_branch = Some(branch),
-                    Err(reason) => warnings.push(format!(
-                        "cannot find the default branch of {}: {reason}; set its base branch, or codespaces use the default branch when they clone it",
-                        repository.url
-                    )),
-                }
-            }
-            filled.push(repository);
-        }
-        Ok(filled)
-    }
-
-    async fn default_branch(
-        self: &Arc<Self>,
-        provider: Option<&ProviderRow>,
-        url: &str,
-    ) -> Result<String, String> {
-        let provider = provider.ok_or("the repository has no Git provider")?;
-        let (owner, repository) = provider_path(&provider.web_url, url)
-            .ok_or("the URL is not a repository of its Git provider")?;
-        let mut last = None;
-        let tokens = self
-            .provider_tokens(provider, &owner, &repository)
-            .map_err(|err| err.message)?;
-        for token in tokens {
-            let github = self.github(provider, token);
-            match github.repository(&owner, &repository).await {
-                Ok(found) => {
-                    return found
-                        .default_branch
-                        .filter(|branch| super::valid_branch(branch))
-                        .ok_or_else(|| "the Git provider tells no default branch".to_owned());
-                }
-                Err(err) if matches!(err.status(), Some(401 | 403 | 404)) => last = Some(err),
-                Err(err) => return Err(err.to_string()),
-            }
-        }
-        Err(last.map_or_else(
-            || "the Git provider has no answer".to_owned(),
-            |e| e.to_string(),
-        ))
-    }
-
-    pub(super) async fn empty_repository_bases(
-        self: &Arc<Self>,
-        repositories: &[Repository],
-    ) -> Result<Vec<Option<String>>, OracleError> {
-        let providers = self.repository_providers(repositories)?;
-        let mut bases = Vec::with_capacity(repositories.len());
-        for repository in repositories {
-            let provider = providers
-                .iter()
-                .find(|p| Some(&p.name) == repository.provider.as_ref());
-            let base = match provider {
-                Some(provider) => match self.empty_repository_base(provider, repository).await {
-                    Ok(base) => base,
-                    Err(reason) => {
-                        tracing::warn!(url = %repository.url, %reason, "cannot find whether a repository is empty");
-                        None
-                    }
-                },
-                None => None,
-            };
-            bases.push(base);
-        }
-        Ok(bases)
-    }
-
-    async fn empty_repository_base(
-        self: &Arc<Self>,
-        provider: &ProviderRow,
-        repository: &Repository,
-    ) -> Result<Option<String>, String> {
-        let (owner, name) = provider_path(&provider.web_url, &repository.url)
-            .ok_or("the URL is not a repository of its Git provider")?;
-        let mut last = None;
-        let tokens = self
-            .provider_tokens(provider, &owner, &name)
-            .map_err(|err| err.message)?;
-        for token in tokens {
-            let github = self.github(provider, token);
-            let empty = match github.branches(&owner, &name, 1).await {
-                Ok(page) => page.items.is_empty(),
-                Err(err) if err.status() == Some(409) => true,
-                Err(err) if matches!(err.status(), Some(401 | 403 | 404)) => {
-                    last = Some(err);
-                    continue;
-                }
-                Err(err) => return Err(err.to_string()),
-            };
-            if !empty {
-                return Ok(None);
-            }
-            if let Some(base) = &repository.base_branch {
-                return Ok(Some(base.clone()));
-            }
-            let found = github
-                .repository(&owner, &name)
-                .await
-                .map_err(|err| err.to_string())?;
-            return found
-                .default_branch
-                .filter(|branch| super::valid_branch(branch))
-                .map(Some)
-                .ok_or_else(|| "the Git provider tells no default branch".to_owned());
-        }
-        Err(last.map_or_else(
-            || "the Git provider has no answer".to_owned(),
-            |e| e.to_string(),
-        ))
-    }
-
-    fn provider_tokens(
-        &self,
-        provider: &ProviderRow,
-        owner: &str,
-        repository: &str,
-    ) -> Result<Vec<Option<Secret>>, OracleError> {
-        let mut credentials: Vec<CredentialRow> = self
-            .store
-            .credentials()?
-            .into_iter()
-            .filter(|c| c.provider == provider.id)
-            .collect();
-        credentials.sort_by_key(|c| {
-            let matches =
-                select_credential(std::slice::from_ref(c), provider.id, owner, repository)
-                    .is_some();
-            (!matches, rank(c))
-        });
-        let mut tokens = Vec::new();
-        for credential in &credentials {
-            tokens.push(Some(self.token(credential)?));
-        }
-        tokens.push(None);
-        Ok(tokens)
-    }
-}
-
-fn main_credential<'a>(
-    provider: &ProviderRow,
-    repositories: &[Repository],
-    credentials: &'a [CredentialRow],
-) -> Option<&'a CredentialRow> {
-    let first = repositories
-        .iter()
-        .filter(|r| r.provider.as_deref() == Some(provider.name.as_str()))
-        .find_map(|r| provider_path(&provider.web_url, &r.url));
-    match &first {
-        Some((owner, repository)) => select_credential(credentials, provider.id, owner, repository),
-        None => None,
-    }
-    .or_else(|| widest(credentials, provider.id))
 }
 
 fn identity(
@@ -1149,163 +778,6 @@ fn identity(
             .then(|| format!("{id}+{login}@users.noreply.{GITHUB_HOST}"))
     });
     (name, email)
-}
-
-pub fn resolve_repository(
-    input: &Repository,
-    providers: &[ProviderRow],
-) -> Result<Repository, OracleError> {
-    let text = input.url.trim();
-    let short = text
-        .split_once(':')
-        .filter(|(name, _)| !text.contains("://") && valid_name(name));
-    let (provider, url) = if let Some((name, path)) = short {
-        let provider = providers
-            .iter()
-            .find(|p| p.name == name)
-            .ok_or_else(|| not_found(format!("no Git provider has the name {name}")))?;
-        let (owner, repository) = repository_path(path)
-            .ok_or_else(|| bad_request(format!("{path:?} is not an owner and a repository")))?;
-        (
-            Some(provider),
-            format!("{}/{owner}/{repository}.git", provider.web_url),
-        )
-    } else {
-        let url = normalize_url(text).ok_or_else(|| {
-            bad_request(format!(
-                "{text:?} is not an HTTPS URL of a repository or provider:owner/repository"
-            ))
-        })?;
-        let provider = match &input.provider {
-            Some(name) => {
-                let provider = providers
-                    .iter()
-                    .find(|p| &p.name == name)
-                    .ok_or_else(|| not_found(format!("no Git provider has the name {name}")))?;
-                if provider_path(&provider.web_url, &url).is_none() {
-                    return Err(bad_request(format!(
-                        "{url} is not a repository of the Git provider {name}"
-                    )));
-                }
-                Some(provider)
-            }
-            None => providers
-                .iter()
-                .find(|p| provider_path(&p.web_url, &url).is_some()),
-        };
-        match provider.and_then(|p| Some((p, provider_path(&p.web_url, &url)?))) {
-            Some((provider, (owner, repository))) => (
-                Some(provider),
-                format!("{}/{owner}/{repository}.git", provider.web_url),
-            ),
-            None => (None, url),
-        }
-    };
-    let directory = match &input.directory {
-        Some(directory) if valid_directory(directory) => directory.clone(),
-        Some(directory) => {
-            return Err(bad_request(format!(
-                "{directory:?} is not a directory name: use letters, digits, '-', '_', and '.'"
-            )));
-        }
-        None => repository_directory(&url).ok_or_else(|| {
-            bad_request(format!("cannot find a directory name in {url:?}; set one"))
-        })?,
-    };
-    if let Some(branch) = &input.base_branch
-        && !super::valid_branch(branch)
-    {
-        return Err(bad_request(format!("{branch:?} is not a branch name")));
-    }
-    Ok(Repository {
-        url,
-        provider: provider.map(|p| p.name.clone()),
-        directory: Some(directory),
-        base_branch: input.base_branch.clone(),
-        branch: None,
-    })
-}
-
-pub(super) fn with_base_branches(
-    repositories: &[Repository],
-    all: Option<&str>,
-    branches: &BTreeMap<String, String>,
-) -> Result<Vec<Repository>, OracleError> {
-    for (directory, branch) in branches {
-        if !repositories
-            .iter()
-            .any(|r| r.directory.as_deref() == Some(directory.as_str()))
-        {
-            return Err(bad_request(format!(
-                "the workspace has no repository in the directory {directory}"
-            )));
-        }
-        if !super::valid_branch(branch) {
-            return Err(bad_request(format!("{branch:?} is not a branch name")));
-        }
-    }
-    Ok(repositories
-        .iter()
-        .map(|repository| Repository {
-            base_branch: repository
-                .directory
-                .as_ref()
-                .and_then(|directory| branches.get(directory))
-                .map(String::as_str)
-                .or(all)
-                .map(str::to_owned)
-                .or_else(|| repository.base_branch.clone()),
-            ..repository.clone()
-        })
-        .collect())
-}
-
-pub(super) fn chosen_repositories(
-    repositories: Vec<Repository>,
-    skip: &[String],
-    branches: &BTreeMap<String, String>,
-) -> Result<Vec<Repository>, OracleError> {
-    let known = |directory: &str| {
-        repositories
-            .iter()
-            .any(|r| r.directory.as_deref() == Some(directory))
-    };
-    for directory in skip.iter().chain(branches.keys()) {
-        if !known(directory) {
-            return Err(bad_request(format!(
-                "the workspace has no repository in the directory {directory}"
-            )));
-        }
-    }
-    for branch in branches.values() {
-        if !super::valid_branch(branch) {
-            return Err(bad_request(format!("{branch:?} is not a branch name")));
-        }
-    }
-    let chosen: Vec<Repository> = repositories
-        .into_iter()
-        .filter(|r| !r.directory.as_ref().is_some_and(|d| skip.contains(d)))
-        .map(|repository| Repository {
-            branch: repository
-                .directory
-                .as_ref()
-                .and_then(|directory| branches.get(directory))
-                .cloned(),
-            ..repository
-        })
-        .collect();
-    if chosen.is_empty() {
-        return Err(bad_request("choose one repository or more to clone"));
-    }
-    Ok(chosen)
-}
-
-pub(super) fn shared_branch(repositories: &[Repository]) -> Option<String> {
-    let first = repositories.first()?.branch.clone()?;
-    repositories
-        .iter()
-        .all(|r| r.branch.as_ref() == Some(&first))
-        .then_some(first)
 }
 
 #[cfg(test)]
@@ -1348,16 +820,6 @@ mod tests {
         }
     }
 
-    fn input(url: &str) -> Repository {
-        Repository {
-            url: url.into(),
-            provider: None,
-            directory: None,
-            base_branch: None,
-            branch: None,
-        }
-    }
-
     #[test]
     fn urls_are_normalized_and_checked() {
         assert_eq!(
@@ -1385,36 +847,6 @@ mod tests {
     }
 
     #[test]
-    fn repositories_belong_to_their_provider() {
-        let providers = [
-            provider(1, "github", "https://github.com"),
-            provider(2, "ghe", "https://ghe.example.com"),
-        ];
-        let resolved =
-            resolve_repository(&input("https://github.com/acme/server"), &providers).unwrap();
-        assert_eq!(resolved.url, "https://github.com/acme/server.git");
-        assert_eq!(resolved.provider.as_deref(), Some("github"));
-        assert_eq!(resolved.directory.as_deref(), Some("server"));
-        let short = resolve_repository(&input("ghe:acme/web.app"), &providers).unwrap();
-        assert_eq!(short.url, "https://ghe.example.com/acme/web.app.git");
-        assert_eq!(short.directory.as_deref(), Some("web.app"));
-        let public = resolve_repository(&input("https://gitlab.com/x/y.git"), &providers).unwrap();
-        assert_eq!(public.provider, None);
-        assert_eq!(public.url, "https://gitlab.com/x/y.git");
-        let wrong = Repository {
-            provider: Some("ghe".into()),
-            ..input("https://github.com/acme/server")
-        };
-        assert!(resolve_repository(&wrong, &providers).is_err());
-        for bad in ["nope:acme/x", "git@github.com:acme/server.git", "ghe:acme"] {
-            assert!(
-                resolve_repository(&input(bad), &providers).is_err(),
-                "{bad}"
-            );
-        }
-    }
-
-    #[test]
     fn the_smallest_matching_scope_wins() {
         let credentials = [
             credential(1, 1, None, None),
@@ -1431,8 +863,6 @@ mod tests {
         assert_eq!(pick("acme", "client"), Some(2));
         assert_eq!(pick("other", "x"), Some(1));
         assert_eq!(select_credential(&credentials, 3, "a", "b"), None);
-        assert_eq!(widest(&credentials, 1).map(|c| c.id), Some(1));
-        assert_eq!(widest(&credentials[1..3], 1).map(|c| c.id), Some(2));
     }
 
     #[test]

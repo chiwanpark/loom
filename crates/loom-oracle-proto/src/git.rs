@@ -143,38 +143,6 @@ pub struct Preset {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RemoteRepository {
-    pub owner: String,
-    pub name: String,
-    pub url: String,
-    pub web_url: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-    #[serde(default)]
-    pub private: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default_branch: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RepositorySearch {
-    pub repositories: Vec<RemoteRepository>,
-    #[serde(default)]
-    pub more: bool,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub errors: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Branches {
-    pub branches: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default_branch: Option<String>,
-    #[serde(default)]
-    pub more: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitToken {
     pub username: String,
     pub password: Secret,
@@ -222,7 +190,7 @@ pub struct ProviderEndpoint {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WorkspaceCheck {
+pub struct EnvironmentCheck {
     #[serde(default)]
     pub providers: Vec<ProviderEndpoint>,
     #[serde(default)]
@@ -237,7 +205,7 @@ pub struct CheckResult {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WorkspaceCheckResult {
+pub struct EnvironmentCheckResult {
     #[serde(default)]
     pub providers: Vec<CheckResult>,
     #[serde(default)]

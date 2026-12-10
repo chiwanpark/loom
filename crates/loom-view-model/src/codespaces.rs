@@ -1,6 +1,5 @@
 use loom_oracle_proto::{
-    Codespace, CodespaceState, DEFAULT_CPUS, DEFAULT_MEMORY_MIB, Repository, SessionSummary,
-    Workspace, repository_directory,
+    Codespace, CodespaceState, DEFAULT_CPUS, DEFAULT_MEMORY_MIB, NamedEnvironment, SessionSummary,
 };
 use loom_proto::{
     PolicyAction, ReasoningEffort, RepositoryStatus, SessionId, SessionInfo, SessionState,
@@ -48,25 +47,12 @@ pub fn is_listed(codespace: &Codespace) -> bool {
     codespace.state != CodespaceState::Closed
 }
 
-pub fn directory(repository: &Repository) -> String {
-    repository
-        .directory
-        .clone()
-        .filter(|directory| !directory.is_empty())
-        .or_else(|| repository_directory(&repository.url))
-        .unwrap_or_else(|| repository.url.clone())
-}
-
-pub fn directories(repositories: &[Repository]) -> Vec<String> {
-    repositories.iter().map(directory).collect()
-}
-
 pub fn short_id(id: &str) -> &str {
     id.get(..8).unwrap_or(id)
 }
 
 pub fn title(codespace: &Codespace) -> String {
-    format!("{} · {}", codespace.workspace, codespace.branch)
+    codespace.title()
 }
 
 pub fn format_memory(mib: u64) -> String {
@@ -101,13 +87,13 @@ pub struct NewCodespaceDefaults {
 
 pub fn new_codespace_defaults(
     codespaces: &[Codespace],
-    workspace: &Workspace,
+    environment: &NamedEnvironment,
 ) -> NewCodespaceDefaults {
     let last = codespaces
         .iter()
-        .filter(|c| c.workspace == workspace.name)
+        .filter(|c| c.environment == environment.name)
         .max_by_key(|c| c.created_at);
-    let defaults = &workspace.defaults;
+    let defaults = &environment.environment.defaults;
     NewCodespaceDefaults {
         preset: defaults
             .preset
@@ -147,7 +133,7 @@ pub fn work_text(status: &RepositoryStatus) -> String {
 }
 
 pub fn repository_of<'a>(path: &'a str, directories: &[String]) -> Option<&'a str> {
-    if directories.len() < 2 {
+    if directories.is_empty() {
         return None;
     }
     let (first, _) = path.split_once('/')?;
@@ -185,19 +171,17 @@ pub fn session_info(summary: &SessionSummary) -> SessionInfo {
 mod tests {
     use super::*;
 
-    fn codespace(id: &str, workspace: &str, created_at: u64) -> Codespace {
+    fn codespace(id: &str, environment: &str, created_at: u64) -> Codespace {
         Codespace {
             id: id.into(),
-            workspace: workspace.into(),
+            name: format!("n-{id}"),
+            environment: environment.into(),
             host: "box".into(),
             preset: Some(format!("p-{id}")),
             state: CodespaceState::Ready,
             cpus: 4,
             memory_mib: 8192,
             instance: format!("loom-{id}"),
-            branch: format!("loom/{id}"),
-            base_branch: None,
-            repositories: Vec::new(),
             agent: None,
             step: None,
             error: None,
@@ -228,37 +212,34 @@ mod tests {
     }
 
     #[test]
-    fn a_new_codespace_starts_with_the_last_one_of_its_workspace() {
-        let workspace = |name: &str| Workspace {
+    fn a_new_codespace_starts_with_the_last_one_of_its_environment() {
+        let environment = |name: &str| NamedEnvironment {
             name: name.into(),
-            host: "box".into(),
-            environment: None,
-            repositories: Vec::new(),
-            volumes: Vec::new(),
-            defaults: Default::default(),
-            access: Default::default(),
+            environment: Default::default(),
+            default: false,
             created_at: 0,
+            updated_at: 0,
         };
         let codespaces = vec![
             codespace("a", "acme", 1),
             codespace("b", "acme", 3),
             codespace("c", "other", 5),
         ];
-        let defaults = new_codespace_defaults(&codespaces, &workspace("acme"));
+        let defaults = new_codespace_defaults(&codespaces, &environment("acme"));
         assert_eq!(defaults.preset.as_deref(), Some("p-b"));
         assert_eq!((defaults.cpus, defaults.memory_mib), (4, 8192));
-        let first = new_codespace_defaults(&codespaces, &workspace("new"));
+        let first = new_codespace_defaults(&codespaces, &environment("new"));
         assert_eq!(first.preset, None);
         assert_eq!((first.cpus, first.memory_mib), (2, 4096));
 
-        let mut acme = workspace("acme");
-        acme.defaults.preset = Some("dev".into());
-        acme.defaults.cpus = Some(6);
+        let mut acme = environment("acme");
+        acme.environment.defaults.preset = Some("dev".into());
+        acme.environment.defaults.cpus = Some(6);
         let defaults = new_codespace_defaults(&codespaces, &acme);
         assert_eq!(defaults.preset.as_deref(), Some("dev"));
         assert_eq!((defaults.cpus, defaults.memory_mib), (6, 8192));
-        let mut fresh = workspace("new");
-        fresh.defaults.memory_mib = Some(1024);
+        let mut fresh = environment("new");
+        fresh.environment.defaults.memory_mib = Some(1024);
         let defaults = new_codespace_defaults(&codespaces, &fresh);
         assert_eq!(defaults.preset, None);
         assert_eq!((defaults.cpus, defaults.memory_mib), (2, 1024));
@@ -309,29 +290,13 @@ mod tests {
     }
 
     #[test]
-    fn paths_name_their_repository_when_there_are_several() {
+    fn paths_name_their_repository_below_the_workspace() {
         let dirs = vec!["app".to_owned(), "lib".to_owned()];
         assert_eq!(repository_of("app/src/a.rs", &dirs), Some("app"));
         assert_eq!(repository_of("other/a.rs", &dirs), None);
         assert_eq!(repository_of("app", &dirs), None);
-        assert_eq!(repository_of("app/a.rs", &dirs[..1]), None);
-        let repos = vec![
-            Repository {
-                url: "https://github.com/acme/server.git".into(),
-                provider: None,
-                directory: None,
-                base_branch: None,
-                branch: None,
-            },
-            Repository {
-                url: "https://github.com/acme/web".into(),
-                provider: None,
-                directory: Some("client".into()),
-                base_branch: None,
-                branch: None,
-            },
-        ];
-        assert_eq!(directories(&repos), ["server", "client"]);
+        assert_eq!(repository_of("app/a.rs", &dirs[..1]), Some("app"));
+        assert_eq!(repository_of("app/a.rs", &[]), None);
     }
 
     #[test]

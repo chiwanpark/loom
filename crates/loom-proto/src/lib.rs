@@ -441,6 +441,7 @@ mod tests {
                     }],
                     truncated: false,
                 }),
+                directories: vec!["app".into(), "lib".into()],
             })),
         });
         message_roundtrip(ServerMessage::Response {
@@ -662,7 +663,7 @@ mod tests {
                     "s2",
                     ArchivedLocation::Codespace {
                         codespace: "k3x9".into(),
-                        branch: "loom/k3x9".into(),
+                        name: "fix-login".into(),
                     },
                 ),
             ])),

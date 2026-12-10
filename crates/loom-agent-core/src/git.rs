@@ -444,6 +444,7 @@ pub async fn changes(root: &Path, base: CommitBase<'_>) -> Result<WorkspaceChang
         files,
         truncated,
         committed: committed(root, base).await.ok().flatten(),
+        directories: Vec::new(),
     })
 }
 
@@ -483,6 +484,7 @@ pub async fn nested_changes(
 ) -> Result<WorkspaceChanges, ApiError> {
     let mut all = WorkspaceChanges {
         repository: !directories.is_empty(),
+        directories: directories.to_vec(),
         ..WorkspaceChanges::default()
     };
     let mut branches = Vec::new();

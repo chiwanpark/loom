@@ -261,7 +261,7 @@ impl AgentConfig {
             return Err(ConfigError::invalid(
                 origin,
                 *key,
-                "set access in the workspace instead",
+                "set access in the environment instead",
             ));
         }
         match ORACLE_SECTIONS.iter().find(|key| has_key(&document, key)) {

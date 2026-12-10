@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashSet};
 
-use loom_oracle_proto::{Environment, Event, Feature, NamedFeature, OracleError, valid_name};
+use loom_oracle_proto::{Event, Feature, Image, NamedFeature, OracleError, valid_name};
 
 use super::codespaces::{MAX_SCRIPT, validate_script, validate_variables};
 use super::{Oracle, bad_request, not_found};
@@ -41,7 +41,7 @@ fn run_file(path: &str, what: &str) -> String {
     )
 }
 
-fn compose(environment: &Environment, features: &[NamedFeature]) -> Environment {
+fn compose(environment: &Image, features: &[NamedFeature]) -> Image {
     if environment.features.is_empty() {
         return environment.clone();
     }
@@ -66,7 +66,7 @@ fn compose(environment: &Environment, features: &[NamedFeature]) -> Environment 
             "the setup script of the environment",
         ));
     }
-    Environment {
+    Image {
         base_image: environment.base_image.clone(),
         setup_script: (!script.is_empty()).then(|| format!("set -e\n{script}")),
         variables,
@@ -74,7 +74,7 @@ fn compose(environment: &Environment, features: &[NamedFeature]) -> Environment 
     }
 }
 
-fn check_length(composed: &Environment, environment: &str) -> Result<(), OracleError> {
+fn check_length(composed: &Image, environment: &str) -> Result<(), OracleError> {
     if composed
         .setup_script
         .as_ref()
@@ -116,10 +116,7 @@ impl Oracle {
             .collect()
     }
 
-    pub(super) fn compose_environment(
-        &self,
-        environment: &Environment,
-    ) -> Result<Environment, OracleError> {
+    pub(super) fn compose_image(&self, environment: &Image) -> Result<Image, OracleError> {
         if environment.features.is_empty() {
             return Ok(environment.clone());
         }
@@ -149,9 +146,9 @@ impl Oracle {
             updated_at: 0,
         };
         for env in self.store.environments()? {
-            if env.environment.features.iter().any(|f| f == name) {
-                let features = self.load_features(&env.environment.features, Some(&changed))?;
-                let composed = compose(&env.environment, &features);
+            if env.image.features.iter().any(|f| f == name) {
+                let features = self.load_features(&env.image.features, Some(&changed))?;
+                let composed = compose(&env.image, &features);
                 check_length(&composed, &format!(" {}", env.name))?;
             }
         }
@@ -197,7 +194,7 @@ mod tests {
 
     #[test]
     fn an_environment_without_features_does_not_change() {
-        let environment = Environment {
+        let environment = Image {
             base_image: Some("images:debian/13".into()),
             setup_script: Some("apt-get update".into()),
             variables: BTreeMap::from([("A".into(), "1".into())]),
@@ -208,7 +205,7 @@ mod tests {
 
     #[test]
     fn features_run_in_order_before_the_environment_script() {
-        let environment = Environment {
+        let environment = Image {
             base_image: Some("images:debian/13".into()),
             setup_script: Some("echo env".into()),
             variables: BTreeMap::from([("SHARED".into(), "env".into())]),
@@ -247,9 +244,9 @@ mod tests {
 
     #[test]
     fn a_script_cannot_end_the_file_early() {
-        let environment = Environment {
+        let environment = Image {
             features: vec!["tricky".into()],
-            ..Environment::default()
+            ..Image::default()
         };
         let body = "echo a\nLOOM_SCRIPT_END\nLOOM_SCRIPT_END_\necho b";
         let composed = compose(&environment, &[feature("tricky", Some(body), &[])]);

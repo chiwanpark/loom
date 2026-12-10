@@ -18,7 +18,7 @@ mod models;
 mod skills;
 mod volumes;
 
-pub use codespaces::{ArchiveRow, CodespaceRow, HostRow, WorkspaceRow};
+pub use codespaces::{ArchiveRow, CodespaceRow, HostRow};
 pub use environments::EnvironmentRow;
 pub use features::FeatureRow;
 pub use git::{CredentialCheck, CredentialRow, PresetInput, PresetRow, ProviderRow};
@@ -355,12 +355,14 @@ CREATE TABLE features (
 ALTER TABLE environments ADD COLUMN is_default INTEGER NOT NULL DEFAULT 0;
 CREATE UNIQUE INDEX environments_default ON environments (is_default) WHERE is_default = 1;
 ",
+    environments::DETACH_WORKSPACES_SQL,
 ];
 
 const SKILLS_MIGRATION: usize = 10;
 const VOLUMES_HOST_MIGRATION: usize = 13;
 const ENVIRONMENTS_MIGRATION: usize = 14;
 const WORKSPACE_ACCESS_MIGRATION: usize = 15;
+const DETACH_WORKSPACES_MIGRATION: usize = 18;
 
 const KEY_CHECK: &str = "master_key_check";
 
@@ -884,6 +886,10 @@ fn migrate(conn: &mut Connection) -> StoreResult<()> {
         });
     }
     for (index, migration) in MIGRATIONS.iter().enumerate().skip(version) {
+        let rebuild = index == DETACH_WORKSPACES_MIGRATION;
+        if rebuild {
+            conn.pragma_update(None, "foreign_keys", "OFF")?;
+        }
         let tx = conn.transaction()?;
         tx.execute_batch(migration)?;
         if index == SKILLS_MIGRATION {
@@ -898,8 +904,14 @@ fn migrate(conn: &mut Connection) -> StoreResult<()> {
         if index == WORKSPACE_ACCESS_MIGRATION {
             access::move_preset_access(&tx)?;
         }
+        if rebuild {
+            environments::detach_workspaces(&tx)?;
+        }
         tx.pragma_update(None, "user_version", index as i64 + 1)?;
         tx.commit()?;
+        if rebuild {
+            conn.pragma_update(None, "foreign_keys", "ON")?;
+        }
     }
     Ok(())
 }
@@ -963,11 +975,10 @@ mod tests {
         .unwrap();
         tx.commit().unwrap();
         let store = Store::setup(conn).unwrap();
-        let workspace = store.workspace_by_name("acme").unwrap().unwrap();
-        assert_eq!(workspace.host_name, "box");
-        assert_eq!(workspace.created_at, 5);
-        assert_eq!(workspace.repositories.len(), 1);
-        assert!(workspace.defaults.is_empty());
+        let environment = store.environment_by_name("acme").unwrap().unwrap();
+        assert_eq!(environment.host_name, "box");
+        assert_eq!(environment.created_at, 5);
+        assert!(environment.defaults.is_empty());
         let version: i64 = store
             .conn()
             .pragma_query_value(None, "user_version", |row| row.get(0))
@@ -1028,7 +1039,7 @@ mod tests {
         assert!(other_volumes[0].created_on_host);
         assert_eq!(
             store
-                .workspace_by_name("acme")
+                .environment_by_name("acme")
                 .unwrap()
                 .unwrap()
                 .volumes
@@ -1037,7 +1048,7 @@ mod tests {
         );
         assert_eq!(
             store
-                .workspace_by_name("beta")
+                .environment_by_name("beta")
                 .unwrap()
                 .unwrap()
                 .volumes
@@ -1099,20 +1110,21 @@ mod tests {
 
         let store = Store::setup(conn).unwrap();
         let envs = store.environments().unwrap();
-        assert_eq!(envs.len(), 1);
-        assert_eq!(envs[0].name, "box");
+        assert_eq!(envs.len(), 2);
+        assert_eq!(envs[0].name, "acme");
+        assert_eq!(envs[0].host_name, "box");
         assert_eq!(
-            envs[0].environment.base_image.as_deref(),
+            envs[0].image.base_image.as_deref(),
             Some("images:debian/13")
         );
         assert_eq!(
-            envs[0].environment.setup_script.as_deref(),
+            envs[0].image.setup_script.as_deref(),
             Some("apt-get update")
         );
-        assert_eq!(
-            envs[0].environment.variables["HTTP_PROXY"],
-            "http://proxy:3128"
-        );
+        assert_eq!(envs[0].image.variables["HTTP_PROXY"], "http://proxy:3128");
+        assert_eq!(envs[1].name, "beta");
+        assert_eq!(envs[1].host_name, "plain");
+        assert_eq!(envs[1].image, loom_oracle_proto::Image::default());
 
         let box_host = store.host(1).unwrap().unwrap();
         assert_eq!(box_host.environment.ca_certificates.len(), 1);
@@ -1124,23 +1136,6 @@ mod tests {
         assert_eq!(
             plain_host.environment.docker.registry_mirrors,
             ["https://mirror2.example"]
-        );
-        assert_eq!(
-            store
-                .workspace_by_name("acme")
-                .unwrap()
-                .unwrap()
-                .environment_name
-                .as_deref(),
-            Some("box")
-        );
-        assert_eq!(
-            store
-                .workspace_by_name("beta")
-                .unwrap()
-                .unwrap()
-                .environment_name,
-            None
         );
     }
 
@@ -1193,9 +1188,9 @@ environment: {secrets: {TOKEN: ops-token}, secret_files: {~/.kube/config: ops-to
         tx.commit().unwrap();
 
         let store = Store::setup(conn).unwrap();
-        let access = |name: &str| store.workspace_by_name(name).unwrap().unwrap().access;
+        let access = |name: &str| store.environment_by_name(name).unwrap().unwrap().access;
         let dev = access("with-default");
-        assert_eq!(dev.git_credentials, ["second", "first"]);
+        assert_eq!(dev.git_credentials, ["second"]);
         assert_eq!(dev.secrets["TOKEN"], "dev-token");
         assert_eq!(dev.secret_files.len(), 1);
         assert_eq!(dev.secret_files["~/.npmrc"], "dev-token");
@@ -1205,6 +1200,20 @@ environment: {secrets: {TOKEN: ops-token}, secret_files: {~/.kube/config: ops-to
         assert_eq!(ops.secret_files.len(), 1);
         assert_eq!(ops.secret_files["~/.kube/config"], "ops-token");
         assert!(access("no-codespaces").is_empty());
+        let names: Vec<(String, String)> = store
+            .codespaces()
+            .unwrap()
+            .into_iter()
+            .map(|c| (c.id, c.name))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("one".into(), "one".into()),
+                ("two".into(), "two".into()),
+                ("three".into(), "three".into())
+            ]
+        );
 
         let preset = store.preset(1).unwrap().unwrap();
         assert_eq!(preset.accounts, [("anthropic".into(), 1, "model".into())]);
@@ -1225,6 +1234,110 @@ environment: {secrets: {TOKEN: ops-token}, secret_files: {~/.kube/config: ops-to
             [], |r| r.get(0),
         ).unwrap();
         assert_eq!(old_tables, 0);
+    }
+
+    #[test]
+    fn migration_turns_workspaces_into_environments() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        let tx = conn.transaction().unwrap();
+        for (index, migration) in MIGRATIONS[..DETACH_WORKSPACES_MIGRATION].iter().enumerate() {
+            tx.execute_batch(migration).unwrap();
+            if index == SKILLS_MIGRATION {
+                skills::move_preset_files(&tx).unwrap();
+            }
+            if index == VOLUMES_HOST_MIGRATION {
+                volumes::scope_volumes_to_hosts(&tx).unwrap();
+            }
+        }
+        tx.pragma_update(None, "user_version", DETACH_WORKSPACES_MIGRATION as i64)
+            .unwrap();
+        tx.execute_batch(
+            "INSERT INTO peers (id, role, label, pubkey, added_at) VALUES (1, 'host', 'box', zeroblob(32), 0);
+             INSERT INTO hosts (peer) VALUES (1);
+             INSERT INTO providers (id, name, web_url, api_url, created_at) VALUES
+                 (1, 'github', 'https://github.com', 'https://api.github.com', 0),
+                 (2, 'ghe', 'https://ghe.test', 'https://ghe.test/api/v3', 0);
+             INSERT INTO git_credentials (id, name, provider, token, created_at, updated_at) VALUES
+                 (1, 'a', 1, x'01', 0, 0), (2, 'b', 1, x'02', 0, 0), (3, 'c', 2, x'03', 0, 0);
+             INSERT INTO environments (id, name, data, is_default, created_at, updated_at) VALUES
+                 (1, 'img', '{\"base_image\":\"x\"}', 0, 1, 1),
+                 (2, 'spare', '{\"base_image\":\"y\"}', 0, 2, 2),
+                 (3, 'fallback', '{\"base_image\":\"z\"}', 1, 3, 3);
+             INSERT INTO workspaces (id, name, host, environment, cpus, created_at) VALUES
+                 (1, 'acme', 1, 1, 4, 10), (2, 'multi', 1, NULL, NULL, 11), (3, 'spare', 1, 1, NULL, 12);
+             INSERT INTO workspace_repositories (workspace, position, url, directory) VALUES
+                 (1, 0, 'https://github.com/acme/server.git', 'server'),
+                 (2, 0, 'https://github.com/acme/a.git', 'a'),
+                 (2, 1, 'https://github.com/acme/b.git', 'b');
+             INSERT INTO workspace_git_credentials (workspace, position, credential) VALUES
+                 (1, 0, 1), (1, 1, 2), (1, 2, 3);
+             INSERT INTO notes (workspace, text, updated_at, revision) VALUES
+                 (1, 'acme notes', 5, 3), (2, 'multi notes', 6, 1);
+             INSERT INTO codespaces (id, workspace, host, state, cpus, memory_mib, instance, branch, created_at, updated_at) VALUES
+                 ('c1', 1, 1, 'ready', 2, 4096, 'loom-c1', 'loom/c1', 1, 1),
+                 ('c2', 1, 1, 'closed', 2, 4096, 'loom-c2', 'feature/Login', 2, 2),
+                 ('c3', 1, 1, 'closed', 2, 4096, 'loom-c3', 'loom/c1', 3, 3),
+                 ('c4', 2, 1, 'ready', 2, 4096, 'loom-c4', '1234', 4, 4);",
+        )
+        .unwrap();
+        tx.commit().unwrap();
+
+        let store = Store::setup(conn).unwrap();
+        let envs = store.environments().unwrap();
+        let summary: Vec<(&str, Option<&str>, &str)> = envs
+            .iter()
+            .map(|e| {
+                (
+                    e.name.as_str(),
+                    e.image.base_image.as_deref(),
+                    e.host_name.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                ("acme", Some("x"), "box"),
+                ("multi", Some("z"), "box"),
+                ("spare", Some("x"), "box"),
+                ("spare-2", Some("y"), "box"),
+            ]
+        );
+        assert_eq!(envs[0].access.git_credentials, ["a", "c"]);
+        assert_eq!(envs[0].defaults.cpus, Some(4));
+        assert!(envs.iter().all(|e| !e.default));
+        let notes = store.notes(1, "/workspaces/server").unwrap().unwrap();
+        assert_eq!((notes.text.as_str(), notes.revision), ("acme notes", 3));
+        assert_eq!(
+            store.notes(2, "/workspaces").unwrap().unwrap().text,
+            "multi notes"
+        );
+        let names: Vec<(String, String, String)> = store
+            .codespaces()
+            .unwrap()
+            .into_iter()
+            .map(|c| (c.id, c.environment_name, c.name))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("c1".into(), "acme".into(), "c1".into()),
+                ("c2".into(), "acme".into(), "login".into()),
+                ("c3".into(), "acme".into(), "c1-2".into()),
+                ("c4".into(), "multi".into(), "c4".into()),
+            ]
+        );
+        let old_tables: i64 = store.conn().query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name IN ('workspaces', 'workspace_repositories', 'legacy_environments', 'notes_next', 'environments_next')",
+            [], |r| r.get(0),
+        ).unwrap();
+        assert_eq!(old_tables, 0);
+        let fk: bool = store
+            .conn()
+            .pragma_query_value(None, "foreign_keys", |r| r.get(0))
+            .unwrap();
+        assert!(fk);
     }
 
     #[test]

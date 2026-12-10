@@ -148,4 +148,4 @@ class OracleLinks(private val app: LoomApplication) {
     }
 }
 
-fun codespaceTitle(codespace: Codespace): String = "${codespace.workspace} · ${codespace.branch}"
+fun codespaceTitle(codespace: Codespace): String = "${codespace.environment} / ${codespace.name}"

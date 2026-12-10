@@ -39,6 +39,7 @@ pub struct SecretRow {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotesRow {
+    pub directory: String,
     pub text: String,
     pub updated_at: u64,
     pub revision: u64,
@@ -47,7 +48,7 @@ pub struct NotesRow {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionRow {
     pub codespace: String,
-    pub workspace: String,
+    pub environment: String,
     pub session: SessionSummary,
 }
 
@@ -88,30 +89,38 @@ fn secret_context(id: u64) -> String {
     format!("secrets.value/{id}")
 }
 
-fn notes_row(conn: &Connection, workspace: u64) -> StoreResult<Option<NotesRow>> {
+fn notes_from(row: &Row<'_>) -> rusqlite::Result<NotesRow> {
+    Ok(NotesRow {
+        directory: row.get(0)?,
+        text: row.get(1)?,
+        updated_at: to_u64(row.get(2)?),
+        revision: to_u64(row.get(3)?),
+    })
+}
+
+fn notes_row(
+    conn: &Connection,
+    environment: u64,
+    directory: &str,
+) -> StoreResult<Option<NotesRow>> {
     Ok(conn
         .query_row(
-            "SELECT text, updated_at, revision FROM notes WHERE workspace = ?1",
-            [to_i64(workspace)],
-            |r| {
-                Ok(NotesRow {
-                    text: r.get(0)?,
-                    updated_at: to_u64(r.get(1)?),
-                    revision: to_u64(r.get(2)?),
-                })
-            },
+            "SELECT directory, text, updated_at, revision FROM notes
+             WHERE environment = ?1 AND directory = ?2",
+            params![to_i64(environment), directory],
+            notes_from,
         )
         .optional()?)
 }
 
-const SESSION_SELECT: &str = "SELECT s.codespace, w.name, s.id, s.title, s.state, s.archived, \
+const SESSION_SELECT: &str = "SELECT s.codespace, e.name, s.id, s.title, s.state, s.archived, \
      s.model, s.created_at, s.updated_at FROM sessions s \
-     JOIN codespaces c ON c.id = s.codespace JOIN workspaces w ON w.id = c.workspace";
+     JOIN codespaces c ON c.id = s.codespace JOIN environments e ON e.id = c.environment";
 
 fn session_row(row: &Row<'_>) -> rusqlite::Result<SessionRow> {
     Ok(SessionRow {
         codespace: row.get(0)?,
-        workspace: row.get(1)?,
+        environment: row.get(1)?,
         session: SessionSummary {
             id: row.get(2)?,
             title: row.get(3)?,
@@ -357,19 +366,19 @@ impl Store {
         else {
             return Ok(false);
         };
-        let workspaces = tx
+        let environments = tx
             .prepare(
-                "SELECT w.name FROM workspaces w WHERE w.id IN (
-                     SELECT workspace FROM workspace_secrets WHERE secret = ?1
-                     UNION SELECT workspace FROM workspace_secret_files WHERE secret = ?1
-                 ) ORDER BY w.name",
+                "SELECT e.name FROM environments e WHERE e.id IN (
+                     SELECT environment FROM environment_secrets WHERE secret = ?1
+                     UNION SELECT environment FROM environment_secret_files WHERE secret = ?1
+                 ) ORDER BY e.name",
             )?
             .query_map([id], |r| r.get::<_, String>(0))?
             .collect::<Result<Vec<_>, _>>()?;
-        if !workspaces.is_empty() {
+        if !environments.is_empty() {
             return Err(StoreError::Conflict(format!(
-                "the workspaces {} use this secret",
-                workspaces.join(", ")
+                "the environments {} use this secret",
+                environments.join(", ")
             )));
         }
         tx.execute("DELETE FROM secrets WHERE id = ?1", [id])?;
@@ -377,46 +386,62 @@ impl Store {
         Ok(true)
     }
 
-    pub fn workspaces_with_secret(&self, secret: u64) -> StoreResult<Vec<String>> {
+    pub fn environments_with_secret(&self, secret: u64) -> StoreResult<Vec<String>> {
         let names = self
             .conn()
             .prepare(
-                "SELECT w.name FROM workspaces w WHERE w.id IN (
-                     SELECT workspace FROM workspace_secrets WHERE secret = ?1
-                     UNION SELECT workspace FROM workspace_secret_files WHERE secret = ?1
-                 ) ORDER BY w.name",
+                "SELECT e.name FROM environments e WHERE e.id IN (
+                     SELECT environment FROM environment_secrets WHERE secret = ?1
+                     UNION SELECT environment FROM environment_secret_files WHERE secret = ?1
+                 ) ORDER BY e.name",
             )?
             .query_map([to_i64(secret)], |r| r.get(0))?
             .collect::<Result<Vec<String>, _>>()?;
         Ok(names)
     }
 
-    pub fn notes(&self, workspace: u64) -> StoreResult<Option<NotesRow>> {
-        notes_row(&self.conn(), workspace)
+    pub fn notes(&self, environment: u64, directory: &str) -> StoreResult<Option<NotesRow>> {
+        notes_row(&self.conn(), environment, directory)
+    }
+
+    pub fn environment_notes(&self, environment: u64) -> StoreResult<Vec<NotesRow>> {
+        let conn = self.conn();
+        let rows = conn
+            .prepare(
+                "SELECT directory, text, updated_at, revision FROM notes
+                 WHERE environment = ?1 ORDER BY directory",
+            )?
+            .query_map([to_i64(environment)], notes_from)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
     }
 
     pub fn set_notes(
         &self,
-        workspace: u64,
+        environment: u64,
+        directory: &str,
         text: &str,
         base: Option<u64>,
     ) -> StoreResult<Option<NotesRow>> {
         let conn = self.conn();
-        let revision = notes_row(&conn, workspace)?.map_or(0, |row| row.revision);
+        let revision = notes_row(&conn, environment, directory)?.map_or(0, |row| row.revision);
         if base.is_some_and(|base| base != revision) {
             return Ok(None);
         }
         let row = NotesRow {
+            directory: directory.to_owned(),
             text: text.to_owned(),
             updated_at: now_unix(),
             revision: revision + 1,
         };
         conn.execute(
-            "INSERT INTO notes (workspace, text, updated_at, revision) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT (workspace) DO UPDATE SET text = excluded.text,
+            "INSERT INTO notes (environment, directory, text, updated_at, revision)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (environment, directory) DO UPDATE SET text = excluded.text,
                  updated_at = excluded.updated_at, revision = excluded.revision",
             params![
-                to_i64(workspace),
+                to_i64(environment),
+                directory,
                 text,
                 to_i64(row.updated_at),
                 to_i64(row.revision)

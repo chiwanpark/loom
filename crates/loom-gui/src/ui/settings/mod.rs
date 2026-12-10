@@ -2,6 +2,7 @@ mod agent_form;
 mod audit;
 mod devices;
 mod editor;
+mod environment_editor;
 mod environments;
 mod form;
 mod git;
@@ -10,7 +11,6 @@ mod models;
 mod presets;
 mod qr;
 mod skills;
-mod workspaces;
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -43,12 +43,11 @@ pub enum Page {
     Secrets,
     Skills,
     Presets,
-    Workspaces,
     Audit,
 }
 
 impl Page {
-    pub const ALL: [Page; 10] = [
+    pub const ALL: [Page; 9] = [
         Page::Devices,
         Page::Hosts,
         Page::Environments,
@@ -57,7 +56,6 @@ impl Page {
         Page::Secrets,
         Page::Skills,
         Page::Presets,
-        Page::Workspaces,
         Page::Audit,
     ];
 
@@ -71,7 +69,6 @@ impl Page {
             Page::Secrets => "Secrets",
             Page::Skills => "Skills",
             Page::Presets => "Presets",
-            Page::Workspaces => "Workspaces",
             Page::Audit => "Audit log",
         }
     }
@@ -80,13 +77,12 @@ impl Page {
         match self {
             Page::Devices => IconName::MonitorSmartphone,
             Page::Hosts => IconName::Server,
-            Page::Environments => IconName::SlidersHorizontal,
+            Page::Environments => IconName::FolderGit2,
             Page::GitProviders => IconName::GitFork,
             Page::Models => IconName::Bot,
             Page::Secrets => IconName::KeyRound,
             Page::Skills => IconName::WandSparkles,
             Page::Presets => IconName::SlidersHorizontal,
-            Page::Workspaces => IconName::FolderGit2,
             Page::Audit => IconName::FileClock,
         }
     }
@@ -101,7 +97,6 @@ impl Page {
             Page::Secrets => "settings-page-secrets",
             Page::Skills => "settings-page-skills",
             Page::Presets => "settings-page-presets",
-            Page::Workspaces => "settings-page-workspaces",
             Page::Audit => "settings-page-audit",
         }
     }
@@ -119,7 +114,7 @@ pub struct SettingsView {
     login: Option<models::PendingLogin>,
     preset: Option<presets::PresetDraft>,
     skill: Option<skills::SkillDraft>,
-    workspace: Option<workspaces::WorkspaceDraft>,
+    environment: Option<environment_editor::EnvironmentDraft>,
     audit: audit::AuditState,
     _subscriptions: Vec<Subscription>,
 }
@@ -187,7 +182,7 @@ impl SettingsView {
             login: None,
             preset: None,
             skill: None,
-            workspace: None,
+            environment: None,
             audit: audit::AuditState::default(),
             _subscriptions: subscriptions,
         }
@@ -215,7 +210,7 @@ impl SettingsView {
     pub fn has_unsaved(&self, cx: &App) -> bool {
         self.preset.as_ref().is_some_and(|p| p.is_dirty(cx))
             || self.skill.as_ref().is_some_and(|s| s.is_dirty(cx))
-            || self.workspace.as_ref().is_some_and(|w| w.is_dirty(cx))
+            || self.environment.as_ref().is_some_and(|e| e.is_dirty(cx))
     }
 
     fn call<T, F, Fut>(&self, cx: &App, f: F) -> impl Future<Output = Result<T, String>> + 'static
@@ -459,7 +454,6 @@ impl Render for SettingsView {
             Page::Secrets => self.render_secrets(window, cx),
             Page::Skills => self.render_skills(window, cx),
             Page::Presets => self.render_presets(window, cx),
-            Page::Workspaces => self.render_workspaces(window, cx),
             Page::Audit => self.render_audit(window, cx),
         };
         h_flex()
@@ -538,7 +532,7 @@ mod tests {
                             {"name": "driver", "status": "ok", "detail": "process"},
                             {"name": "docker", "status": if docker { "ok" } else { "warning" }, "detail": "not tested"},
                         ]})),
-                        HostCall::CheckWorkspace(_) => Ok(json!({"volumes": true})),
+                        HostCall::CheckEnvironment(_) => Ok(json!({"volumes": true})),
                         _ => Ok(json!({})),
                     };
                     let _ = answer.reply(id, reply).await;
@@ -848,43 +842,58 @@ mod tests {
         click("settings-page-hosts", cx);
         click("host-details-0", cx);
         assert!(cx.debug_bounds("delete-volume-0-0").is_some());
-        click("settings-page-workspaces", cx);
-        view.update_in(cx, |view, window, cx| view.new_workspace(window, cx));
+        click("settings-page-environments", cx);
+        view.update_in(cx, |view, window, cx| view.new_environment(window, cx));
         cx.run_until_parked();
-        assert!(cx.debug_bounds("settings-workspace-editor").is_some());
-        cx.simulate_input("https://github.com/acme/Web_Server.git");
-        cx.simulate_keystrokes("enter");
+        assert!(cx.debug_bounds("settings-environment-editor").is_some());
+        let name = view.read_with(cx, |view, _| {
+            view.environment
+                .as_ref()
+                .unwrap()
+                .name_input
+                .clone()
+                .unwrap()
+        });
+        view.update_in(cx, |_, window, cx| {
+            name.update(cx, |input, cx| input.set_value("web-server", window, cx))
+        });
+        view.update_in(cx, |view, window, cx| view.edit_startup_script(window, cx));
         cx.run_until_parked();
-        view.update_in(cx, |view, window, cx| view.add_repository(window, cx));
-        cx.run_until_parked();
-        cx.simulate_input("https://github.com/acme/web.git");
-        cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
+        assert!(cx.debug_bounds("form-submit").is_some());
+        click("form-submit", cx);
+        view.update(cx, |view, _| {
+            view.environment.as_mut().unwrap().startup_script =
+                Some("git clone https://github.com/acme/web.git".to_owned());
+        });
         view.update_in(cx, |view, window, cx| view.add_mount(window, cx));
         cx.run_until_parked();
         cx.simulate_input("/home/dev/.cache");
         click("form-submit", cx);
-        let (name, repositories, volumes) = view.read_with(cx, |view, cx| {
-            let draft = view.workspace.as_ref().expect("no draft");
+        let (name, startup, volumes) = view.read_with(cx, |view, cx| {
+            let draft = view.environment.as_ref().expect("no draft");
             (
                 draft.typed_name(cx),
-                draft.repositories.len(),
+                draft.startup_script.clone(),
                 draft.volumes.len(),
             )
         });
-        assert_eq!((name.as_str(), repositories, volumes), ("web-server", 2, 1));
-        view.update_in(cx, |view, window, cx| view.save_workspace(window, cx));
+        assert_eq!(name, "web-server");
+        assert_eq!(
+            startup.as_deref(),
+            Some("git clone https://github.com/acme/web.git")
+        );
+        assert_eq!(volumes, 1);
+        view.update_in(cx, |view, window, cx| view.save_environment(window, cx));
         wait(cx, |cx| {
             link.read(cx)
-                .workspaces
+                .environments()
                 .iter()
-                .any(|w| w.name == "web-server")
+                .any(|e| e.name == "web-server")
         });
-        let workspace = &test.oracle.workspaces().unwrap()[0];
-        assert_eq!(workspace.host, "box");
-        assert_eq!(workspace.repositories.len(), 2);
-        assert_eq!(workspace.volumes[0].path, "/home/dev/.cache");
-        assert!(view.read_with(cx, |view, _| view.workspace.is_none()));
-        assert!(cx.debug_bounds("settings-workspace-0").is_some());
+        let environment = &test.oracle.environments().unwrap()[0];
+        assert_eq!(environment.environment.host, "box");
+        assert_eq!(environment.environment.volumes[0].path, "/home/dev/.cache");
+        assert!(view.read_with(cx, |view, _| view.environment.is_none()));
+        assert!(cx.debug_bounds("settings-environment-0").is_some());
     }
 }

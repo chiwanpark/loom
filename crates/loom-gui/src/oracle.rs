@@ -6,7 +6,7 @@ use loom_client::OracleClient;
 use loom_client::oracle_proto::{
     Codespace, CodespaceSession, CodespaceState, Device, ErrorCode, Event, GitCredential,
     GitProvider, Host, ModelAccount, NamedEnvironment, NamedFeature, Pairing, Preset, SecretInfo,
-    SessionSummary, Skill, Volume, Workspace,
+    SessionSummary, Skill, Volume,
 };
 use loom_config::HostEntry;
 use loom_view_model::codespaces::is_listed;
@@ -36,7 +36,6 @@ pub enum OracleEvent {
 
 #[derive(Default)]
 struct Lists {
-    workspaces: Vec<Workspace>,
     codespaces: Vec<Codespace>,
     presets: Vec<Preset>,
     hosts: Vec<Host>,
@@ -67,7 +66,6 @@ pub struct OracleLink {
     backend: Backend,
     pub status: OracleStatus,
     client: Option<OracleClient>,
-    pub workspaces: Vec<Workspace>,
     pub codespaces: Vec<Codespace>,
     pub presets: Vec<Preset>,
     pub hosts: Vec<Host>,
@@ -96,7 +94,6 @@ impl OracleLink {
             backend,
             status: OracleStatus::Connecting,
             client: None,
-            workspaces: Vec::new(),
             codespaces: Vec::new(),
             presets: Vec::new(),
             hosts: Vec::new(),
@@ -146,11 +143,15 @@ impl OracleLink {
 
     pub fn listed_codespaces<'a>(
         &'a self,
-        workspace: &'a str,
+        environment: &'a str,
     ) -> impl Iterator<Item = &'a Codespace> + 'a {
         self.codespaces
             .iter()
-            .filter(move |c| c.workspace == workspace && is_listed(c))
+            .filter(move |c| c.environment == environment && is_listed(c))
+    }
+
+    pub fn environments(&self) -> &[NamedEnvironment] {
+        &self.config.environments
     }
 
     pub fn codespace_sessions(&self, codespace: &str) -> Vec<SessionSummary> {
@@ -274,7 +275,6 @@ impl OracleLink {
     }
 
     fn set_lists(&mut self, lists: Lists) {
-        self.workspaces = lists.workspaces;
         self.codespaces = lists.codespaces;
         self.presets = lists.presets;
         self.hosts = lists.hosts;
@@ -284,7 +284,6 @@ impl OracleLink {
     }
 
     fn sort(&mut self) {
-        self.workspaces.sort_by(|a, b| a.name.cmp(&b.name));
         self.codespaces
             .sort_by_key(|c| std::cmp::Reverse(c.created_at));
         self.presets.sort_by(|a, b| a.name.cmp(&b.name));
@@ -324,10 +323,6 @@ impl OracleLink {
 
     fn apply(&mut self, event: Event, cx: &mut Context<Self>) {
         match event {
-            Event::WorkspaceChanged { workspace } => {
-                upsert(&mut self.workspaces, workspace, |a, b| a.name == b.name)
-            }
-            Event::WorkspaceRemoved { name } => self.workspaces.retain(|w| w.name != name),
             Event::CodespaceChanged { codespace } => {
                 self.upsert_codespace(codespace, cx);
             }
@@ -453,7 +448,6 @@ async fn load(client: &OracleClient) -> Result<Lists, String> {
         Err(err) => return Err(text(err)),
     };
     Ok(Lists {
-        workspaces: client.workspaces().await.map_err(text)?,
         codespaces: client.codespaces().await.map_err(text)?,
         presets: client.presets().await.map_err(text)?,
         hosts: client.hosts().await.map_err(text)?,

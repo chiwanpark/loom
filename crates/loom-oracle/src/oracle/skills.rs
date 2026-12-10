@@ -178,7 +178,7 @@ impl Oracle {
         if !row.presets.is_empty() {
             self.emit(Event::ConfigChanged {
                 presets: row.presets.clone(),
-                workspaces: Vec::new(),
+                environments: Vec::new(),
             });
         }
         Ok(skill)

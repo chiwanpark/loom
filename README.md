@@ -4,8 +4,8 @@
 
 Loom is a coding agent with these parts:
 
-- An **oracle** keeps your workspaces, presets, model accounts, and secrets. It is also the relay between the clients and the agents.
-- A **host** runs codespaces. A codespace is an Incus container with a copy of the repositories of a workspace.
+- An **oracle** keeps your environments, presets, model accounts, and secrets. It is also the relay between the clients and the agents.
+- A **host** runs codespaces. A codespace is an Incus container that launches an environment. Each environment has a host, an image, a startup script, volumes, and access to Git and secrets.
 - An **agent** runs in each codespace. It talks to the model, reads and edits files, and runs shell commands.
 - A **client** connects to the agents through the oracle and shows their sessions, terminals, file changes, and diffs. The desktop client is `loom`. There is also an [Android app](doc/android.md).
 
@@ -38,8 +38,8 @@ The prebuilt binaries of the oracle, `loom-host`, and the agent are on the [rele
 1. Set up an oracle. See [Set up an oracle](doc/oracle.md#set-up-an-oracle).
 2. Start the desktop client with `loom`. Use **Pair with an oracle** and paste the pairing link of the oracle. See [Add an oracle](doc/desktop.md#add-an-oracle).
 3. Pair a host with the oracle and start `loom-host` on it. See [Hosts and codespaces](doc/host.md).
-4. In the oracle settings of the client, add a model account, a preset, and a workspace with its repositories.
-5. Click **+** in the header of the Codespaces panel, and select the workspace to start a codespace with a first message.
+4. In the oracle settings of the client, add a model account, a preset, and an environment on the host. In the startup script of the environment, clone your repositories.
+5. Click **+** in the header of the Codespaces panel, select the environment, and type a name to start a codespace with a first message.
 
 Loom no longer has local agents, agents over SSH, `loom-relay`, or sessions in a git worktree. Each session runs in a codespace.
 
@@ -50,7 +50,7 @@ Loom no longer has local agents, agents over SSH, `loom-relay`, or sessions in a
 | [Installation and updates](doc/install.md) | Release archives, the install script, updates, and builds from source. |
 | [Incus deployment](doc/incus.md) | The oracle and `loom-host` as Incus containers, SSH to a `loom-host` container, and updates. |
 | [Oracle](doc/oracle.md) | The oracle, its relay and control service, presets, model accounts, secrets, and notifications. |
-| [Hosts and codespaces](doc/host.md) | `loom-host`, network rules, Git workspaces, repository setup, and persistent volumes. |
+| [Hosts and codespaces](doc/host.md) | `loom-host`, network rules, images, startup scripts, Git in a codespace, and persistent volumes. |
 | [Agent configuration](doc/configuration.md) | `agent.yaml`, model providers, reload, and agent commands. |
 | [Policy and harmful tool calls](doc/policy.md) | Tool approval rules and the harmful check. |
 | [Environment variables and secrets](doc/environment.md) | The environment of commands, the env file, and redaction. |

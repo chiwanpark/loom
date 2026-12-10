@@ -1,9 +1,9 @@
 use std::time::Duration;
 
 use loom_oracle_proto::{
-    ErrorCode, Event, HostCall, InstanceVolume, OracleError, Repository, Volume, VolumeInput,
-    VolumeKind, WorkspaceCheck, WorkspaceCheckResult, WorkspaceVolume, check_mount_path,
-    clone_paths, nested, valid_absolute_path, valid_name,
+    EnvironmentCheck, EnvironmentCheckResult, EnvironmentVolume, ErrorCode, Event, HostCall,
+    InstanceVolume, OracleError, Volume, VolumeInput, VolumeKind, check_mount_path, nested,
+    valid_absolute_path, valid_name,
 };
 
 use super::{Oracle, bad_request, not_found};
@@ -121,7 +121,7 @@ impl Oracle {
     ) -> Result<(), OracleError> {
         let _delete_guard = self.volume_delete_lock.lock().await;
         let row = {
-            let _workspace_guard = self.workspace_lock.lock().await;
+            let _environment_guard = self.environment_lock.lock().await;
             let host = self
                 .store
                 .host_by_name(host_name)?
@@ -176,26 +176,20 @@ impl Oracle {
         &self,
         host: u64,
         host_name: &str,
-        repositories: &[Repository],
-        inputs: &[WorkspaceVolume],
-    ) -> Result<Vec<WorkspaceVolume>, OracleError> {
+        inputs: &[EnvironmentVolume],
+    ) -> Result<Vec<EnvironmentVolume>, OracleError> {
         if inputs.len() > MAX_VOLUMES {
             return Err(bad_request(format!(
-                "a workspace has up to {MAX_VOLUMES} volumes"
+                "an environment has up to {MAX_VOLUMES} volumes"
             )));
         }
-        let directories: Vec<String> = repositories
-            .iter()
-            .filter_map(|r| r.directory.clone())
-            .collect();
-        let clones = clone_paths(&directories);
-        let mut resolved: Vec<WorkspaceVolume> = Vec::new();
+        let mut resolved: Vec<EnvironmentVolume> = Vec::new();
         for input in inputs {
             self.volume_row(host, host_name, &input.volume)?;
-            check_mount_path(&input.path, &clones).map_err(bad_request)?;
+            check_mount_path(&input.path).map_err(bad_request)?;
             if resolved.iter().any(|v| v.volume == input.volume) {
                 return Err(bad_request(format!(
-                    "the workspace mounts the volume {} twice",
+                    "the environment mounts the volume {} twice",
                     input.volume
                 )));
             }
@@ -232,14 +226,14 @@ impl Oracle {
         let value = self
             .call_host(
                 host,
-                HostCall::CheckWorkspace(WorkspaceCheck {
+                HostCall::CheckEnvironment(EnvironmentCheck {
                     providers: Vec::new(),
                     directories: directories.to_vec(),
                 }),
                 CHECK_TIMEOUT,
             )
             .await?;
-        let checked: WorkspaceCheckResult = serde_json::from_value(value).map_err(|err| {
+        let checked: EnvironmentCheckResult = serde_json::from_value(value).map_err(|err| {
             OracleError::new(
                 ErrorCode::Internal,
                 format!("the host sent a malformed check: {err}"),
@@ -271,7 +265,7 @@ impl Oracle {
         &self,
         host: u64,
         host_name: &str,
-        volumes: &[WorkspaceVolume],
+        volumes: &[EnvironmentVolume],
         required: bool,
     ) -> Result<(), OracleError> {
         if volumes.is_empty() {
@@ -292,7 +286,7 @@ impl Oracle {
         &self,
         host: u64,
         host_name: &str,
-        volumes: &[WorkspaceVolume],
+        volumes: &[EnvironmentVolume],
     ) -> Result<Vec<InstanceVolume>, OracleError> {
         let mut result = Vec::new();
         for mount in volumes {

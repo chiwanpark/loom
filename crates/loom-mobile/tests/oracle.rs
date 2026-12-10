@@ -1,15 +1,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use loom_client::oracle_proto::{
-    GitProviderInput, Repository, Role, VolumeInput, WorkspaceDefaults,
-};
+use loom_client::oracle_proto::{Environment, EnvironmentDefaults, Role};
 use loom_client::{ClientIdentity, pair_oracle};
 use loom_config::{Dirs, OracleConfig};
-use loom_mobile::{
-    HostVolume, Loom, NewWorkspaceRequest, OracleConnection, OracleLists, WorkspaceMount,
-    WorkspaceRepository, repository_directory, repository_url,
-};
+use loom_mobile::{Loom, NewCodespaceRequest, OracleConnection, OracleLists};
 use loom_oracle::Oracle;
 use tokio_util::sync::CancellationToken;
 
@@ -69,13 +64,10 @@ async fn wait_lists(
     .expect("timed out waiting for the lists")
 }
 
-fn repository(url: &str, directory: Option<&str>) -> Repository {
-    Repository {
-        url: url.into(),
-        provider: None,
-        directory: directory.map(str::to_owned),
-        base_branch: None,
-        branch: None,
+fn on_box() -> Environment {
+    Environment {
+        host: "box".into(),
+        ..Default::default()
     }
 }
 
@@ -98,16 +90,15 @@ async fn the_app_pairs_with_an_oracle_and_follows_its_lists() {
     let host = oracle.store().peers(Some(Role::Host)).unwrap()[0].id;
     oracle
         .store()
-        .create_workspace(
-            "acme",
-            host,
-            &[
-                repository("https://github.com/acme/server.git", None),
-                repository("https://github.com/acme/web.git", Some("client")),
-            ],
-            &[],
-            &WorkspaceDefaults::default(),
-        )
+        .set_environment("acme", host, &on_box())
+        .unwrap();
+    oracle
+        .store()
+        .set_environment("beta", host, &on_box())
+        .unwrap();
+    oracle
+        .store()
+        .set_default_environment(Some("beta"))
         .unwrap();
     oracle.set_preset("dev", "", None, None, None).unwrap();
 
@@ -126,14 +117,16 @@ async fn the_app_pairs_with_an_oracle_and_follows_its_lists() {
     assert_eq!(loom.hosts(), std::slice::from_ref(&paired));
 
     let connection = loom.clone().connect_oracle("next".into()).await.unwrap();
-    let lists = wait_lists(&connection, |l| l.connected && !l.workspaces.is_empty()).await;
-    assert_eq!(lists.workspaces[0].name, "acme");
-    let directories: Vec<&str> = lists.workspaces[0]
-        .repositories
+    let lists = wait_lists(&connection, |l| l.connected && !l.environments.is_empty()).await;
+    let environments: Vec<(&str, &str, bool)> = lists
+        .environments
         .iter()
-        .map(|r| r.directory.as_str())
+        .map(|e| (e.name.as_str(), e.host.as_str(), e.is_default))
         .collect();
-    assert_eq!(directories, ["server", "client"]);
+    assert_eq!(
+        environments,
+        [("beta", "box", true), ("acme", "box", false)]
+    );
     assert_eq!(lists.presets[0].name, "dev");
     let hosts: Vec<(&str, bool)> = lists
         .hosts
@@ -183,7 +176,7 @@ async fn the_app_pairs_with_an_oracle_and_follows_its_lists() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_app_makes_a_workspace() {
+async fn the_app_names_a_new_codespace_and_follows_the_environments() {
     let dir = tempfile::tempdir().unwrap();
     let (oracle, shutdown) = start_oracle(&dir.path().join("oracle")).await;
     let host_link = oracle
@@ -198,43 +191,7 @@ async fn the_app_makes_a_workspace() {
     )
     .await
     .unwrap();
-    let host = oracle.store().peers(Some(Role::Host)).unwrap()[0].id;
-    oracle
-        .store()
-        .create_workspace(
-            "server",
-            host,
-            &[repository("https://github.com/acme/server.git", None)],
-            &[],
-            &WorkspaceDefaults::default(),
-        )
-        .unwrap();
-    oracle
-        .set_git_provider(
-            &GitProviderInput {
-                name: "acme".into(),
-                web_url: "https://git.acme.test".into(),
-                api_url: None,
-                git_name: None,
-                git_email: None,
-                route: Default::default(),
-            },
-            None,
-        )
-        .unwrap();
-    oracle
-        .create_volume(
-            &VolumeInput {
-                host: "box".into(),
-                name: "cache".into(),
-                kind: Default::default(),
-                size_mib: None,
-                path: None,
-            },
-            None,
-        )
-        .await
-        .unwrap();
+    oracle.set_preset("dev", "", None, None, None).unwrap();
 
     let loom = Loom::new(dir.path().join("app").to_string_lossy().into_owned()).unwrap();
     let link = oracle
@@ -246,116 +203,53 @@ async fn the_app_makes_a_workspace() {
         .await
         .unwrap();
     let connection = loom.clone().connect_oracle("next".into()).await.unwrap();
-    wait_lists(&connection, |l| l.connected && !l.workspaces.is_empty()).await;
+    wait_lists(&connection, |l| l.connected).await;
 
-    let form = connection.clone().new_workspace_form().await.unwrap();
-    assert_eq!(form.host.as_deref(), Some("box"));
-    assert_eq!(form.providers, ["acme"]);
-    assert_eq!(
-        form.volumes,
-        [HostVolume {
-            host: "box".into(),
-            name: "cache".into()
-        }]
-    );
-
-    assert_eq!(
-        repository_url(" https://git.acme.test/acme/web.git ".into()).as_deref(),
-        Some("https://git.acme.test/acme/web.git")
-    );
-    assert_eq!(repository_url("acme/web".into()), None);
-    assert_eq!(
-        repository_directory("https://git.acme.test/acme/web.git".into()),
-        "web"
-    );
-    assert_eq!(
-        connection.suggest_workspace_name("https://github.com/acme/server.git".into()),
-        "server-2"
-    );
-
-    let request = |name: &str, path: &str| NewWorkspaceRequest {
-        name: name.into(),
-        host: "box".into(),
-        environment: None,
-        repositories: vec![WorkspaceRepository {
-            url: "https://git.acme.test/acme/web.git".into(),
-            provider: Some("acme".into()),
-            directory: Some(" client ".into()),
-            base_branch: Some("".into()),
-        }],
-        volumes: vec![WorkspaceMount {
-            volume: "cache".into(),
-            path: path.into(),
-            read_only: true,
-        }],
-        preset: None,
-        cpus: Some(1),
-        memory: Some(" 2 GiB ".into()),
-        git_credentials: vec![],
-        secrets: vec![],
-        secret_files: vec![],
+    let environment = Environment {
+        defaults: EnvironmentDefaults {
+            cpus: Some(1),
+            memory_mib: Some(2048),
+            ..Default::default()
+        },
+        ..on_box()
     };
-    for (name, path) in [
-        ("Web", "/home/dev/.cache"),
-        ("server", "/home/dev/.cache"),
-        ("web", "cache"),
-    ] {
+    oracle
+        .set_environment("web", &environment, None)
+        .await
+        .unwrap();
+    let lists = wait_lists(&connection, |l| !l.environments.is_empty()).await;
+    assert_eq!(lists.environments[0].name, "web");
+    let form = connection.new_codespace_form("web".into()).unwrap();
+    assert_eq!((form.cpus, form.memory.as_str()), (1, "2 GiB"));
+    assert_eq!(form.environment, "web");
+
+    let request = |name: &str, memory: &str| NewCodespaceRequest {
+        environment: "web".into(),
+        name: name.into(),
+        preset: "dev".into(),
+        cpus: 1,
+        memory: memory.into(),
+        first_message: None,
+        model: None,
+    };
+    for (name, memory) in [("", "2 GiB"), ("Fix Login", "2 GiB"), ("fix", "lots")] {
         assert!(matches!(
             connection
                 .clone()
-                .create_workspace(request(name, path))
+                .create_codespace(request(name, memory))
                 .await,
             Err(loom_mobile::LoomError::Invalid { .. })
         ));
     }
-    let mut empty = request("web", "/home/dev/.cache");
-    empty.repositories.clear();
-    assert!(connection.clone().create_workspace(empty).await.is_err());
-    let mut no_memory = request("web", "/home/dev/.cache");
-    no_memory.memory = Some("lots".into());
-    assert!(matches!(
-        connection.clone().create_workspace(no_memory).await,
-        Err(loom_mobile::LoomError::Invalid { .. })
-    ));
-    let mut no_preset = request("web", "/home/dev/.cache");
-    no_preset.preset = Some("missing".into());
-    assert!(
-        connection
-            .clone()
-            .create_workspace(no_preset)
-            .await
-            .is_err()
-    );
-
-    let made = connection
+    let err = connection
         .clone()
-        .create_workspace(request(" web ", "/home/dev/.cache"))
+        .create_codespace(request(" fix-login ", "2 GiB"))
         .await
-        .unwrap();
-    assert!(
-        made.warnings
-            .iter()
-            .any(|warning| warning.contains("no Git credential"))
-    );
-    assert_eq!(made.workspace.name, "web");
-    assert_eq!(made.workspace.host, "box");
-    assert_eq!(made.workspace.repositories[0].directory, "client");
-    assert_eq!(made.workspace.repositories[0].base_branch, None);
-    let lists = connection.lists();
-    let names: Vec<&str> = lists.workspaces.iter().map(|w| w.name.as_str()).collect();
-    assert_eq!(names, ["server", "web"]);
-    let stored = oracle.store().workspace_by_name("web").unwrap().unwrap();
-    assert_eq!(stored.repositories[0].provider.as_deref(), Some("acme"));
-    assert_eq!(stored.volumes[0].path, "/home/dev/.cache");
-    assert!(stored.volumes[0].read_only);
-    assert_eq!(stored.defaults.cpus, Some(1));
-    assert_eq!(stored.defaults.memory_mib, Some(2048));
+        .unwrap_err();
+    assert!(err.to_string().contains("not connected"), "{err}");
 
-    let found = connection
-        .clone()
-        .search_repositories("nope".into(), "web".into())
-        .await;
-    assert!(found.is_err());
+    oracle.delete_environment("web", None).await.unwrap();
+    wait_lists(&connection, |l| l.environments.is_empty()).await;
 
     connection.disconnect();
     shutdown.cancel();

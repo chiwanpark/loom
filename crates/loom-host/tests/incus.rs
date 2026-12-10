@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use loom_client::oracle_proto::{
-    Bootstrap, CreateInstance, Environment, InstanceEnvironment, InstanceVolume, VolumeKind,
+    Bootstrap, CreateInstance, Image, InstanceEnvironment, InstanceVolume, VolumeKind,
 };
 use loom_config::{AclAction, HostRules, HostUser, NetworkRules};
 use loom_host::{
@@ -399,9 +399,9 @@ async fn a_failed_setup_script_leaves_no_instance() {
         version: None,
     };
     let environment = InstanceEnvironment {
-        environment: Environment {
+        environment: Image {
             setup_script: Some("apt-get install -y missing".into()),
-            ..Environment::default()
+            ..Image::default()
         },
         ..InstanceEnvironment::default()
     };

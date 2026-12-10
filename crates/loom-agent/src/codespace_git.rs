@@ -38,12 +38,6 @@ pub struct HelperReply {
     pub error: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ManagedClone {
-    pub path: PathBuf,
-    pub provider: Option<String>,
-}
-
 #[derive(Debug, Clone)]
 pub struct GitPaths {
     pub dir: PathBuf,
@@ -276,38 +270,6 @@ async fn include_globally(include: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn set_local(clone: &Path, key: &str, value: Option<&str>) -> anyhow::Result<()> {
-    match value {
-        Some(value) => git_ok(&["config", "--local", key, value], Some(clone)).await,
-        None => {
-            let output =
-                git_output(&["config", "--local", "--unset-all", key], Some(clone)).await?;
-            match output.status.code() {
-                Some(0 | 5) => Ok(()),
-                _ => bail!(
-                    "git config --unset-all {key} failed: {}",
-                    String::from_utf8_lossy(&output.stderr).trim()
-                ),
-            }
-        }
-    }
-}
-
-pub async fn set_identity(clone: &ManagedClone, setup: &GitSetup) -> anyhow::Result<()> {
-    let provider = clone
-        .provider
-        .as_ref()
-        .and_then(|name| setup.providers.iter().find(|p| &p.name == name));
-    let name = provider
-        .and_then(|p| p.git_name.as_deref())
-        .filter(|v| valid_value(v));
-    let email = provider
-        .and_then(|p| p.git_email.as_deref())
-        .filter(|v| valid_value(v));
-    set_local(&clone.path, "user.name", name).await?;
-    set_local(&clone.path, "user.email", email).await
-}
-
 pub async fn apply(paths: &GitPaths, setup: &GitSetup) -> anyhow::Result<()> {
     private_dir(&paths.dir)?;
     for provider in &setup.providers {
@@ -318,20 +280,6 @@ pub async fn apply(paths: &GitPaths, setup: &GitSetup) -> anyhow::Result<()> {
     write_private(&paths.include(), &include_text(paths, setup)?)?;
     include_globally(&paths.include()).await?;
     write_gh(paths, setup)
-}
-
-pub async fn apply_all(
-    paths: &GitPaths,
-    setup: &GitSetup,
-    clones: &[ManagedClone],
-) -> anyhow::Result<()> {
-    apply(paths, setup).await?;
-    for clone in clones.iter().filter(|c| c.path.join(".git").exists()) {
-        set_identity(clone, setup)
-            .await
-            .with_context(|| format!("cannot set the Git identity of {}", clone.path.display()))?;
-    }
-    Ok(())
 }
 
 async fn answer(stream: UnixStream, client: &OracleClient) -> anyhow::Result<()> {

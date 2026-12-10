@@ -14,7 +14,7 @@ use crate::session::{
     UsageSoFar,
 };
 
-pub const PROTOCOL_VERSION: u16 = 25;
+pub const PROTOCOL_VERSION: u16 = 26;
 pub const UPDATE_PROTOCOL_MIN: u16 = 15;
 
 pub type RequestId = u64;
@@ -649,7 +649,7 @@ pub struct ArchivedSessionInfo {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ArchivedLocation {
     Agent,
-    Codespace { codespace: String, branch: String },
+    Codespace { codespace: String, name: String },
 }
 
 /// Older events of a session, from [`Command::GetHistory`].
@@ -914,6 +914,7 @@ pub struct WorkspaceChanges {
     /// The commits of the branch that its base does not have yet, when it
     /// has a base: the upstream branch.
     pub committed: Option<CommittedChanges>,
+    pub directories: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

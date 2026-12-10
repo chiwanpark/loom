@@ -76,7 +76,7 @@ fun ResumeDialog(link: AgentLink, onResumed: (SessionSummary) -> Unit, onDismiss
                         Box(Modifier.fillMaxWidth().padding(24.dp), Alignment.Center) { CircularProgressIndicator() }
                     }
                     all.isEmpty() -> Text(
-                        "This workspace has no archived sessions.",
+                        "This environment has no archived sessions.",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     else -> {

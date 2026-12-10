@@ -68,7 +68,7 @@ pub fn row(oracle: &str, codespace: &Codespace, sessions: &[SessionInfo]) -> Cod
     let count = sessions.iter().filter(|s| !s.archived).count();
     let ready = codespace.state == CodespaceState::Ready;
     CodespaceRow {
-        title: format!("{} · {}", codespace.workspace, codespace.branch),
+        title: codespace.title(),
         oracle: oracle.to_owned(),
         host: codespace.host.clone(),
         detail: format!(
@@ -92,7 +92,7 @@ pub fn archived_title(session: &ArchivedSessionInfo) -> String {
 pub fn archived_detail(now: u64, session: &ArchivedSessionInfo) -> String {
     let place = match &session.location {
         ArchivedLocation::Agent => "this codespace".to_owned(),
-        ArchivedLocation::Codespace { branch, .. } => format!("closed codespace {branch}"),
+        ArchivedLocation::Codespace { name, .. } => format!("closed codespace {name}"),
     };
     format!("{} · {place}", age(now, session.updated_at))
 }
@@ -128,16 +128,14 @@ mod tests {
     fn codespace(state: CodespaceState) -> Codespace {
         Codespace {
             id: "k3x9".into(),
-            workspace: "acme".into(),
+            name: "login".into(),
+            environment: "acme".into(),
             host: "box".into(),
             preset: Some("dev".into()),
             state,
             cpus: 4,
             memory_mib: 8192,
             instance: "loom-k3x9".into(),
-            branch: "loom/k3x9".into(),
-            base_branch: None,
-            repositories: Vec::new(),
             agent: None,
             step: None,
             error: None,
@@ -173,13 +171,13 @@ mod tests {
     }
 
     #[test]
-    fn a_row_names_the_workspace_branch_oracle_host_and_sessions() {
+    fn a_row_names_the_environment_codespace_oracle_host_and_sessions() {
         let sessions = [
             session("a", SessionState::Thinking, false),
             session("b", SessionState::Idle, true),
         ];
         let ready = row("home", &codespace(CodespaceState::Ready), &sessions);
-        assert_eq!(ready.title, "acme · loom/k3x9");
+        assert_eq!(ready.title, "acme / login");
         assert_eq!(ready.subtitle(), "home · box · dev · ready · 1 session");
         assert_eq!(&ready.subtitle()[ready.host_in_subtitle()], "box");
         assert_eq!(ready.sessions, 1);
@@ -212,12 +210,12 @@ mod tests {
         session.title = Some("Fix the parser".into());
         session.location = ArchivedLocation::Codespace {
             codespace: "k3x9".into(),
-            branch: "loom/k3x9".into(),
+            name: "login".into(),
         };
         assert_eq!(archived_title(&session), "Fix the parser");
         assert_eq!(
             archived_detail(1000, &session),
-            "just now · closed codespace loom/k3x9"
+            "just now · closed codespace login"
         );
         assert_eq!(archived_codespace(&session).as_deref(), Some("k3x9"));
     }

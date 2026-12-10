@@ -52,7 +52,7 @@ fun HomeScreen(app: LoomApplication, loom: Loom) {
     val scope = rememberCoroutineScope()
     var menu by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
-    var choosingWorkspace by remember { mutableStateOf(false) }
+    var choosingEnvironment by remember { mutableStateOf(false) }
     var closing by remember { mutableStateOf<Pair<OracleLink, Codespace>?>(null) }
 
     // Looks for codespaces when the screen opens and whenever the app comes back.
@@ -104,7 +104,7 @@ fun HomeScreen(app: LoomApplication, loom: Loom) {
         snackbarHost = { LoomSnackbarHost(snackbar) },
         floatingActionButton = {
             if (oracles.isNotEmpty()) {
-                FloatingActionButton(onClick = { choosingWorkspace = true }) { LoomIcon(LoomIcons.Plus, "New codespace") }
+                FloatingActionButton(onClick = { choosingEnvironment = true }) { LoomIcon(LoomIcons.Plus, "New codespace") }
             }
         },
     ) { padding ->
@@ -126,7 +126,7 @@ fun HomeScreen(app: LoomApplication, loom: Loom) {
                     Button(onClick = { app.navigator.push(Screen.Hosts) }) { Text("Oracles") }
                 }
                 empty -> Message("No codespaces. To start one, tap +.") {
-                    Button(onClick = { choosingWorkspace = true }) { Text("New codespace") }
+                    Button(onClick = { choosingEnvironment = true }) { Text("New codespace") }
                 }
                 else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 88.dp)) {
                     for (oracle in oracles) {
@@ -158,18 +158,14 @@ fun HomeScreen(app: LoomApplication, loom: Loom) {
         }
     }
 
-    if (choosingWorkspace) {
+    if (choosingEnvironment) {
         NewCodespaceChooser(
             oracles = oracles,
-            onWorkspace = { oracle, workspace ->
-                choosingWorkspace = false
-                app.navigator.push(Screen.NewCodespace(oracle.host, workspace))
+            onEnvironment = { oracle, environment ->
+                choosingEnvironment = false
+                app.navigator.push(Screen.NewCodespace(oracle.host, environment))
             },
-            onNewWorkspace = { oracle ->
-                choosingWorkspace = false
-                app.navigator.push(Screen.NewWorkspace(oracle.host))
-            },
-            onDismiss = { choosingWorkspace = false },
+            onDismiss = { choosingEnvironment = false },
         )
     }
     CodespaceActions(

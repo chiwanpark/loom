@@ -6,11 +6,13 @@ use gpui::{
 };
 use gpui_component::button::ButtonVariants;
 use gpui_component::{Disableable, h_flex, v_flex};
-use loom_client::oracle_proto::{Environment, Feature, NamedEnvironment, NamedFeature, valid_name};
-use loom_view_model::settings::{age, parse_variables, variables_text};
+use loom_client::oracle_proto::{Feature, Image, NamedFeature, valid_name};
+use loom_view_model::settings::{
+    age, defaults_label, mount_label, parse_variables, variables_text,
+};
 
 use super::form::{self, Field};
-use super::{SettingsView, card, detail, empty, header, now_unix, small_button, subheader};
+use super::{SettingsView, card, danger, detail, empty, header, now_unix, small_button, subheader};
 use crate::ui::notify;
 
 fn count(n: usize, one: &str, many: &str) -> String {
@@ -38,17 +40,28 @@ fn variables_summary(parts: &mut Vec<String>, variables: &BTreeMap<String, Strin
     }
 }
 
-fn environment_summary(environment: &Environment) -> String {
-    let mut parts = vec![match &environment.base_image {
+pub(super) fn image_summary(image: &Image) -> String {
+    let mut parts = vec![match &image.base_image {
         Some(image) => format!("base image {image}"),
         None => "default base image".to_owned(),
     }];
-    if !environment.features.is_empty() {
-        parts.push(format!("features {}", environment.features.join(", ")));
+    if !image.features.is_empty() {
+        parts.push(format!("features {}", image.features.join(", ")));
     }
-    variables_summary(&mut parts, &environment.variables);
-    parts.push(script_summary(environment.setup_script.as_ref()));
+    variables_summary(&mut parts, &image.variables);
+    parts.push(script_summary(image.setup_script.as_ref()));
     parts.join(" · ")
+}
+
+pub(super) fn startup_summary(script: Option<&String>) -> String {
+    match script {
+        Some(script) => count(
+            script.lines().count().max(1),
+            "line of startup script",
+            "lines of startup script",
+        ),
+        None => "no startup script".to_owned(),
+    }
 }
 
 fn feature_summary(feature: &Feature) -> String {
@@ -58,7 +71,7 @@ fn feature_summary(feature: &Feature) -> String {
     parts.join(" · ")
 }
 
-fn parse_features(lines: &[String], known: &[String]) -> Result<Vec<String>, String> {
+pub(super) fn parse_features(lines: &[String], known: &[String]) -> Result<Vec<String>, String> {
     let mut features: Vec<String> = Vec::new();
     for name in lines {
         if !known.contains(name) {
@@ -73,122 +86,6 @@ fn parse_features(lines: &[String], known: &[String]) -> Result<Vec<String>, Str
 }
 
 impl SettingsView {
-    fn edit_named_environment(
-        &mut self,
-        existing: Option<&NamedEnvironment>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let link = self.link.clone();
-        let config = &link.read(cx).config;
-        let features_supported = config.features_supported;
-        let known: Vec<String> = config.features.iter().map(|f| f.name.clone()).collect();
-        let current = existing.map(|e| e.environment.clone()).unwrap_or_default();
-        let title = match existing {
-            Some(env) => format!("Environment {}", env.name),
-            None => "New environment".to_owned(),
-        };
-        let fixed_name = existing.map(|e| e.name.clone());
-        let mut fields = Vec::new();
-        if existing.is_none() {
-            fields.push(
-                Field::text("Name")
-                    .placeholder("rust")
-                    .help("1 to 40 lowercase letters, digits, and dashes."),
-            );
-        }
-        fields.push(
-            Field::text("Base image")
-                .placeholder("images:debian/13")
-                .value(current.base_image.clone().unwrap_or_default())
-                .help("Empty for the default image of loom-host."),
-        );
-        fields.push(
-            Field::lines("Environment variables", 4)
-                .placeholder("HTTP_PROXY=http://proxy.example.com:3128")
-                .value(variables_text(&current.variables))
-                .help("One NAME=VALUE on each line."),
-        );
-        if features_supported {
-            let help = if known.is_empty() {
-                "One feature on each line, in the sequence of installation. There are no features yet.".to_owned()
-            } else {
-                format!(
-                    "One feature on each line, in the sequence of installation. Features: {}.",
-                    known.join(", ")
-                )
-            };
-            fields.push(
-                Field::lines("Features", 3)
-                    .placeholder("rust\nzsh")
-                    .value(
-                        current
-                            .features
-                            .iter()
-                            .map(|f| format!("{f}\n"))
-                            .collect::<String>(),
-                    )
-                    .help(help),
-            );
-        }
-        let script_ix = fields.len();
-        fields.push(
-            Field::code("Setup script", "setup.sh", 240.)
-                .value(current.setup_script.clone().unwrap_or_default())
-                .help("The host runs this script as root in a new instance when it builds the codespace image. The setup scripts of the features run before it."),
-        );
-        form::open(
-            title,
-            Some(
-                "Workspaces can select this environment. A change applies to new image builds."
-                    .to_owned(),
-            ),
-            fields,
-            "Save",
-            move |values, done, window, cx| {
-                let (name, offset) = match &fixed_name {
-                    Some(name) => (name.clone(), 0),
-                    None => {
-                        let name = values.text(0);
-                        if !valid_name(&name) {
-                            return done.fail(
-                                "Use 1 to 40 lowercase letters, digits, and dashes.",
-                                window,
-                                cx,
-                            );
-                        }
-                        (name, 1)
-                    }
-                };
-                let variables = match parse_variables(&values.lines(offset + 1)) {
-                    Ok(variables) => variables,
-                    Err(err) => return done.fail(err, window, cx),
-                };
-                let features = if features_supported {
-                    match parse_features(&values.lines(offset + 2), &known) {
-                        Ok(features) => features,
-                        Err(err) => return done.fail(err, window, cx),
-                    }
-                } else {
-                    current.features.clone()
-                };
-                let script = values.raw(script_ix);
-                let environment = Environment {
-                    base_image: values.optional(offset),
-                    setup_script: Some(script).filter(|s| !s.trim().is_empty()),
-                    variables,
-                    features,
-                };
-                let task = super::call(&link, cx, move |client| async move {
-                    client.set_environment(&name, environment).await
-                });
-                done.wait(task, |_, _, _| {}, window, cx);
-            },
-            window,
-            cx,
-        );
-    }
-
     fn edit_feature(
         &mut self,
         existing: Option<&NamedFeature>,
@@ -266,7 +163,7 @@ impl SettingsView {
     fn delete_environment(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
         self.confirm_then(
             format!("Delete the environment {name}?"),
-            "The oracle refuses this while any workspace uses the environment.".to_owned(),
+            "The oracle refuses this while the environment has open codespaces. The notes of the environment go with it.".to_owned(),
             "Delete",
             move |this, window, cx| {
                 let env_name = name.clone();
@@ -312,50 +209,24 @@ impl SettingsView {
 
     pub(super) fn prebuild_environment(
         &mut self,
-        environment: Option<String>,
+        name: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let hosts: Vec<String> = self
-            .link
-            .read(cx)
-            .hosts
-            .iter()
-            .filter(|h| h.connected)
-            .map(|h| h.name.clone())
-            .collect();
-        if hosts.is_empty() {
-            return notify::error(window, cx, "No connected host.");
-        }
-        let title = match &environment {
-            Some(name) => format!("Prebuild environment {name}"),
-            None => "Prebuild default environment".to_owned(),
-        };
-        let link = self.link.clone();
-        form::open(
-            title,
-            Some("Build the codespace image on the selected host now so the next codespace launch can reuse it.".to_owned()),
-            vec![Field::choice("Host", hosts)],
-            "Prebuild",
-            move |values, done, window, cx| {
-                let host = values.text(0);
-                let env_name = environment.clone();
-                let task = super::call(&link, cx, move |client| async move {
-                    client.prebuild_environment(&host, env_name.as_deref()).await
-                });
-                done.wait(
-                    task,
-                    |result, window, cx| {
-                        let message = if result.built {
-                            format!("Built image {}.", result.hash)
-                        } else {
-                            format!("Image {} is already up to date.", result.hash)
-                        };
-                        notify::success(window, cx, message);
-                    },
-                    window,
-                    cx,
-                );
+        let key = format!("prebuild-environment-{name}");
+        let task = self.call(cx, move |client| async move {
+            client.prebuild_environment(&name).await
+        });
+        self.act(
+            Some(key),
+            task,
+            |_, result, window, cx| {
+                let message = if result.built {
+                    format!("Built image {}.", result.hash)
+                } else {
+                    format!("Image {} is already up to date.", result.hash)
+                };
+                notify::success(window, cx, message);
             },
             window,
             cx,
@@ -371,7 +242,7 @@ impl SettingsView {
             .on_click(cx.listener(|this, _, window, cx| this.edit_feature(None, window, cx)))
             .into_any_element();
         let mut page = page.child(subheader("Features", vec![add])).child(detail(
-            "A feature is a setup script and environment variables that environments can share, such as the installation of a tool. The features of an environment install in their sequence before its own setup script.",
+            "A feature is a setup script and environment variables that the images of environments can share, such as the installation of a tool. The features of an image install in their sequence before its own setup script.",
             cx,
         ));
         if features.is_empty() {
@@ -380,7 +251,7 @@ impl SettingsView {
         for (ix, feature) in features.iter().enumerate() {
             let used: Vec<String> = environments
                 .iter()
-                .filter(|e| e.environment.features.contains(&feature.name))
+                .filter(|e| e.environment.image.features.contains(&feature.name))
                 .map(|e| e.name.clone())
                 .collect();
             let mut summary = feature_summary(&feature.feature);
@@ -429,43 +300,39 @@ impl SettingsView {
         let now = now_unix();
         let link = self.link.read(cx);
         let environments = link.config.environments.clone();
-        let workspaces = link.workspaces.clone();
+        let hosts = link.hosts.clone();
+        let codespaces = link.codespaces.clone();
         let features_supported = link.config.features_supported;
         let add = small_button("new-environment", "New environment…")
-            .on_click(
-                cx.listener(|this, _, window, cx| this.edit_named_environment(None, window, cx)),
-            )
+            .on_click(cx.listener(|this, _, window, cx| this.new_environment(window, cx)))
             .into_any_element();
         let mut page = v_flex().gap_2().child(header(
             "Environments",
-            "Base image, features, setup script, and environment variables for codespace images. Hosts add their CA certificates and Docker mirrors. Workspaces without an environment use the default environment, or the default image if there is no default environment.",
+            "Each environment has a host, the image of its codespaces, a startup script, volumes, access, and defaults. A codespace is a launched environment. The hosts add their CA certificates and Docker mirrors to the images. The default environment is the first choice in the new codespace dialog.",
             vec![add],
             cx,
         ));
+        if let Some(draft) = self.render_environment_draft(cx) {
+            page = page.child(draft);
+        }
         if environments.is_empty() {
-            page = page.child(empty(
-                "No environments. Workspaces without one use the default image.",
-                cx,
-            ));
+            page = page.child(empty("No environments.", cx));
         }
         let busy = self.is_busy("default-environment");
         for (ix, env) in environments.iter().enumerate() {
-            let used: Vec<String> = workspaces
+            let open = codespaces
                 .iter()
-                .filter(|w| {
-                    w.environment
-                        .as_deref()
-                        .map_or(env.default, |e| e == env.name)
-                })
-                .map(|w| w.name.clone())
-                .collect();
-            let mut summary = environment_summary(&env.environment);
-            summary.push_str(&format!(" · updated {}", age(now, env.updated_at)));
-            if !used.is_empty() {
-                summary.push_str(&format!(" · workspaces {}", used.join(", ")));
-            }
+                .filter(|c| c.environment == env.name && loom_view_model::codespaces::is_listed(c))
+                .count();
+            let host = &env.environment.host;
+            let online = hosts.iter().any(|h| &h.name == host && h.connected);
+            let summary = format!(
+                "host {host} · {open} open codespaces · updated {}",
+                age(now, env.updated_at)
+            );
             let edit_env = env.clone();
             let prebuild_name = env.name.clone();
+            let prebuilding = self.is_busy(&format!("prebuild-environment-{}", env.name));
             let delete_name = env.name.clone();
             let default_name = (!env.default).then(|| env.name.clone());
             let title = if env.default {
@@ -473,7 +340,7 @@ impl SettingsView {
             } else {
                 env.name.clone()
             };
-            let el = card(cx)
+            let mut el = card(cx)
                 .debug_selector(move || format!("settings-environment-{ix}"))
                 .child(
                     h_flex()
@@ -498,26 +365,24 @@ impl SettingsView {
                         .child(
                             small_button(
                                 SharedString::from(format!("edit-environment-{ix}")),
-                                "Edit…",
+                                "Edit",
                             )
                             .on_click(cx.listener(
                                 move |this, _, window, cx| {
-                                    this.edit_named_environment(Some(&edit_env), window, cx)
+                                    this.edit_environment(edit_env.clone(), window, cx)
                                 },
                             )),
                         )
                         .child(
                             small_button(
                                 SharedString::from(format!("prebuild-environment-{ix}")),
-                                "Prebuild…",
+                                "Prebuild",
                             )
+                            .loading(prebuilding)
+                            .disabled(prebuilding || !online)
                             .on_click(cx.listener(
                                 move |this, _, window, cx| {
-                                    this.prebuild_environment(
-                                        Some(prebuild_name.clone()),
-                                        window,
-                                        cx,
-                                    )
+                                    this.prebuild_environment(prebuild_name.clone(), window, cx)
                                 },
                             )),
                         )
@@ -534,7 +399,21 @@ impl SettingsView {
                             )),
                         ),
                 )
-                .child(detail(summary, cx));
+                .child(detail(summary, cx))
+                .child(detail(image_summary(&env.environment.image), cx))
+                .child(detail(
+                    startup_summary(env.environment.startup_script.as_ref()),
+                    cx,
+                ));
+            if !online {
+                el = el.child(danger(format!("The host {host} is offline."), cx));
+            }
+            for mount in &env.environment.volumes {
+                el = el.child(detail(format!("volume {}", mount_label(mount)), cx));
+            }
+            if let Some(defaults) = defaults_label(&env.environment.defaults) {
+                el = el.child(detail(format!("defaults: {defaults}"), cx));
+            }
             page = page.child(el);
         }
         if features_supported {
@@ -559,14 +438,15 @@ mod tests {
 
     #[test]
     fn summaries_show_features() {
-        let environment = Environment {
+        let image = Image {
             features: vec!["rust".into(), "zsh".into()],
-            ..Environment::default()
+            ..Image::default()
         };
         assert_eq!(
-            environment_summary(&environment),
+            image_summary(&image),
             "default base image · features rust, zsh · no setup script"
         );
+        assert_eq!(startup_summary(None), "no startup script");
         let feature = Feature {
             setup_script: Some("a\nb".into()),
             variables: BTreeMap::from([("A".into(), "1".into())]),

@@ -3,9 +3,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use loom_client::oracle_proto::{
-    Codespace, CodespaceState, FirstMessage, GitCredentialInput, GitProviderInput, ModelAccount,
-    ModelLoginInput, ModelLoginMethod, ModelLoginPrompt, ProviderRoute, Repository, Role, Secret,
-    SkillFile, WorkspaceAccess,
+    Codespace, CodespaceState, Environment, EnvironmentAccess, FirstMessage, GitCredentialInput,
+    GitProviderInput, ModelAccount, ModelLoginInput, ModelLoginMethod, ModelLoginPrompt,
+    ProviderRoute, Role, Secret, SkillFile,
 };
 use loom_client::{
     Client, ClientIdentity, CloseGuardError, NewCodespace, OracleClient, RelayHost,
@@ -432,13 +432,22 @@ async fn start(root: &Path) -> Env {
     }
 }
 
-fn repository(url: String) -> Repository {
-    Repository {
-        url,
-        provider: None,
-        directory: None,
-        base_branch: None,
-        branch: None,
+fn environment(startup_script: Option<String>) -> Environment {
+    Environment {
+        host: "box".into(),
+        startup_script,
+        ..Default::default()
+    }
+}
+
+fn new_codespace(name: &str, preset: &str) -> NewCodespace {
+    NewCodespace {
+        environment: "acme".into(),
+        name: name.into(),
+        preset: Some(preset.into()),
+        cpus: Some(1),
+        memory_mib: Some(512),
+        ..Default::default()
     }
 }
 
@@ -447,38 +456,26 @@ async fn a_host_starts_a_codespace_that_a_device_reaches_through_the_relay() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let public = root.join("public");
-    bare_repository_with(
-        &root,
-        &public,
-        "app",
-        &[
-            ("README.md", "hello\n"),
-            (
-                ".loom/setup.sh",
-                "echo \"$(basename \"$PWD\")\" > setup-ran\n",
-            ),
-        ],
-    )
-    .await;
+    bare_repository(&root, &public, "app", "README.md").await;
     let files = serve_git(public, None).await;
     let env = start(&root).await;
     let (device, url, laptop) = (&env.device, &env.url, &env.laptop);
 
     device
-        .create_workspace("acme", "box", vec![repository(format!("{files}/app.git"))])
+        .set_environment(
+            "acme",
+            environment(Some(format!(
+                "git clone --quiet {files}/app.git\necho \"$(basename \"$PWD\") $HOME\" > startup-ran\n"
+            ))),
+        )
         .await
         .unwrap();
     device.set_preset("dev", "{}").await.unwrap();
     let created = device
-        .create_codespace(NewCodespace {
-            workspace: "acme".into(),
-            preset: Some("dev".into()),
-            cpus: Some(1),
-            memory_mib: Some(512),
-            ..Default::default()
-        })
+        .create_codespace(new_codespace("main", "dev"))
         .await
         .unwrap();
+    assert_eq!(created.title(), "acme / main");
     let ready = wait_codespace(device, &created.id, |c| c.state == CodespaceState::Ready).await;
     let instance_dir = env.codespaces.join(&created.instance);
     assert!(
@@ -488,14 +485,15 @@ async fn a_host_starts_a_codespace_that_a_device_reaches_through_the_relay() {
     );
 
     let agent = connect_agent(url, &ready, laptop).await.unwrap();
-    let clone = instance_dir.join("workspaces/app");
-    assert_eq!(agent.agent().workspace, clone);
+    let workspaces = instance_dir.join("workspaces");
+    assert_eq!(agent.agent().workspace, workspaces);
+    let clone = workspaces.join("app");
     let head = std::fs::read_to_string(clone.join(".git/HEAD")).unwrap();
-    assert_eq!(head.trim(), format!("ref: refs/heads/{}", created.branch));
+    assert_eq!(head.trim(), "ref: refs/heads/main");
     assert!(clone.join("README.md").exists());
     assert_eq!(
-        std::fs::read_to_string(clone.join("setup-ran")).unwrap(),
-        "app\n"
+        std::fs::read_to_string(workspaces.join("startup-ran")).unwrap(),
+        format!("workspaces {}\n", instance_dir.join("home").display())
     );
 
     let phone = ClientIdentity::generate().unwrap();
@@ -522,7 +520,7 @@ async fn a_host_starts_a_codespace_that_a_device_reaches_through_the_relay() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_codespace_pushes_and_opens_pull_requests_with_workspace_credentials() {
+async fn a_codespace_pushes_and_opens_pull_requests_with_environment_credentials() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let private = root.join("private");
@@ -601,43 +599,27 @@ async fn a_codespace_pushes_and_opens_pull_requests_with_workspace_credentials()
         .unwrap();
     assert_eq!(credential.login.as_deref(), Some("octo"));
     device.set_preset("dev", "").await.unwrap();
+    let startup = format!(
+        "set -e\nfor name in app lib; do git clone --quiet {private_url}/acme/$name.git; done\n\
+         git clone --quiet {public_url}/tools.git\n\
+         for name in app lib tools; do git -C $name switch --quiet -c work; done\n"
+    );
     let saved = device
-        .create_workspace_with_access(
+        .set_environment_with_warnings(
             "acme",
-            "box",
-            None,
-            vec![
-                repository(format!("{private_url}/acme/app.git")),
-                repository(format!("{private_url}/acme/lib.git")),
-                repository(format!("{public_url}/tools.git")),
-            ],
-            vec![],
-            Default::default(),
-            WorkspaceAccess {
-                git_credentials: vec!["files-token".into()],
-                ..Default::default()
+            Environment {
+                access: EnvironmentAccess {
+                    git_credentials: vec!["files-token".into()],
+                    ..Default::default()
+                },
+                ..environment(Some(startup.clone()))
             },
         )
         .await
         .unwrap();
-    assert_eq!(saved.warnings.len(), 1, "{:?}", saved.warnings);
-    assert!(saved.warnings[0].contains("tools.git"));
-    let workspace = saved.workspace;
-    assert_eq!(workspace.repositories[0].provider.as_deref(), Some("files"));
-    assert_eq!(workspace.repositories[1].provider.as_deref(), Some("files"));
-    assert_eq!(workspace.repositories[2].provider, None);
-    let base: Vec<Option<&str>> = (workspace.repositories.iter())
-        .map(|r| r.base_branch.as_deref())
-        .collect();
-    assert_eq!(base, [Some("main"), Some("main"), None]);
+    assert!(saved.warnings.is_empty(), "{:?}", saved.warnings);
     let created = device
-        .create_codespace(NewCodespace {
-            workspace: "acme".into(),
-            preset: Some("dev".into()),
-            cpus: Some(1),
-            memory_mib: Some(512),
-            ..Default::default()
-        })
+        .create_codespace(new_codespace("work", "dev"))
         .await
         .unwrap();
     let ready = wait_codespace(device, &created.id, |c| c.state == CodespaceState::Ready).await;
@@ -652,13 +634,13 @@ async fn a_codespace_pushes_and_opens_pull_requests_with_workspace_credentials()
     assert!(lib.join("lib.txt").exists());
     for clone in [&app, &lib, &tools] {
         let head = std::fs::read_to_string(clone.join(".git/HEAD")).unwrap();
-        assert_eq!(head.trim(), format!("ref: refs/heads/{}", ready.branch));
+        assert_eq!(head.trim(), "ref: refs/heads/work");
     }
 
     let config = |clone: PathBuf, key: &'static str| {
         let home = home.clone();
         async move {
-            let output = git_in(&home, &clone, &["config", "--local", "--get", key]).await;
+            let output = git_in(&home, &clone, &["config", "--get", key]).await;
             String::from_utf8_lossy(&output.stdout).trim().to_owned()
         }
     };
@@ -739,8 +721,7 @@ async fn a_codespace_pushes_and_opens_pull_requests_with_workspace_credentials()
     }
     for name in ["app", "lib"] {
         let bare = private.join(format!("acme/{name}.git"));
-        let branch = format!("refs/heads/{}", ready.branch);
-        git(&bare, &["rev-parse", "--verify", &branch]).await;
+        git(&bare, &["rev-parse", "--verify", "refs/heads/work"]).await;
     }
     let lib_author = git_in(&home, &lib, &["log", "-1", "--format=%an <%ae> %s"]).await;
     assert_eq!(
@@ -768,7 +749,7 @@ async fn a_codespace_pushes_and_opens_pull_requests_with_workspace_credentials()
         .map(|r| serde_json::from_slice(&r.body).unwrap())
         .collect();
     assert_eq!(created.len(), 2);
-    assert_eq!(created[0]["head"], ready.branch.as_str());
+    assert_eq!(created[0]["head"], "work");
     assert_eq!(created[0]["base"], "main");
     let linked: Vec<String> = requests
         .iter()
@@ -788,15 +769,7 @@ async fn a_codespace_pushes_and_opens_pull_requests_with_workspace_credentials()
     );
 
     device
-        .update_workspace_with_access(
-            "acme",
-            None,
-            None,
-            None,
-            None,
-            None,
-            Some(WorkspaceAccess::default()),
-        )
+        .set_environment("acme", environment(Some(startup)))
         .await
         .unwrap();
     let deadline = tokio::time::Instant::now() + WAIT;
@@ -1018,38 +991,35 @@ async fn a_codespace_starts_its_first_turn_with_the_model_account_of_its_preset(
     );
 
     device
-        .create_workspace_with_access(
+        .set_environment(
             "acme",
-            "box",
-            None,
-            vec![repository(format!("{files}/app.git"))],
-            vec![],
-            Default::default(),
-            WorkspaceAccess {
-                secrets: [("NPM_TOKEN".into(), "npm-work".into())].into(),
-                secret_files: [("~/.kube/config".into(), "kube".into())].into(),
-                ..Default::default()
+            Environment {
+                access: EnvironmentAccess {
+                    secrets: [("NPM_TOKEN".into(), "npm-work".into())].into(),
+                    secret_files: [("~/.kube/config".into(), "kube".into())].into(),
+                    ..Default::default()
+                },
+                ..environment(Some(format!(
+                    "git clone --quiet {files}/app.git\n\
+                     echo \"$NPM_TOKEN $(cat ~/.kube/config | wc -l)\" > startup-env\n"
+                )))
             },
         )
         .await
         .unwrap();
     device
-        .set_workspace_notes("acme", "NOTE FROM THE ORACLE")
+        .set_notes("acme", "/workspaces/app", "NOTE FROM THE ORACLE")
         .await
         .unwrap();
-    let first = |preset: &str, text: &str| NewCodespace {
-        workspace: "acme".into(),
-        preset: Some(preset.into()),
-        cpus: Some(1),
-        memory_mib: Some(512),
+    let first = |name: &str, preset: &str, text: &str| NewCodespace {
         first_message: Some(FirstMessage {
             text: text.into(),
             model: None,
         }),
-        ..Default::default()
+        ..new_codespace(name, preset)
     };
     let created = device
-        .create_codespace(first("work", "Hello from work"))
+        .create_codespace(first("work", "work", "Hello from work"))
         .await
         .unwrap();
     assert!(created.first_message);
@@ -1075,9 +1045,14 @@ async fn a_codespace_starts_its_first_turn_with_the_model_account_of_its_preset(
     })
     .await;
     assert_eq!(summaries.len(), 1);
-    assert_eq!(summaries[0].workspace, "acme");
+    assert_eq!(summaries[0].environment, "acme");
 
-    let home = env.codespaces.join(&created.instance).join("home");
+    let instance_dir = env.codespaces.join(&created.instance);
+    assert_eq!(
+        std::fs::read_to_string(instance_dir.join("workspaces/startup-env")).unwrap(),
+        "npm-token-1 3\n"
+    );
+    let home = instance_dir.join("home");
     let env_file = home.join(".local/share/loom/secrets.env");
     assert_eq!(
         std::fs::read_to_string(&env_file).unwrap(),
@@ -1144,7 +1119,7 @@ async fn a_codespace_starts_its_first_turn_with_the_model_account_of_its_preset(
     .await;
 
     let other = device
-        .create_codespace(first("personal", "Hello from personal"))
+        .create_codespace(first("personal", "personal", "Hello from personal"))
         .await
         .unwrap();
     let other_ready = wait_codespace(device, &other.id, |c| c.state == CodespaceState::Ready).await;
@@ -1187,26 +1162,19 @@ async fn a_codespace_starts_its_first_turn_with_the_model_account_of_its_preset(
     assert_eq!(bearer(&request), "Bearer access-personal-1");
 
     assert_eq!(
-        device.workspace_notes("acme").await.unwrap().text,
+        device.notes("acme", "/workspaces/app").await.unwrap().text,
         "NOTE FROM THE ORACLE",
         "a running codespace keeps its notes changes"
     );
 
     device
-        .create_workspace(
-            "isolated",
-            "box",
-            vec![repository(format!("{files}/app.git"))],
-        )
+        .set_environment("isolated", environment(None))
         .await
         .unwrap();
     let isolated = device
         .create_codespace(NewCodespace {
-            workspace: "isolated".into(),
-            preset: Some("work".into()),
-            cpus: Some(1),
-            memory_mib: Some(512),
-            ..Default::default()
+            environment: "isolated".into(),
+            ..new_codespace("isolated", "work")
         })
         .await
         .unwrap();
@@ -1220,19 +1188,11 @@ async fn a_codespace_starts_its_first_turn_with_the_model_account_of_its_preset(
     device.close_codespace(&isolated.id).await.unwrap();
 
     device
-        .update_workspace_with_access(
-            "acme",
-            None,
-            None,
-            None,
-            None,
-            None,
-            Some(WorkspaceAccess::default()),
-        )
+        .set_environment("acme", environment(None))
         .await
         .unwrap();
     wait_for(
-        "the agents did not remove the workspace secrets",
+        "the agents did not remove the environment secrets",
         async || {
             let vars_removed = [&env_file, &other_env]
                 .iter()
@@ -1246,7 +1206,7 @@ async fn a_codespace_starts_its_first_turn_with_the_model_account_of_its_preset(
     device.close_codespace(&created.id).await.unwrap();
     let closed = wait_codespace(device, &created.id, |c| c.state == CodespaceState::Closed).await;
     assert_eq!(
-        device.workspace_notes("acme").await.unwrap().text,
+        device.notes("acme", "/workspaces/app").await.unwrap().text,
         "NOTE FROM THE AGENT"
     );
     let archive = closed.archive.expect("a closed codespace has an archive");
@@ -1261,7 +1221,7 @@ async fn a_codespace_starts_its_first_turn_with_the_model_account_of_its_preset(
         archived[0].location,
         ArchivedLocation::Codespace {
             codespace: created.id.clone(),
-            branch: created.branch.clone(),
+            name: created.name.clone(),
         }
     );
     let resumed = other_agent
@@ -1325,18 +1285,15 @@ async fn a_device_updates_the_agent_of_a_codespace() {
     let env = start(&root).await;
     let (device, url, laptop) = (&env.device, &env.url, &env.laptop);
     device
-        .create_workspace("acme", "box", vec![repository(format!("{files}/app.git"))])
+        .set_environment(
+            "acme",
+            environment(Some(format!("git clone --quiet {files}/app.git"))),
+        )
         .await
         .unwrap();
     device.set_preset("dev", "{}").await.unwrap();
     let created = device
-        .create_codespace(NewCodespace {
-            workspace: "acme".into(),
-            preset: Some("dev".into()),
-            cpus: Some(1),
-            memory_mib: Some(512),
-            ..Default::default()
-        })
+        .create_codespace(new_codespace("main", "dev"))
         .await
         .unwrap();
     let ready = wait_codespace(device, &created.id, |c| c.state == CodespaceState::Ready).await;

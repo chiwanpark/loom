@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use loom_config::{ConfigDocument, WORKSPACE_ACCESS_SECTIONS};
-use loom_oracle_proto::WorkspaceAccess;
+use loom_oracle_proto::EnvironmentAccess;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use super::{Store, StoreError, StoreResult, to_i64, to_u64};
@@ -48,24 +48,24 @@ pub(super) fn move_preset_access(tx: &Transaction<'_>) -> StoreResult<()> {
     Ok(())
 }
 
-pub(super) fn workspace_access(conn: &Connection, id: i64) -> StoreResult<WorkspaceAccess> {
+pub(super) fn environment_access(conn: &Connection, id: i64) -> StoreResult<EnvironmentAccess> {
     let git_credentials = conn.prepare(
-        "SELECT c.name FROM workspace_git_credentials g JOIN git_credentials c ON c.id = g.credential
-         WHERE g.workspace = ?1 ORDER BY g.position",
+        "SELECT c.name FROM environment_git_credentials g JOIN git_credentials c ON c.id = g.credential
+         WHERE g.environment = ?1 ORDER BY g.position",
     )?.query_map([id], |r| r.get(0))?.collect::<Result<_, _>>()?;
     let bindings = |table, key| -> StoreResult<_> {
         Ok(conn
             .prepare(&format!(
                 "SELECT g.{key}, s.name FROM {table} g JOIN secrets s ON s.id = g.secret
-             WHERE g.workspace = ?1",
+             WHERE g.environment = ?1",
             ))?
             .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<Result<_, _>>()?)
     };
-    Ok(WorkspaceAccess {
+    Ok(EnvironmentAccess {
         git_credentials,
-        secrets: bindings("workspace_secrets", "variable")?,
-        secret_files: bindings("workspace_secret_files", "path")?,
+        secrets: bindings("environment_secrets", "variable")?,
+        secret_files: bindings("environment_secret_files", "path")?,
     })
 }
 
@@ -75,17 +75,17 @@ pub struct SecretBindings {
 }
 
 impl Store {
-    pub fn workspace_secret_bindings(&self, workspace: u64) -> StoreResult<SecretBindings> {
+    pub fn environment_secret_bindings(&self, environment: u64) -> StoreResult<SecretBindings> {
         let conn = self.conn();
-        let id = to_i64(workspace);
+        let id = to_i64(environment);
         let variables = conn
-            .prepare("SELECT variable, secret FROM workspace_secrets WHERE workspace = ?1")?
+            .prepare("SELECT variable, secret FROM environment_secrets WHERE environment = ?1")?
             .query_map([id], |r| Ok((r.get(0)?, to_u64(r.get(1)?))))?
             .collect::<Result<_, _>>()?;
         let files = conn
             .prepare(
-                "SELECT f.path, f.secret, s.name FROM workspace_secret_files f
-             JOIN secrets s ON s.id = f.secret WHERE f.workspace = ?1",
+                "SELECT f.path, f.secret, s.name FROM environment_secret_files f
+             JOIN secrets s ON s.id = f.secret WHERE f.environment = ?1",
             )?
             .query_map([id], |r| Ok((r.get(0)?, (to_u64(r.get(1)?), r.get(2)?))))?
             .collect::<Result<_, _>>()?;
@@ -93,13 +93,13 @@ impl Store {
     }
 }
 
-pub(super) fn put_workspace_access(
+pub(super) fn put_environment_access(
     tx: &Transaction<'_>,
     id: i64,
-    access: &WorkspaceAccess,
+    access: &EnvironmentAccess,
 ) -> StoreResult<()> {
     tx.execute(
-        "DELETE FROM workspace_git_credentials WHERE workspace = ?1",
+        "DELETE FROM environment_git_credentials WHERE environment = ?1",
         [id],
     )?;
     for (position, credential) in access.git_credentials.iter().enumerate() {
@@ -114,15 +114,15 @@ pub(super) fn put_workspace_access(
                 StoreError::Conflict(format!("no Git credential has the name {credential}"))
             })?;
         tx.execute(
-            "INSERT INTO workspace_git_credentials (workspace, position, credential) VALUES (?1, ?2, ?3)",
+            "INSERT INTO environment_git_credentials (environment, position, credential) VALUES (?1, ?2, ?3)",
             params![id, position as i64, credential_id],
         )?;
     }
     for (table, key, bindings) in [
-        ("workspace_secrets", "variable", &access.secrets),
-        ("workspace_secret_files", "path", &access.secret_files),
+        ("environment_secrets", "variable", &access.secrets),
+        ("environment_secret_files", "path", &access.secret_files),
     ] {
-        tx.execute(&format!("DELETE FROM {table} WHERE workspace = ?1"), [id])?;
+        tx.execute(&format!("DELETE FROM {table} WHERE environment = ?1"), [id])?;
         for (target, secret) in bindings {
             let secret_id: i64 = tx
                 .query_row("SELECT id FROM secrets WHERE name = ?1", [secret], |r| {
@@ -131,7 +131,7 @@ pub(super) fn put_workspace_access(
                 .optional()?
                 .ok_or_else(|| StoreError::Conflict(format!("no secret has the name {secret}")))?;
             tx.execute(
-                &format!("INSERT INTO {table} (workspace, {key}, secret) VALUES (?1, ?2, ?3)"),
+                &format!("INSERT INTO {table} (environment, {key}, secret) VALUES (?1, ?2, ?3)"),
                 params![id, target, secret_id],
             )?;
         }

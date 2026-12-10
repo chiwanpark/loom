@@ -65,7 +65,7 @@ pub struct VolumeInput {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WorkspaceVolume {
+pub struct EnvironmentVolume {
     pub volume: String,
     pub path: String,
     #[serde(default)]
@@ -105,6 +105,7 @@ const LOOM_DIRECTORIES: &[&str] = &[
     "/home/dev/.local/state/loom",
 ];
 pub const WORKSPACES_ROOT: &str = "/workspaces";
+pub const WORKTREES_ROOT: &str = "/workspaces/worktrees";
 
 pub fn nested(a: &str, b: &str) -> bool {
     let within = |inner: &str, outer: &str| {
@@ -115,13 +116,6 @@ pub fn nested(a: &str, b: &str) -> bool {
                 .is_some_and(|rest| rest.starts_with('/'))
     };
     within(a, b) || within(b, a)
-}
-
-pub fn clone_paths(directories: &[String]) -> Vec<String> {
-    directories
-        .iter()
-        .map(|directory| format!("{WORKSPACES_ROOT}/{directory}"))
-        .collect()
 }
 
 pub fn valid_absolute_path(path: &str) -> bool {
@@ -135,7 +129,7 @@ pub fn valid_absolute_path(path: &str) -> bool {
         && !path.split('/').any(|part| part == "." || part == "..")
 }
 
-pub fn check_mount_path(path: &str, clones: &[String]) -> Result<(), String> {
+pub fn check_mount_path(path: &str) -> Result<(), String> {
     if !valid_absolute_path(path) {
         return Err(format!(
             "{path:?} is not a mount path: use an absolute path with letters, digits, '.', '_', '-', and '/'"
@@ -150,8 +144,8 @@ pub fn check_mount_path(path: &str, clones: &[String]) -> Result<(), String> {
     if let Some(loom) = LOOM_DIRECTORIES.iter().find(|dir| nested(path, dir)) {
         return Err(format!("{path} hides or is in the Loom directory {loom}"));
     }
-    if let Some(clone) = clones.iter().find(|clone| nested(path, clone)) {
-        return Err(format!("{path} hides or is in the clone {clone}"));
+    if nested(path, WORKTREES_ROOT) {
+        return Err(format!("{path} hides or is in {WORKTREES_ROOT}"));
     }
     Ok(())
 }
@@ -161,11 +155,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mount_paths_keep_away_from_the_system_and_the_clones() {
-        let one = clone_paths(&["server".into()]);
-        assert_eq!(one, vec!["/workspaces/server".to_owned()]);
-        let two = clone_paths(&["server".into(), "client".into()]);
-        assert_eq!(two[1], "/workspaces/client");
+    fn mount_paths_keep_away_from_the_system_and_the_worktrees() {
         for good in [
             "/cache/build",
             "/workspaces/data",
@@ -175,13 +165,13 @@ mod tests {
             "/mnt/x",
             "/opt/tools",
         ] {
-            assert_eq!(check_mount_path(good, &two), Ok(()), "{good}");
+            assert_eq!(check_mount_path(good), Ok(()), "{good}");
         }
         for bad in [
             "/",
             "/workspaces",
-            "/workspaces/client",
-            "/workspaces/client/target",
+            "/workspaces/worktrees",
+            "/workspaces/worktrees/x",
             "/usr/local",
             "/var",
             "/home",
@@ -194,10 +184,8 @@ mod tests {
             "/a/",
             "/a b",
         ] {
-            assert!(check_mount_path(bad, &two).is_err(), "{bad}");
+            assert!(check_mount_path(bad).is_err(), "{bad}");
         }
-        assert_eq!(check_mount_path("/workspaces/acme", &one), Ok(()));
-        assert!(check_mount_path("/workspaces/server/x", &one).is_err());
     }
 
     #[test]

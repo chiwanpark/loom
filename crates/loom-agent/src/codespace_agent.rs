@@ -513,7 +513,7 @@ fn archived_info(session: ArchivedSession) -> ArchivedSessionInfo {
         updated_at: session.updated_at,
         location: ArchivedLocation::Codespace {
             codespace: session.codespace,
-            branch: session.branch,
+            name: session.name,
         },
     }
 }

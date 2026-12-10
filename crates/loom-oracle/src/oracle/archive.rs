@@ -498,7 +498,7 @@ impl Oracle {
             && row.archive.as_ref().is_some_and(|a| a.saved_at.is_some())
     }
 
-    fn workspace_archive(
+    fn environment_archive(
         &self,
         peer: u64,
         codespace: &str,
@@ -506,11 +506,11 @@ impl Oracle {
         let caller = self.codespace_of_peer(peer)?;
         let missing = || {
             not_found(format!(
-                "no closed codespace of this workspace has the ID {codespace}"
+                "no closed codespace of this environment has the ID {codespace}"
             ))
         };
         let row = self.store.codespace(codespace)?.ok_or_else(missing)?;
-        if row.workspace != caller.workspace || !Self::has_archive(&row) {
+        if row.environment != caller.environment || !Self::has_archive(&row) {
             return Err(missing());
         }
         let dir = self
@@ -523,7 +523,9 @@ impl Oracle {
         let caller = self.codespace_of_peer(peer)?;
         let mut sessions = Vec::new();
         for row in self.store.codespaces()? {
-            if row.workspace != caller.workspace || row.id == caller.id || !Self::has_archive(&row)
+            if row.environment != caller.environment
+                || row.id == caller.id
+                || !Self::has_archive(&row)
             {
                 continue;
             }
@@ -556,7 +558,7 @@ impl Oracle {
         session: &str,
         offset: u64,
     ) -> Result<ArchivedSessionPart, OracleError> {
-        let (_, row, dir) = self.workspace_archive(peer, codespace)?;
+        let (_, row, dir) = self.environment_archive(peer, codespace)?;
         let (stored, mut part) = read_part(&dir, session, offset)?.ok_or_else(|| {
             not_found(format!(
                 "the archive of {codespace} has no session {session}"
@@ -573,7 +575,7 @@ impl Oracle {
         session: &str,
         after: Option<u64>,
     ) -> Result<ArchivePage, OracleError> {
-        let (_, _, dir) = self.workspace_archive(peer, codespace)?;
+        let (_, _, dir) = self.environment_archive(peer, codespace)?;
         read_page(&dir, session, after)?.ok_or_else(|| {
             not_found(format!(
                 "the archive of {codespace} has no session {session}"
@@ -587,7 +589,7 @@ impl Oracle {
         codespace: &str,
         session: &str,
     ) -> Result<(), OracleError> {
-        let (caller, _, dir) = self.workspace_archive(peer, codespace)?;
+        let (caller, _, dir) = self.environment_archive(peer, codespace)?;
         if store_with(&dir, session)?.is_none() {
             return Err(not_found(format!(
                 "the archive of {codespace} has no session {session}"
@@ -610,7 +612,7 @@ impl Oracle {
 fn archived(row: &CodespaceRow, session: StoredSession) -> ArchivedSession {
     ArchivedSession {
         codespace: row.id.clone(),
-        branch: row.branch.clone(),
+        name: row.name.clone(),
         id: session.id,
         title: session.title,
         model: session.model,

@@ -13,8 +13,7 @@ use loom_client::oracle_proto::{Codespace, CodespaceState, Host, ssh_command};
 use loom_client::proto::{PushRepositories, SessionInfo};
 use loom_view_model::codespace_list::{self, Activity};
 use loom_view_model::codespaces::{
-    can_stop, directories, is_listed, is_starting, new_codespace_defaults, session_info, short_id,
-    title,
+    can_stop, is_listed, is_starting, session_info, short_id, title,
 };
 use loom_view_model::jobs::{JobsStop, stop_warning};
 
@@ -94,7 +93,7 @@ impl Workspace {
             };
             agents.push(AgentSummary {
                 instance,
-                workspace: Some(format!("{} · {}", codespace.workspace, codespace.branch).into()),
+                workspace: Some(codespace.title().into()),
                 pid: None,
             });
             let ssh = link
@@ -165,35 +164,13 @@ impl Workspace {
         }
     }
 
-    fn oracle_of(&self, conn: &AgentConnection) -> Option<Entity<OracleLink>> {
-        self.hosts
-            .iter()
-            .find(|h| h.entry.name() == conn.host.name())
-            .and_then(|h| h.oracle.clone())
-    }
-
-    pub(super) fn codespace_directories(
-        &self,
-        conn: &Entity<AgentConnection>,
-        cx: &App,
-    ) -> Vec<String> {
-        let read = conn.read(cx);
-        let Some(link) = self.oracle_of(read) else {
-            return Vec::new();
-        };
-        link.read(cx)
-            .codespace_of_agent(&read.info.instance.0)
-            .map(|c| directories(&c.repositories))
-            .unwrap_or_default()
-    }
-
     pub(super) fn on_new_codespace(
         &mut self,
         _: &super::NewCodespace,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.workspace_picker(window, cx);
+        self.oracle_picker(window, cx);
     }
 
     pub(super) fn on_oracle_settings(
@@ -277,7 +254,7 @@ impl Workspace {
         window.defer(cx, move |window, cx| focus.focus(window, cx));
     }
 
-    pub(super) fn workspace_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn oracle_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let links: Vec<Entity<OracleLink>> =
             self.hosts.iter().filter_map(|h| h.oracle.clone()).collect();
         if links.is_empty() {
@@ -288,41 +265,35 @@ impl Workspace {
             );
             return;
         }
+        if let [link] = links.as_slice() {
+            return self.new_codespace_dialog(link.clone(), None, window, cx);
+        }
         let this = cx.entity().downgrade();
-        let mut items = Vec::new();
-        for link in links {
-            let read = link.read(cx);
-            for workspace in &read.workspaces {
-                let name = workspace.name.clone();
-                let link = link.clone();
+        let items = links
+            .into_iter()
+            .map(|link| {
+                let read = link.read(cx);
+                let name = read.name().to_owned();
+                let count = read.environments().len();
                 let this = this.clone();
-                let repositories = directories(&workspace.repositories).join(", ");
-                items.push(
-                    PickerItem::new(name.clone(), move |window, cx| {
-                        let _ = this.update(cx, |ws, cx| {
-                            ws.new_codespace_dialog(link.clone(), &name, window, cx)
-                        });
-                    })
-                    .detail(format!("{} · {repositories}", read.name()))
-                    .hint(Some(workspace.host.clone())),
-                );
-            }
-        }
-        if items.is_empty() {
-            notify::info(
-                window,
-                cx,
-                "The oracles have no workspaces. Add one in the Workspaces page of the oracle settings.",
-            );
-            return;
-        }
-        open_picker("New codespace", "Choose a workspace", items, window, cx);
+                PickerItem::new(name, move |window, cx| {
+                    let _ = this.update(cx, |ws, cx| {
+                        ws.new_codespace_dialog(link.clone(), None, window, cx)
+                    });
+                })
+                .detail(format!(
+                    "{count} environment{}",
+                    if count == 1 { "" } else { "s" }
+                ))
+            })
+            .collect();
+        open_picker("New codespace", "Choose an oracle", items, window, cx);
     }
 
     pub(super) fn new_codespace_dialog(
         &mut self,
         link: Entity<OracleLink>,
-        workspace: &str,
+        environment: Option<&str>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -337,20 +308,34 @@ impl Workspace {
             return;
         };
         let read = link.read(cx);
-        let Some(found) = read
-            .workspaces
-            .iter()
-            .find(|w| w.name == workspace)
-            .cloned()
-        else {
+        let environments = read.environments().to_vec();
+        if environments.is_empty() {
+            notify::info(
+                window,
+                cx,
+                format!(
+                    "The oracle {oracle} has no environments. Add one in the Environments page of the oracle settings."
+                ),
+            );
             return;
-        };
+        }
+        let environment = environment
+            .filter(|name| environments.iter().any(|e| e.name == *name))
+            .map(str::to_owned)
+            .or_else(|| {
+                environments
+                    .iter()
+                    .find(|e| e.default)
+                    .map(|e| e.name.clone())
+            })
+            .or_else(|| environments.first().map(|e| e.name.clone()));
         let form = NewCodespaceForm {
             oracle: read.name().to_owned(),
-            host: read.hosts.iter().find(|h| h.name == found.host).cloned(),
-            defaults: new_codespace_defaults(&read.codespaces, &found),
+            environments,
+            environment,
             presets: read.presets.clone(),
-            workspace: found,
+            hosts: read.hosts.clone(),
+            codespaces: read.codespaces.clone(),
         };
         let backend = read.backend().clone();
         let this = cx.entity().downgrade();
@@ -383,15 +368,11 @@ impl Workspace {
         let task = read.backend().run(async move {
             client
                 .create_codespace_with_warnings(NewCodespace {
-                    workspace: request.workspace,
+                    environment: request.environment,
+                    name: request.name,
                     preset: Some(request.preset),
                     cpus: Some(request.cpus),
                     memory_mib: Some(request.memory_mib),
-                    base_branch: None,
-                    base_branches: request.base_branches,
-                    branch: None,
-                    branches: request.branches,
-                    skip_repositories: request.skip_repositories,
                     client_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
                     first_message: request.first_message,
                 })
@@ -819,9 +800,9 @@ impl Workspace {
             let status = match &oracle_status {
                 OracleStatus::Connecting => "connecting…".to_owned(),
                 OracleStatus::Connected => {
-                    let count = read.workspaces.len();
+                    let count = read.environments().len();
                     format!(
-                        "connected · {count} workspace{}",
+                        "connected · {count} environment{}",
                         if count == 1 { "" } else { "s" }
                     )
                 }

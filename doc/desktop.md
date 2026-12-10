@@ -56,7 +56,7 @@ The actions `loom::ToggleSessions`, `loom::ShowSessions`, and `loom::CloseSessio
 
 The Codespaces panel shows one row for each codespace of the paired oracles. A closed codespace does not show. Each row shows:
 
-- The workspace and the branch.
+- The environment and the name of the codespace, for example `server / login`.
 - The oracle, the host, the preset, the status, and the number of open sessions.
 - An icon for what the sessions do, in this order: **needs approval**, **working**, **completed**. Without one of these, the icon shows the status of the codespace.
 
@@ -112,11 +112,11 @@ Each code block in an answer has a copy button. It copies the code without the f
 1. Click **Resume** below the prompt box, run `/resume`, or run **session: resume** from the command palette.
 2. Select a session. You can type to find a session by its title.
 
-The list shows the archived sessions of the codespace, and the sessions of the closed codespaces of the same workspace, newest first. Each item shows when the session last changed and where it is. When you select a session of a closed codespace, the agent copies it with its conversation and tasks into the current codespace. The session then leaves the list. See [Session archive](oracle.md#session-archive).
+The list shows the archived sessions of the codespace, and the sessions of the closed codespaces of the same environment, newest first. Each item shows when the session last changed and where it is. When you select a session of a closed codespace, the agent copies it with its conversation and tasks into the current codespace. The session then leaves the list. See [Session archive](oracle.md#session-archive).
 
 ## Codespaces
 
-An oracle keeps workspaces, presets, and codespaces. Each session runs in a codespace. See [Oracle](oracle.md) and [Hosts and codespaces](host.md).
+An oracle keeps environments, presets, and codespaces. A codespace is a launched environment on the host of the environment. Each session runs in a codespace. See [Oracle](oracle.md) and [Hosts and codespaces](host.md).
 
 ### Add an oracle
 
@@ -141,15 +141,15 @@ The client then shows the oracle under **Oracles**, and its codespaces in the Co
 
 ### New codespace
 
-1. Click **+** in the header of the Codespaces tab, or press `ctrl-alt-n`, and select a workspace. If no agent is connected, `ctrl-n` also opens the list of workspaces.
-2. Select the preset. The dialog starts with the defaults of the workspace and shows them. For a value that the workspace does not set, it uses the value of the last codespace of the workspace. Each codespace needs a preset. The dialog shows the host of the workspace and the model accounts of the preset.
-3. Set the CPU limit and the memory limit, for example `4 GiB`.
-4. Under **Repositories**, select the repositories to clone. Each repository of the workspace has a check box, and all are selected at first. Clear the check box of a repository that the codespace does not need. Select one repository or more. The fields of a cleared repository are disabled.
-5. Optional: for each repository, type the **Base branch** and the **Branch**, for example `main` and `feature/login`. The agent makes the branch from the base branch. An empty **Base branch** uses the base branch of the workspace, or the default branch of the repository. An empty **Branch** uses `loom/<codespace>`. A repository of a Git provider that has no branches, such as a new empty repository, uses its base branch instead, and a notification tells you that the branch changed. See [Empty repositories](oracle.md#empty-repositories). Two open codespaces of a workspace cannot use the same branch in the same repository.
+1. Click **+** in the header of the Codespaces tab, or press `ctrl-alt-n`. If no agent is connected, `ctrl-n` also opens the dialog. When you paired more than one oracle, select the oracle.
+2. Select the environment. The default environment of the oracle is selected at first.
+3. Type the name of the codespace, for example `login`. The name has lowercase letters, digits, and dashes. Two open codespaces of an environment cannot have the same name. The codespace shows as `<environment> / <name>`.
+4. Select the preset. The dialog starts with the defaults of the environment and shows them. For a value that the environment does not set, it uses the value of the last codespace of the environment. Each codespace needs a preset. The dialog shows the host of the environment and the model accounts of the preset.
+5. Set the CPU limit and the memory limit, for example `4 GiB`.
 6. Optional: type the first message and select its model. The agent starts a session with this message when the codespace is ready.
 7. Click **Create**.
 
-A progress view shows the steps of the start. When the codespace is ready, click **Open**. The client shows the tabs of the codespace. If the codespace has no open session, the client starts a new session.
+A progress view shows the steps of the start. When the codespace is ready, click **Open**. The client shows the tabs of the codespace. If the codespace has no open session, the client starts a new session. The codespace does not clone repositories. The startup script of the environment can clone them. See [Startup script](host.md#startup-script).
 
 ### Codespace menu
 
@@ -162,7 +162,7 @@ The **…** button of a codespace opens its menu:
 - **Resume codespace…** starts a stopped codespace again and shows the start progress. A click on a stopped codespace also does this.
 - **Close codespace…** shows the close guard. For each repository with unsaved work, select **Push** or **Discard**. A push of changed files needs a commit message. The client pushes the selected repositories and then tells the oracle to close the codespace. If a push fails, the codespace stays open.
 
-In a codespace with more than one repository, the **Changes** panel shows the changes of each repository under its directory name.
+When `/workspaces` has more than one repository, the **Changes** panel shows the changes of each repository under its directory name.
 
 The model picker shows the account name of each model provider.
 
@@ -178,13 +178,12 @@ You do all configuration of an oracle in the desktop client. Click the gear butt
 | --- | --- |
 | Devices | The paired devices. **Add device…** shows a pairing link and a QR code. You can rename and revoke a device, and cancel an open link. |
 | Hosts | One card for each host. The card shows the status, the number of codespaces, a short report, and only the problems from `loom-host check`. **Add host…** shows a join link. **Check** runs the check again. **Update…** shows when a host has an earlier version than the client, and updates `loom-host`. The arrow button shows the details: the full report, the limits, the SSH destination, the CA certificates and Docker mirrors, all check results, and the volumes of the host with **New volume…**, **Delete…**, and their sizes. The **⋯** menu has **Check with Docker**, **Environment…**, **SSH destination…**, **Limits…**, and **Remove host…**. **Limits…** sets the maximum codespaces, the maximum running codespaces, the idle stop, and the retention of a host. See [Codespace limits](oracle.md#codespace-limits). |
-| Environments | Named environments with a base image, features, setup script, and environment variables. **New environment…** and **Edit…** set the base image, the variables, the features, and the setup script. **Make default** makes an environment the default environment, and **Clear default** clears it. Workspaces without an environment use the default environment. **Prebuild…** builds the image on a connected host before you launch a codespace. Below the environments, **Features** shows the features that environments can share, such as the installation of a tool. **New feature…** and **Edit…** set the name, the variables, and the setup script of a feature. See [Features](host.md#features). |
-| Git providers | The URLs, the Git name and email, and the route of each provider. The Git credentials of each provider with their scope, login, expiry date, and the workspaces that use them. You can check a token and replace it. The page shows a warning for a token that expires in 14 days or less. |
+| Environments | The environments of the oracle. Each environment has a host, an image, a startup script, volumes, access, and defaults. **New environment…** and **Edit** open the editor. Select the host. Under **Image**, set the base image, the environment variables, the features, and the setup script. Under **Startup script**, type the script that the agent runs once in each new codespace, for example to clone repositories. See [Startup script](host.md#startup-script). Under **Volumes**, add the volumes of the host with their paths. Under **Access**, select at most one Git credential for each Git provider, and add the secret variables and the secret files with **Add…**. See [Environment access](oracle.md#environment-access). Under **Defaults**, select the default preset and type the default CPUs and memory of new codespaces. When you save an environment, a notification shows the warnings of the oracle. The oracle refuses a change of the host while the environment has open codespaces. **Make default** makes an environment the first choice of the new codespace dialog, and **Clear default** clears it. **Prebuild** builds the image on the host before you launch a codespace. **Delete…** deletes the environment, its closed codespaces, and its notes. Below the environments, **Features** shows the features that environments can share, such as the installation of a tool. **New feature…** and **Edit…** set the name, the variables, and the setup script of a feature. See [Features](host.md#features). |
+| Git providers | The URLs, the Git name and email, and the route of each provider. The Git credentials of each provider with their scope, login, expiry date, and the environments that use them. You can check a token and replace it. The page shows a warning for a token that expires in 14 days or less. |
 | Models | The model accounts with their provider, kind, email, and organization. **Add account…** signs in with the browser or a device code, or adds an API key. The client catches the redirect of the browser when the provider uses a local URL. Otherwise, paste the code or the URL. |
-| Secrets | The names of the secrets, and the workspaces, variables, and files that use each secret. You can set, replace, and delete a value. You cannot read a value. A value is one line in **Value**, or the content of a file in **File content**. **Add from file…** reads a file on this computer, for example `~/.kube/config`, as the value of a new secret. |
+| Secrets | The names of the secrets, and the environments, variables, and files that use each secret. You can set, replace, and delete a value. You cannot read a value. A value is one line in **Value**, or the content of a file in **File content**. **Add from file…** reads a file on this computer, for example `~/.kube/config`, as the value of a new secret. |
 | Skills | The skills of the oracle with their description, size, and the presets that select them. **New skill…** makes a skill with a `SKILL.md` template. **Import folder…** reads a skill directory on this computer. **Edit** opens the skill editor. See [Skill editor](#skill-editor). **Duplicate…** copies a skill with a new name. |
 | Presets | The presets and the model accounts that each names. **Edit** opens `agent.yaml` and `AGENTS.md`, and shows the skills of the oracle. `AGENTS.md` opens in a text editor. `agent.yaml` opens in a form. **Form** and **YAML** select the form or the text editor. See [Preset form](#preset-form). Select the skills of the preset below the editor. **Import from this computer…** reads `agent.yaml`, `AGENTS.md`, and the skills in `~/.config/loom`, and removes the sections that a preset cannot set, such as `skills.paths` and `git.credentials`. The preset selects the skills; the oracle gets the skills that it does not have when you save the preset. **Duplicate…** copies a preset with a new name. |
-| Workspaces | The repositories, the volumes, the host, the environment, the defaults, and the access of each workspace. **New workspace…** opens the repository search of a Git provider. When you select a repository, the name of the workspace comes from it, and its base branch is the default branch of the repository. To use a different base branch, click **Edit…** on the repository and type the branch before you save. An empty base branch becomes the default branch of the repository when you save the workspace. See [Git providers](oracle.md#git-providers). Add more repositories and volumes of the selected host, select the host and environment, and click **Create**. **Edit** changes the host, the environment, the repositories, the volumes, the defaults, and the access. Under **Defaults**, select the default preset and type the default CPUs and memory of new codespaces. Under **Access**, select the Git credentials, and add the secret variables and the secret files with **Add…**. See [Workspace access](oracle.md#workspace-access). When you save a workspace, a notification shows the warnings of the oracle. |
 | Audit log | The changes that devices, hosts, and the oracle made, newest first. **Show older entries** loads more. |
 
 - The oracle validates each change when you save it. If it refuses the change, the form or a notification shows the reason.
@@ -197,7 +196,7 @@ The form shows the settings of `agent.yaml` in groups, such as **Model**, **Poli
 
 - An empty field uses the default value. The field shows the default value or an example in gray.
 - When you set a value that is equal to the default, the form removes the setting from the file.
-- **Model accounts** shows the model accounts of the oracle. Select them in the list. The form has no Git credentials and secrets. Set them in the access of the workspace. See [Workspace access](oracle.md#workspace-access).
+- **Model accounts** shows the model accounts of the oracle. Select them in the list. The form has no Git credentials and secrets. Set them in the access of the environment. See [Environment access](oracle.md#environment-access).
 - **Rules** of the policy show each rule. You can add, edit, move, and remove rules.
 - Lists have one item on each line. Variables, headers, and attributes have one `name=value` pair on each line.
 - The form and the text editor change the same file. When you change a value in the form, the form writes the file again. The file then has no comments.
