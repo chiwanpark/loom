@@ -64,9 +64,7 @@ sealed interface Screen {
 
     data class License(val key: String) : Screen
 
-    data class NewCodespace(override val host: String, val workspace: String) : Screen, OracleScreen
-
-    data class NewWorkspace(override val host: String) : Screen, OracleScreen
+    data class NewCodespace(override val host: String, val environment: String) : Screen, OracleScreen
 
     data class CodespaceProgress(
         override val host: String,

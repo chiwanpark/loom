@@ -16,8 +16,8 @@ class HomeInboxTest {
         instance: String? = "agent",
     ) = CodespaceSession(
         codespace = "cs",
-        workspace = "loom",
-        branch = "main",
+        environment = "loom",
+        name = "main",
         instance = instance,
         session = SessionSummary(id, id, null, Reasoning.MEDIUM, status, archived, 0u),
         updatedAt = updatedAt,

@@ -6,10 +6,10 @@ use loom_crypto::decode_key;
 use loom_oracle_proto::{
     AgentAddress, Bootstrap, Bundle, CONNECTION_RELAY, CONNECTION_SSH, Codespace, CodespaceResult,
     CodespaceState, CreateInstance, DEFAULT_CPUS, DEFAULT_MEMORY_MIB, DeviceKey, Environment,
-    ErrorCode, Event, FirstMessage, Host, HostCall, HostChecks, HostEnvironment, HostReport,
+    EnvironmentAccess, EnvironmentDefaults, EnvironmentResult, EnvironmentVolume, ErrorCode, Event,
+    FirstMessage, Host, HostCall, HostChecks, HostEnvironment, HostReport, Image,
     InstanceEnvironment, InstanceReport, NamedEnvironment, OracleError, PrebuildImage,
-    PrebuildResult, Reply, Repository, Role, ServerMessage, VolumeKind, VolumeUsage, VolumeUsages,
-    Workspace, WorkspaceAccess, WorkspaceDefaults, WorkspaceResult, WorkspaceVolume, valid_name,
+    PrebuildResult, Reply, Role, ServerMessage, VolumeKind, VolumeUsage, VolumeUsages, valid_name,
     valid_ssh_destination,
 };
 use loom_proto::relay::HostId;
@@ -17,19 +17,15 @@ use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
 use super::{Oracle, bad_request, not_found, pairing_link};
-use crate::store::{CodespaceRow, HostRow, PresetRow, WorkspaceRow, now_unix};
+use crate::store::{CodespaceRow, EnvironmentRow, HostRow, PresetRow, now_unix};
 
 #[derive(Debug, Clone, Default)]
 pub struct NewCodespaceArgs {
-    pub workspace: String,
+    pub environment: String,
+    pub name: String,
     pub preset: Option<String>,
     pub cpus: Option<u32>,
     pub memory_mib: Option<u64>,
-    pub base_branch: Option<String>,
-    pub base_branches: BTreeMap<String, String>,
-    pub branch: Option<String>,
-    pub branches: BTreeMap<String, String>,
-    pub skip_repositories: Vec<String>,
     pub client_version: Option<String>,
     pub first_message: Option<FirstMessage>,
 }
@@ -83,20 +79,6 @@ fn new_codespace_id() -> String {
         .collect()
 }
 
-pub fn valid_branch(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 200
-        && !name.starts_with(['-', '/', '.'])
-        && !name.ends_with(['/', '.'])
-        && !name.ends_with(".lock")
-        && !name.contains("..")
-        && !name.contains("//")
-        && !name.contains("@{")
-        && name
-            .chars()
-            .all(|c| c.is_ascii_graphic() && !matches!(c, '~' | '^' | ':' | '?' | '*' | '[' | '\\'))
-}
-
 fn valid_url(url: &str) -> bool {
     (url.starts_with("https://") || url.starts_with("http://"))
         && url.len() <= 500
@@ -113,7 +95,7 @@ fn valid_variable(name: &str) -> bool {
         && name.len() <= 128
 }
 
-pub fn validate_environment(environment: &Environment) -> Result<(), OracleError> {
+pub fn validate_image(environment: &Image) -> Result<(), OracleError> {
     if let Some(image) = &environment.base_image
         && (image.is_empty() || image.len() > 200 || !image.chars().all(|c| c.is_ascii_graphic()))
     {
@@ -206,32 +188,17 @@ fn check_limits(
     Ok(())
 }
 
-fn workspace(row: &WorkspaceRow) -> Workspace {
-    Workspace {
-        name: row.name.clone(),
-        host: row.host_name.clone(),
-        environment: row.environment_name.clone(),
-        repositories: row.repositories.clone(),
-        volumes: row.volumes.clone(),
-        defaults: row.defaults.clone(),
-        access: row.access.clone(),
-        created_at: row.created_at,
-    }
-}
-
 pub(super) fn codespace(row: &CodespaceRow) -> Codespace {
     Codespace {
         id: row.id.clone(),
-        workspace: row.workspace_name.clone(),
+        name: row.name.clone(),
+        environment: row.environment_name.clone(),
         host: row.host_name.clone(),
         preset: row.preset_name.clone(),
         state: row.state,
         cpus: row.cpus,
         memory_mib: row.memory_mib,
         instance: row.instance.clone(),
-        branch: row.branch.clone(),
-        base_branch: row.base_branch.clone(),
-        repositories: row.repositories.clone(),
         agent: row.agent.clone(),
         step: row.step.clone(),
         error: row.error.clone(),
@@ -435,33 +402,159 @@ impl Oracle {
             .collect())
     }
 
-    pub fn set_environment(
+    fn environment_row(&self, name: &str) -> Result<EnvironmentRow, OracleError> {
+        self.store
+            .environment_by_name(name)?
+            .ok_or_else(|| not_found(format!("no environment has the name {name}")))
+    }
+
+    fn check_defaults(
         &self,
+        host: &HostRow,
+        defaults: &EnvironmentDefaults,
+    ) -> Result<(), OracleError> {
+        if let Some(preset) = &defaults.preset {
+            self.preset_by_name(preset)?;
+        }
+        check_limits(host, defaults.cpus, defaults.memory_mib)
+            .map_err(|err| bad_request(format!("the default of the environment: {}", err.message)))
+    }
+
+    fn check_access(
+        &self,
+        name: &str,
+        access: &EnvironmentAccess,
+    ) -> Result<Vec<String>, OracleError> {
+        let credentials = self.resolve_environment_credentials(name, &access.git_credentials)?;
+        for variable in access.secrets.keys() {
+            if !loom_config::valid_variable_name(variable) {
+                return Err(bad_request(format!(
+                    "{variable:?} is not an environment variable name"
+                )));
+            }
+        }
+        for path in access.secret_files.keys() {
+            if !loom_config::valid_secret_file_path(path) {
+                return Err(bad_request(format!(
+                    "{path:?} is not a valid secret file path"
+                )));
+            }
+        }
+        for name in access.secrets.values().chain(access.secret_files.values()) {
+            if self.store.secret_by_name(name)?.is_none() {
+                return Err(bad_request(format!("no secret has the name {name:?}")));
+            }
+        }
+        self.credential_warnings(&credentials)
+    }
+
+    async fn check_host(
+        &self,
+        host: &HostRow,
+        access: &EnvironmentAccess,
+        volumes: &[EnvironmentVolume],
+        required: bool,
+    ) -> Result<(), OracleError> {
+        let (id, name) = (host.peer.id, &host.peer.label);
+        let providers = self.credential_providers(&access.git_credentials)?;
+        self.check_reach(id, name, &providers, required).await?;
+        self.check_volumes(id, name, volumes, required).await
+    }
+
+    pub async fn set_environment(
+        self: &Arc<Self>,
         name: &str,
         environment: &Environment,
         by: Option<u64>,
-    ) -> Result<NamedEnvironment, OracleError> {
+    ) -> Result<EnvironmentResult, OracleError> {
+        let _environment_guard = self.environment_lock.lock().await;
         if !valid_name(name) {
             return Err(bad_request(format!(
                 "{name:?} is not an environment name: use 1 to 40 lowercase letters, digits, and '-', and start with a letter"
             )));
         }
-        validate_environment(environment)?;
-        self.compose_environment(environment)?;
-        let row = self.store.set_environment(name, environment)?;
+        validate_image(&environment.image)?;
+        self.compose_image(&environment.image)?;
+        if environment
+            .startup_script
+            .as_ref()
+            .is_some_and(|script| script.len() > MAX_SCRIPT)
+        {
+            return Err(bad_request(format!(
+                "the startup script is longer than {MAX_SCRIPT} bytes"
+            )));
+        }
+        if environment.host.is_empty() {
+            return Err(bad_request("select the host of the environment"));
+        }
+        let host = self.host_by_name(&environment.host)?;
+        let current = self.store.environment_by_name(name)?;
+        if let Some(current) = &current
+            && current.host != host.peer.id
+        {
+            let open: Vec<String> = self
+                .store
+                .codespaces()?
+                .into_iter()
+                .filter(|c| c.environment == current.id && c.state != CodespaceState::Closed)
+                .map(|c| c.name)
+                .collect();
+            if !open.is_empty() {
+                return Err(conflict(format!(
+                    "close the codespaces {} before you move the environment {name} to the host {}",
+                    open.join(", "),
+                    host.peer.label
+                )));
+            }
+        }
+        let volumes = self.resolve_volumes(host.peer.id, &host.peer.label, &environment.volumes)?;
+        self.check_defaults(&host, &environment.defaults)?;
+        let warnings = self.check_access(name, &environment.access)?;
+        self.check_host(&host, &environment.access, &volumes, false)
+            .await?;
+        let input = Environment {
+            volumes,
+            startup_script: environment
+                .startup_script
+                .clone()
+                .filter(|script| !script.trim().is_empty()),
+            ..environment.clone()
+        };
+        let row = self.store.set_environment(name, host.peer.id, &input)?;
         self.audit(by, "environment_set", &format!("environment {name}"));
         let env = NamedEnvironment::from(&row);
         self.emit(Event::EnvironmentChanged {
             environment: env.clone(),
         });
-        Ok(env)
+        if let Some(current) = &current {
+            if row.access.git_credentials != current.access.git_credentials {
+                self.emit(Event::GitChanged {
+                    environments: vec![name.to_owned()],
+                });
+            }
+            if row.access.secrets != current.access.secrets
+                || row.access.secret_files != current.access.secret_files
+            {
+                self.emit(Event::ConfigChanged {
+                    presets: Vec::new(),
+                    environments: vec![name.to_owned()],
+                });
+            }
+        }
+        Ok(EnvironmentResult {
+            environment: env,
+            warnings,
+        })
     }
 
-    pub fn delete_environment(&self, name: &str, by: Option<u64>) -> Result<(), OracleError> {
+    pub async fn delete_environment(&self, name: &str, by: Option<u64>) -> Result<(), OracleError> {
+        let _environment_guard = self.environment_lock.lock().await;
+        let closed = self.closed_codespaces(|c| c.environment_name == name)?;
         if !self.store.delete_environment(name)? {
             return Err(not_found(format!("no environment has the name {name}")));
         }
         self.audit(by, "environment_deleted", &format!("environment {name}"));
+        self.codespaces_removed(closed);
         self.emit(Event::EnvironmentRemoved {
             name: name.to_owned(),
         });
@@ -499,68 +592,25 @@ impl Oracle {
         Ok(after)
     }
 
-    fn default_environment(&self) -> Result<Environment, OracleError> {
-        match self.store.default_environment()? {
-            Some(row) => self.compose_environment(&row.environment),
-            None => Ok(Environment::default()),
-        }
-    }
-
     fn instance_environment(
         &self,
         host: &HostRow,
-        name: Option<&str>,
+        image: &Image,
     ) -> Result<InstanceEnvironment, OracleError> {
-        let environment = match name {
-            Some(name) => {
-                let environment = self
-                    .store
-                    .environment_by_name(name)?
-                    .ok_or_else(|| not_found(format!("no environment has the name {name}")))?
-                    .environment;
-                self.compose_environment(&environment)?
-            }
-            None => self.default_environment()?,
-        };
         Ok(InstanceEnvironment {
-            environment,
+            environment: self.compose_image(image)?,
             ca_certificates: host.environment.ca_certificates.clone(),
             docker: host.environment.docker.clone(),
         })
     }
 
     fn keep_environments(&self, host: &HostRow) -> Result<Vec<InstanceEnvironment>, OracleError> {
-        let envs = self.store.environments()?;
-        let mut keep = Vec::new();
-        let mut names = std::collections::BTreeSet::new();
-        let mut has_default = false;
-        for ws in self.store.workspaces()? {
-            if ws.host != host.peer.id {
-                continue;
-            }
-            match ws.environment_name {
-                Some(name) => {
-                    names.insert(name);
-                }
-                None => has_default = true,
-            }
-        }
-        if has_default && let Ok(environment) = self.default_environment() {
-            keep.push(InstanceEnvironment {
-                environment,
-                ca_certificates: host.environment.ca_certificates.clone(),
-                docker: host.environment.docker.clone(),
-            });
-        }
-        for row in envs {
-            if names.contains(&row.name)
-                && let Ok(environment) = self.compose_environment(&row.environment)
+        let mut keep: Vec<InstanceEnvironment> = Vec::new();
+        for row in self.store.host_environments(host.peer.id)? {
+            if let Ok(environment) = self.instance_environment(host, &row.image)
+                && !keep.contains(&environment)
             {
-                keep.push(InstanceEnvironment {
-                    environment,
-                    ca_certificates: host.environment.ca_certificates.clone(),
-                    docker: host.environment.docker.clone(),
-                });
+                keep.push(environment);
             }
         }
         Ok(keep)
@@ -568,12 +618,12 @@ impl Oracle {
 
     pub async fn prebuild_environment(
         &self,
-        host_name: &str,
-        environment_name: Option<&str>,
+        name: &str,
         by: Option<u64>,
     ) -> Result<PrebuildResult, OracleError> {
-        let host = self.host_by_name(host_name)?;
-        let environment = self.instance_environment(&host, environment_name)?;
+        let row = self.environment_row(name)?;
+        let host = self.host_by_name(&row.host_name)?;
+        let environment = self.instance_environment(&host, &row.image)?;
         let keep_environments = self.keep_environments(&host)?;
         let value = self
             .call_host(
@@ -591,11 +641,10 @@ impl Oracle {
                 format!("the host sent a malformed prebuild result: {err}"),
             )
         })?;
-        let what = environment_name.unwrap_or("default");
         self.audit(
             by,
             "environment_prebuilt",
-            &format!("environment {what} on {host_name}"),
+            &format!("environment {name} on {}", row.host_name),
         );
         Ok(result)
     }
@@ -684,284 +733,20 @@ impl Oracle {
         Ok(VolumeUsages { volumes: usages })
     }
 
-    pub fn workspaces(&self) -> Result<Vec<Workspace>, OracleError> {
-        Ok(self.store.workspaces()?.iter().map(workspace).collect())
-    }
-
-    async fn check_host(
-        &self,
-        host: &HostRow,
-        repositories: &[Repository],
-        volumes: &[WorkspaceVolume],
-        required: bool,
-    ) -> Result<(), OracleError> {
-        let (id, name) = (host.peer.id, &host.peer.label);
-        self.check_reach(id, name, repositories, required).await?;
-        self.check_volumes(id, name, volumes, required).await
-    }
-
     pub(super) fn chosen_preset(
         &self,
-        workspace: &WorkspaceRow,
+        environment: &EnvironmentRow,
         preset: Option<String>,
     ) -> Result<PresetRow, OracleError> {
         let name = preset
-            .or_else(|| workspace.defaults.preset.clone())
+            .or_else(|| environment.defaults.preset.clone())
             .ok_or_else(|| {
                 bad_request(format!(
-                    "select a preset: the workspace {} has no default preset",
-                    workspace.name
+                    "select a preset: the environment {} has no default preset",
+                    environment.name
                 ))
             })?;
         self.preset_by_name(&name)
-    }
-
-    fn check_defaults(
-        &self,
-        host: &HostRow,
-        defaults: &WorkspaceDefaults,
-    ) -> Result<(), OracleError> {
-        if let Some(preset) = &defaults.preset {
-            self.preset_by_name(preset)?;
-        }
-        check_limits(host, defaults.cpus, defaults.memory_mib)
-            .map_err(|err| bad_request(format!("the default of the workspace: {}", err.message)))
-    }
-
-    fn check_access(
-        &self,
-        name: &str,
-        repositories: &[Repository],
-        access: &WorkspaceAccess,
-    ) -> Result<Vec<String>, OracleError> {
-        let credentials = self.resolve_workspace_credentials(name, &access.git_credentials)?;
-        for variable in access.secrets.keys() {
-            if !loom_config::valid_variable_name(variable) {
-                return Err(bad_request(format!(
-                    "{variable:?} is not an environment variable name"
-                )));
-            }
-        }
-        for path in access.secret_files.keys() {
-            if !loom_config::valid_secret_file_path(path) {
-                return Err(bad_request(format!(
-                    "{path:?} is not a valid secret file path"
-                )));
-            }
-        }
-        for name in access.secrets.values().chain(access.secret_files.values()) {
-            if self.store.secret_by_name(name)?.is_none() {
-                return Err(bad_request(format!("no secret has the name {name:?}")));
-            }
-        }
-        self.credential_warnings(name, repositories, &credentials)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub async fn create_workspace(
-        self: &Arc<Self>,
-        name: &str,
-        host: &str,
-        environment: Option<&str>,
-        repositories: &[Repository],
-        volumes: &[WorkspaceVolume],
-        defaults: &WorkspaceDefaults,
-        by: Option<u64>,
-    ) -> Result<Workspace, OracleError> {
-        Ok(self
-            .create_workspace_with_access(
-                name,
-                host,
-                environment,
-                repositories,
-                volumes,
-                defaults,
-                &WorkspaceAccess::default(),
-                by,
-            )
-            .await?
-            .workspace)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub async fn create_workspace_with_access(
-        self: &Arc<Self>,
-        name: &str,
-        host: &str,
-        environment: Option<&str>,
-        repositories: &[Repository],
-        volumes: &[WorkspaceVolume],
-        defaults: &WorkspaceDefaults,
-        access: &WorkspaceAccess,
-        by: Option<u64>,
-    ) -> Result<WorkspaceResult, OracleError> {
-        let _workspace_guard = self.workspace_lock.lock().await;
-        if !valid_name(name) {
-            return Err(bad_request(format!(
-                "{name:?} is not a workspace name: use 1 to 40 lowercase letters, digits, and '-', and start with a letter"
-            )));
-        }
-        if self.store.workspace_by_name(name)?.is_some() {
-            return Err(conflict(format!("a workspace has the name {name} already")));
-        }
-        let host = self.host_by_name(host)?;
-        if let Some(env) = environment
-            && self.store.environment_by_name(env)?.is_none()
-        {
-            return Err(not_found(format!("no environment has the name {env}")));
-        }
-        let repositories = self.resolve_repositories(repositories)?;
-        let volumes =
-            self.resolve_volumes(host.peer.id, &host.peer.label, &repositories, volumes)?;
-        self.check_defaults(&host, defaults)?;
-        let mut warnings = self.check_access(name, &repositories, access)?;
-        self.check_host(&host, &repositories, &volumes, false)
-            .await?;
-        let repositories = self
-            .with_default_branches(repositories, &mut warnings)
-            .await?;
-        let row = self.store.create_workspace_in(
-            name,
-            host.peer.id,
-            environment,
-            &repositories,
-            &volumes,
-            defaults,
-            access,
-        )?;
-        self.audit(by, "workspace_created", &format!("workspace {name}"));
-        let workspace = workspace(&row);
-        self.emit(Event::WorkspaceChanged {
-            workspace: workspace.clone(),
-        });
-        Ok(WorkspaceResult {
-            workspace,
-            warnings,
-        })
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub async fn update_workspace(
-        self: &Arc<Self>,
-        name: &str,
-        host: Option<&str>,
-        environment: Option<Option<&str>>,
-        repositories: Option<&[Repository]>,
-        volumes: Option<&[WorkspaceVolume]>,
-        defaults: Option<&WorkspaceDefaults>,
-        by: Option<u64>,
-    ) -> Result<Workspace, OracleError> {
-        Ok(self
-            .update_workspace_with_access(
-                name,
-                host,
-                environment,
-                repositories,
-                volumes,
-                defaults,
-                None,
-                by,
-            )
-            .await?
-            .workspace)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub async fn update_workspace_with_access(
-        self: &Arc<Self>,
-        name: &str,
-        host: Option<&str>,
-        environment: Option<Option<&str>>,
-        repositories: Option<&[Repository]>,
-        volumes: Option<&[WorkspaceVolume]>,
-        defaults: Option<&WorkspaceDefaults>,
-        access: Option<&WorkspaceAccess>,
-        by: Option<u64>,
-    ) -> Result<WorkspaceResult, OracleError> {
-        let _workspace_guard = self.workspace_lock.lock().await;
-        let current = self
-            .store
-            .workspace_by_name(name)?
-            .ok_or_else(|| not_found(format!("no workspace has the name {name}")))?;
-        let repositories = match repositories {
-            Some(repositories) => Some(self.resolve_repositories(repositories)?),
-            None => None,
-        };
-        let checked = repositories.as_ref().unwrap_or(&current.repositories);
-        let host = match host {
-            Some(host) => self.host_by_name(host)?,
-            None => self
-                .store
-                .host(current.host)?
-                .ok_or_else(|| not_found("the host of the workspace is gone"))?,
-        };
-        if let Some(Some(env)) = environment
-            && self.store.environment_by_name(env)?.is_none()
-        {
-            return Err(not_found(format!("no environment has the name {env}")));
-        }
-        let mounts = volumes.unwrap_or(&current.volumes);
-        let mounts = self.resolve_volumes(host.peer.id, &host.peer.label, checked, mounts)?;
-        if defaults.is_some() || host.peer.id != current.host {
-            self.check_defaults(&host, defaults.unwrap_or(&current.defaults))?;
-        }
-        let mut warnings = self.check_access(name, checked, access.unwrap_or(&current.access))?;
-        self.check_host(&host, checked, &mounts, false).await?;
-        let repositories = match repositories {
-            Some(repositories) => Some(
-                self.with_default_branches(repositories, &mut warnings)
-                    .await?,
-            ),
-            None => None,
-        };
-        let row = self
-            .store
-            .update_workspace_in(
-                name,
-                Some(host.peer.id),
-                environment,
-                repositories.as_deref(),
-                volumes.is_some().then_some(mounts.as_slice()),
-                defaults,
-                access,
-            )?
-            .ok_or_else(|| not_found(format!("no workspace has the name {name}")))?;
-        self.audit(by, "workspace_changed", &format!("workspace {name}"));
-        let workspace = workspace(&row);
-        self.emit(Event::WorkspaceChanged {
-            workspace: workspace.clone(),
-        });
-        if workspace.access.git_credentials != current.access.git_credentials {
-            self.emit(Event::GitChanged {
-                workspaces: vec![name.to_owned()],
-            });
-        }
-        if workspace.access.secrets != current.access.secrets
-            || workspace.access.secret_files != current.access.secret_files
-        {
-            self.emit(Event::ConfigChanged {
-                presets: Vec::new(),
-                workspaces: vec![name.to_owned()],
-            });
-        }
-        Ok(WorkspaceResult {
-            workspace,
-            warnings,
-        })
-    }
-
-    pub async fn delete_workspace(&self, name: &str, by: Option<u64>) -> Result<(), OracleError> {
-        let _workspace_guard = self.workspace_lock.lock().await;
-        let closed = self.closed_codespaces(|c| c.workspace_name == name)?;
-        if !self.store.delete_workspace(name)? {
-            return Err(not_found(format!("no workspace has the name {name}")));
-        }
-        self.audit(by, "workspace_deleted", &format!("workspace {name}"));
-        self.codespaces_removed(closed);
-        self.emit(Event::WorkspaceRemoved {
-            name: name.to_owned(),
-        });
-        Ok(())
     }
 
     fn closed_codespaces(
@@ -1035,32 +820,30 @@ impl Oracle {
         by: Option<u64>,
     ) -> Result<CodespaceResult, OracleError> {
         let NewCodespaceArgs {
-            workspace,
+            environment,
+            name: codespace_name,
             preset,
             cpus,
             memory_mib,
-            base_branch,
-            base_branches,
-            branch,
-            branches,
-            skip_repositories,
             client_version,
             first_message,
         } = args;
-        let _workspace_guard = self.workspace_lock.lock().await;
-        let workspace = self
-            .store
-            .workspace_by_name(&workspace)?
-            .ok_or_else(|| not_found(format!("no workspace has the name {workspace}")))?;
-        let preset = self.chosen_preset(&workspace, preset)?;
+        let _environment_guard = self.environment_lock.lock().await;
+        if !valid_name(&codespace_name) {
+            return Err(bad_request(format!(
+                "{codespace_name:?} is not a codespace name: use 1 to 40 lowercase letters, digits, and '-', and start with a letter"
+            )));
+        }
+        let environment = self.environment_row(&environment)?;
+        let preset = self.chosen_preset(&environment, preset)?;
         let first_message = first_message
             .as_ref()
             .map(Oracle::check_first_message)
             .transpose()?;
         let host = self
             .store
-            .host(workspace.host)?
-            .ok_or_else(|| not_found("the host of the workspace is gone"))?;
+            .host(environment.host)?
+            .ok_or_else(|| not_found("the host of the environment is gone"))?;
         let name = &host.peer.label;
         if !self.host_connected(host.peer.id) {
             return Err(unavailable(format!("the host {name} is not connected")));
@@ -1068,107 +851,47 @@ impl Oracle {
         if host.report.is_none() {
             return Err(unavailable(format!("the host {name} has not reported yet")));
         }
-        if let Some(branch) = &base_branch
-            && !valid_branch(branch)
-        {
-            return Err(bad_request(format!("{branch:?} is not a branch name")));
-        }
-        if let Some(branch) = &branch
-            && !valid_branch(branch)
-        {
-            return Err(bad_request(format!("{branch:?} is not a branch name")));
-        }
-        let repositories = super::git::with_base_branches(
-            &workspace.repositories,
-            base_branch.as_deref(),
-            &base_branches,
-        )?;
-        let repositories =
-            super::git::chosen_repositories(repositories, &skip_repositories, &branches)?;
-        let branch = branch.or_else(|| super::git::shared_branch(&repositories));
         if client_version.as_ref().is_some_and(|v| {
             v.is_empty() || v.len() > 64 || !v.chars().all(|c| c.is_ascii_graphic())
         }) {
             return Err(bad_request("the client version is not a version"));
         }
-        let cpus = cpus.or(workspace.defaults.cpus).unwrap_or(DEFAULT_CPUS);
+        let cpus = cpus.or(environment.defaults.cpus).unwrap_or(DEFAULT_CPUS);
         let memory_mib = memory_mib
-            .or(workspace.defaults.memory_mib)
+            .or(environment.defaults.memory_mib)
             .unwrap_or(DEFAULT_MEMORY_MIB);
         check_limits(&host, Some(cpus), Some(memory_mib))?;
-        self.check_host(&host, &repositories, &workspace.volumes, true)
+        self.check_host(&host, &environment.access, &environment.volumes, true)
             .await?;
-        let empty_bases = self.empty_repository_bases(&repositories).await?;
-        let volumes = self.instance_volumes(host.peer.id, &host.peer.label, &workspace.volumes)?;
+        let volumes =
+            self.instance_volumes(host.peer.id, &host.peer.label, &environment.volumes)?;
+        let instance_environment = self.instance_environment(&host, &environment.image)?;
         let guard = self
             .codespace_lock
             .lock()
             .unwrap_or_else(|e| e.into_inner());
+        let taken = self.store.codespaces()?.into_iter().find(|other| {
+            other.environment == environment.id
+                && other.state != CodespaceState::Closed
+                && other.name == codespace_name
+        });
+        if let Some(other) = taken {
+            return Err(conflict(format!(
+                "the codespace {} of the environment {} has the name {codespace_name} already",
+                other.id, environment.name
+            )));
+        }
         self.check_host_room(&host, true)?;
         let mut id = new_codespace_id();
         while self.store.codespace(&id)?.is_some() {
             id = new_codespace_id();
         }
-        let branch = branch.unwrap_or_else(|| format!("loom/{id}"));
-        let mut warnings = Vec::new();
-        let repositories: Vec<Repository> = repositories
-            .into_iter()
-            .zip(empty_bases)
-            .map(|(repository, empty_base)| {
-                let planned = repository.branch.clone().unwrap_or_else(|| branch.clone());
-                let chosen = match empty_base {
-                    Some(base) if base != planned => {
-                        warnings.push(format!(
-                            "{} has no branches yet, so the codespace uses the branch {base} instead of {planned}",
-                            repository.directory.as_deref().unwrap_or(&repository.url)
-                        ));
-                        base
-                    }
-                    _ => planned,
-                };
-                Repository {
-                    branch: Some(chosen),
-                    ..repository
-                }
-            })
-            .collect();
-        let branch = if warnings.is_empty() {
-            branch
-        } else {
-            super::git::shared_branch(&repositories).unwrap_or(branch)
-        };
-        for other in self.store.codespaces()? {
-            if other.workspace != workspace.id || other.state == CodespaceState::Closed {
-                continue;
-            }
-            let used = repositories.iter().find(|repository| {
-                let name = repository.branch.as_deref();
-                if other.repositories.is_empty() {
-                    return name == Some(other.branch.as_str());
-                }
-                other.repositories.iter().any(|theirs| {
-                    theirs.directory == repository.directory
-                        && theirs.branch.as_deref().unwrap_or(&other.branch) == name.unwrap_or("")
-                })
-            });
-            if let Some(repository) = used {
-                return Err(conflict(format!(
-                    "the codespace {} of the workspace {} uses the branch {} in {} already",
-                    other.id,
-                    workspace.name,
-                    repository.branch.as_deref().unwrap_or_default(),
-                    repository
-                        .directory
-                        .as_deref()
-                        .unwrap_or(repository.url.as_str())
-                )));
-            }
-        }
         let now = now_unix();
         let row = CodespaceRow {
             id: id.clone(),
-            workspace: workspace.id,
-            workspace_name: workspace.name.clone(),
+            name: codespace_name,
+            environment: environment.id,
+            environment_name: environment.name.clone(),
             host: host.peer.id,
             host_name: name.clone(),
             preset: Some(preset.id),
@@ -1178,9 +901,6 @@ impl Oracle {
             cpus,
             memory_mib,
             instance: format!("loom-{id}"),
-            branch,
-            base_branch,
-            repositories,
             client_version,
             agent: None,
             step: None,
@@ -1207,25 +927,23 @@ impl Oracle {
             by,
             "codespace_created",
             &format!(
-                "codespace {id} of workspace {} on host {name}",
-                workspace.name
+                "codespace {id} ({}) of environment {} on host {name}",
+                row.name, environment.name
             ),
         );
-        tracing::info!(codespace = %id, workspace = %workspace.name, host = %name, "creating a codespace");
+        tracing::info!(codespace = %id, environment = %environment.name, host = %name, "creating a codespace");
         let created = self.view(&row);
         self.emit(Event::CodespaceChanged {
             codespace: created.clone(),
         });
         self.host_changed(host.peer.id);
-        let environment =
-            self.instance_environment(&host, workspace.environment_name.as_deref())?;
         let keep_environments = self.keep_environments(&host)?;
         let call = CreateInstance {
             codespace: id,
             instance: row.instance.clone(),
             cpus,
             memory_mib,
-            environment,
+            environment: instance_environment,
             bootstrap: Bootstrap {
                 link,
                 codespace: row.id.clone(),
@@ -1239,7 +957,7 @@ impl Oracle {
         tokio::spawn(self.clone().provision(row, call));
         Ok(CodespaceResult {
             codespace: created,
-            warnings,
+            warnings: Vec::new(),
         })
     }
 
@@ -1456,8 +1174,9 @@ impl Oracle {
                 tracing::info!(codespace = %id, instance = %instance.instance, "deleting an instance that has no open codespace");
                 let row = rows.get(id).cloned().unwrap_or_else(|| CodespaceRow {
                     id: id.clone(),
-                    workspace: 0,
-                    workspace_name: String::new(),
+                    name: String::new(),
+                    environment: 0,
+                    environment_name: String::new(),
                     host,
                     host_name: String::new(),
                     preset: None,
@@ -1467,9 +1186,6 @@ impl Oracle {
                     cpus: 0,
                     memory_mib: 0,
                     instance: instance.instance.clone(),
-                    branch: String::new(),
-                    base_branch: None,
-                    repositories: Vec::new(),
                     client_version: None,
                     agent: None,
                     step: None,
@@ -1563,37 +1279,24 @@ impl Oracle {
 
     pub fn bundle(&self, peer: u64) -> Result<Bundle, OracleError> {
         let row = self.codespace_of_peer(peer)?;
-        let workspace = self
+        let environment = self
             .store
-            .workspaces()?
-            .into_iter()
-            .find(|workspace| workspace.id == row.workspace)
-            .ok_or_else(|| not_found("the workspace of the codespace is gone"))?;
-        let repositories = if row.repositories.is_empty() {
-            super::git::with_base_branches(
-                &workspace.repositories,
-                row.base_branch.as_deref(),
-                &BTreeMap::new(),
-            )?
-        } else {
-            row.repositories.clone()
-        };
-        let git = self.git_setup(row.workspace, &repositories)?;
-        let agent = self.agent_bundle(row.preset, row.workspace)?;
-        let notes = self.shared_notes(workspace.id)?;
-        let workspace_name = workspace.name.clone();
+            .environment(row.environment)?
+            .ok_or_else(|| not_found("the environment of the codespace is gone"))?;
+        let git = self.git_setup(row.environment)?;
+        let agent = self.agent_bundle(row.preset, row.environment)?;
+        let notes = self.all_shared_notes(row.environment)?;
         Ok(Bundle {
             codespace: row.id.clone(),
-            workspace: workspace_name,
-            branch: row.branch.clone(),
-            repositories,
+            name: row.name.clone(),
+            environment: environment.name.clone(),
             devices: self.device_keys()?,
             relay_url: self.url.clone(),
             preset: row.preset_name.clone(),
             git,
             agent,
-            notes: Some(notes.text).filter(|text| !text.is_empty()),
-            notes_revision: Some(notes.revision),
+            notes,
+            startup_script: environment.startup_script,
         })
     }
 
@@ -1755,28 +1458,16 @@ mod tests {
     }
 
     #[test]
-    fn branches_follow_the_rules_of_git() {
-        for name in ["main", "release/1.2", "feature-x_y"] {
-            assert!(valid_branch(name), "{name}");
-        }
-        for name in [
-            "", "-x", "a..b", "a b", "a:b", "x.lock", "a/", "/a", "a//b", "a@{1",
-        ] {
-            assert!(!valid_branch(name), "{name}");
-        }
-    }
-
-    #[test]
     fn environments_are_checked() {
-        let mut environment = Environment::default();
-        assert!(validate_environment(&environment).is_ok());
+        let mut environment = Image::default();
+        assert!(validate_image(&environment).is_ok());
         environment
             .variables
             .insert("HTTP_PROXY".into(), "http://proxy:3128".into());
         environment.base_image = Some("images:debian/13".into());
-        assert!(validate_environment(&environment).is_ok());
+        assert!(validate_image(&environment).is_ok());
         environment.variables.insert("1X".into(), "y".into());
-        assert!(validate_environment(&environment).is_err());
+        assert!(validate_image(&environment).is_err());
         environment.variables.remove("1X");
         let mut host_env = HostEnvironment::default();
         assert!(validate_host_environment(&host_env).is_ok());

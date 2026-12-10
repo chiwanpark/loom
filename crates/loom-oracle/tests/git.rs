@@ -2,11 +2,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use loom_client::oracle_proto::{
-    AccountKind, CheckResult, CodespaceState, Command, ErrorCode, Event, FirstMessage,
-    GitCredentialInput, GitProviderInput, HostCall, HostCheck, HostCheckStatus, HostReport,
-    ModelLoginMethod, OracleError, PresetFile, ProviderRoute, Repository, Role, Secret,
-    SessionSummary, SkillFile, VolumeInput, VolumeKind, WorkspaceAccess, WorkspaceCheckResult,
-    WorkspaceVolume,
+    AccountKind, CheckResult, CodespaceState, Command, Environment, EnvironmentAccess,
+    EnvironmentCheckResult, EnvironmentVolume, ErrorCode, Event, FirstMessage, GitCredentialInput,
+    GitProviderInput, HostCall, HostCheck, HostCheckStatus, HostReport, ModelLoginMethod,
+    OracleError, PresetFile, ProviderRoute, Role, Secret, SessionSummary, SkillFile, VolumeInput,
+    VolumeKind,
 };
 use loom_client::{
     ClientError, ClientIdentity, NewCodespace, OracleCalls, OracleClient, OracleEvents, pair_oracle,
@@ -17,7 +17,7 @@ use loom_oracle::Oracle;
 use serde_json::json;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
-use wiremock::matchers::{header, method, path, query_param};
+use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -138,8 +138,8 @@ async fn start_host(oracle: &TestOracle) -> (OracleClient, mpsc::UnboundedReceiv
         let http = Http::new().unwrap();
         while let Some((id, call)) = calls.recv().await {
             let result = match &call {
-                HostCall::CheckWorkspace(check) => {
-                    let mut result = WorkspaceCheckResult::default();
+                HostCall::CheckEnvironment(check) => {
+                    let mut result = EnvironmentCheckResult::default();
                     for provider in &check.providers {
                         result.providers.push(CheckResult {
                             name: provider.name.clone(),
@@ -170,17 +170,6 @@ async fn start_host(oracle: &TestOracle) -> (OracleClient, mpsc::UnboundedReceiv
     (host, rx)
 }
 
-fn repo(owner: &str, name: &str, web: &str) -> serde_json::Value {
-    json!({
-        "name": name,
-        "owner": {"login": owner},
-        "private": true,
-        "default_branch": "main",
-        "html_url": format!("{web}/{owner}/{name}"),
-        "clone_url": format!("{web}/{owner}/{name}.git"),
-    })
-}
-
 async fn github(users: &[(&str, &str, u64)]) -> MockServer {
     let server = MockServer::start().await;
     for (token, login, id) in users {
@@ -208,13 +197,21 @@ async fn github(users: &[(&str, &str, u64)]) -> MockServer {
     server
 }
 
-fn repository(url: &str) -> Repository {
-    Repository {
-        url: url.into(),
-        provider: None,
-        directory: None,
-        base_branch: None,
-        branch: None,
+fn environment(host: &str) -> Environment {
+    Environment {
+        host: host.into(),
+        ..Default::default()
+    }
+}
+
+fn with_credentials(host: &str, credentials: &[&str]) -> Environment {
+    Environment {
+        access: EnvironmentAccess {
+            git_credentials: credentials.iter().map(|c| (*c).to_owned()).collect(),
+            ..Default::default()
+        },
+        startup_script: Some("git clone x".into()),
+        ..environment(host)
     }
 }
 
@@ -313,57 +310,6 @@ async fn providers_credentials_and_presets_set_up_the_git_of_a_codespace() {
     );
     laptop.set_preset("dev", "").await.unwrap();
 
-    Mock::given(method("GET"))
-        .and(path("/user/repos"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
-            repo("acme", "server", &web),
-            repo("me", "notes", &web)
-        ])))
-        .mount(&hub)
-        .await;
-    Mock::given(method("GET"))
-        .and(path("/search/repositories"))
-        .and(query_param("q", "server in:name"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "items": [repo("acme", "server", &web), repo("other", "server", &web)]
-        })))
-        .mount(&hub)
-        .await;
-    let found = laptop
-        .search_repositories("github", "server")
-        .await
-        .unwrap();
-    let names: Vec<String> = found
-        .repositories
-        .iter()
-        .map(|r| format!("{}/{}", r.owner, r.name))
-        .collect();
-    assert_eq!(
-        names,
-        vec!["acme/server".to_owned(), "other/server".to_owned()]
-    );
-    assert_eq!(found.repositories[0].url, format!("{web}/acme/server.git"));
-    Mock::given(method("GET"))
-        .and(path("/repos/acme/server"))
-        .and(header("authorization", "Bearer t-work"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(repo("acme", "server", &web)))
-        .mount(&hub)
-        .await;
-    Mock::given(method("GET"))
-        .and(path("/repos/acme/server/branches"))
-        .respond_with(
-            ResponseTemplate::new(200).set_body_json(json!([{"name": "main"}, {"name": "dev"}])),
-        )
-        .mount(&hub)
-        .await;
-    let branches = laptop.branches("github", "acme", "server").await.unwrap();
-    assert_eq!(branches.branches, vec!["main".to_owned(), "dev".to_owned()]);
-    assert_eq!(branches.default_branch.as_deref(), Some("main"));
-    assert_eq!(
-        code(laptop.branches("github", "acme", "gone").await.unwrap_err()),
-        ErrorCode::NotFound
-    );
-
     let (_host, mut calls) = start_host(&oracle).await;
     let far = laptop
         .set_git_provider(GitProviderInput {
@@ -377,15 +323,18 @@ async fn providers_credentials_and_presets_set_up_the_git_of_a_codespace() {
         .await
         .unwrap();
     assert_eq!(far.api_url, "http://127.0.0.1:1/api/v3");
+    laptop
+        .set_git_credential(GitCredentialInput {
+            name: "far-token".into(),
+            provider: "far".into(),
+            owner: None,
+            repository: None,
+            token: Some(Secret::new("t-far")),
+        })
+        .await
+        .unwrap();
 
-    let ghe = github(&[]).await;
-    Mock::given(method("GET"))
-        .and(path("/search/repositories"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "items": [repo("team", "app", &ghe.uri())]
-        })))
-        .mount(&ghe)
-        .await;
+    let ghe = github(&[("t-ghe", "dev", 9)]).await;
     laptop
         .set_git_provider(GitProviderInput {
             name: "ghe".into(),
@@ -397,70 +346,39 @@ async fn providers_credentials_and_presets_set_up_the_git_of_a_codespace() {
         })
         .await
         .unwrap();
-    let found = laptop.search_repositories("ghe", "app").await.unwrap();
-    assert_eq!(found.repositories[0].name, "app");
-    assert!(
-        ghe.received_requests()
-            .await
-            .unwrap()
-            .iter()
-            .any(|r| r.url.path() == "/search/repositories")
-    );
-
-    let mut app = repo("team", "app", &ghe.uri());
-    app["default_branch"] = json!("trunk");
-    Mock::given(method("GET"))
-        .and(path("/repos/team/app"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(app))
-        .mount(&ghe)
-        .await;
+    let team = laptop
+        .set_git_credential(GitCredentialInput {
+            name: "team".into(),
+            provider: "ghe".into(),
+            owner: Some("team".into()),
+            repository: None,
+            token: Some(Secret::new("t-ghe")),
+        })
+        .await
+        .unwrap();
+    assert_eq!(team.login.as_deref(), Some("dev"));
 
     let err = laptop
-        .create_workspace("acme", "box", vec![repository("far:acme/server")])
+        .set_environment("acme", with_credentials("box", &["far-token"]))
         .await
         .unwrap_err();
     assert!(message(err).contains("cannot reach the Git provider far"));
+    let err = laptop
+        .set_environment("acme", with_credentials("box", &["all", "work"]))
+        .await
+        .unwrap_err();
+    assert!(message(err).contains("both for the Git provider github"));
     let saved = laptop
-        .create_workspace_with_access(
-            "acme",
-            "box",
-            None,
-            vec![
-                repository("github:acme/server"),
-                repository(&format!("{}/team/app", ghe.uri())),
-            ],
-            vec![],
-            Default::default(),
-            WorkspaceAccess {
-                git_credentials: vec!["all".into(), "work".into()],
-                ..Default::default()
-            },
-        )
+        .set_environment_with_warnings("acme", with_credentials("box", &["work", "team"]))
         .await
         .unwrap();
     let warnings = saved.warnings;
-    assert_eq!(warnings.len(), 2, "{warnings:?}");
-    assert!(warnings[0].contains("no Git credential for team/app on ghe"));
-    assert!(warnings[1].contains("github has no Git email"));
-    let workspace = saved.workspace;
-    assert_eq!(
-        workspace.repositories[0].url,
-        format!("{web}/acme/server.git")
-    );
-    assert_eq!(
-        workspace.repositories[0].provider.as_deref(),
-        Some("github")
-    );
-    assert_eq!(workspace.repositories[1].provider.as_deref(), Some("ghe"));
-    assert_eq!(workspace.repositories[1].directory.as_deref(), Some("app"));
-    assert_eq!(
-        workspace.repositories[0].base_branch.as_deref(),
-        Some("main")
-    );
-    assert_eq!(
-        workspace.repositories[1].base_branch.as_deref(),
-        Some("trunk")
-    );
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("github has no Git email"));
+    let saved = saved.environment.environment;
+    assert_eq!(saved.host, "box");
+    assert_eq!(saved.access.git_credentials, ["work", "team"]);
+    assert_eq!(saved.startup_script.as_deref(), Some("git clone x"));
     let hosts = laptop.hosts().await.unwrap();
     let reach = &hosts[0].reach;
     assert!(reach.iter().any(|r| r.name == "far" && r.error.is_some()));
@@ -469,34 +387,22 @@ async fn providers_credentials_and_presets_set_up_the_git_of_a_codespace() {
             .iter()
             .any(|r| r.name == "github" && r.error.is_none())
     );
+
+    let new = |name: &str| NewCodespace {
+        environment: "acme".into(),
+        name: name.into(),
+        preset: Some("dev".into()),
+        ..Default::default()
+    };
     assert_eq!(
-        code(
-            laptop
-                .update_workspace(
-                    "acme",
-                    None,
-                    Some(vec![
-                        repository("github:acme/server"),
-                        repository("github:acme/server")
-                    ]),
-                    None
-                )
-                .await
-                .unwrap_err()
-        ),
+        code(laptop.create_codespace(new("Bad Name")).await.unwrap_err()),
         ErrorCode::BadRequest
     );
-
-    let created = laptop
-        .create_codespace(NewCodespace {
-            workspace: "acme".into(),
-            preset: Some("dev".into()),
-            base_branches: [("app".to_owned(), "release".to_owned())].into(),
-            ..Default::default()
-        })
-        .await
-        .unwrap();
+    let created = laptop.create_codespace(new("first")).await.unwrap();
     assert_eq!(created.preset.as_deref(), Some("dev"));
+    assert_eq!(created.title(), "acme / first");
+    let err = laptop.create_codespace(new("first")).await.unwrap_err();
+    assert!(message(err).contains("has the name first already"));
     let create = loop {
         match tokio::time::timeout(WAIT, calls.recv())
             .await
@@ -515,27 +421,13 @@ async fn providers_credentials_and_presets_set_up_the_git_of_a_codespace() {
         .await
         .unwrap();
     agent.subscribe().await.unwrap();
-    assert_eq!(
-        created.repositories[1].base_branch.as_deref(),
-        Some("release")
-    );
-    let updated = laptop
-        .update_workspace(
-            "acme",
-            None,
-            Some(vec![repository("github:acme/server")]),
-            None,
-        )
-        .await
-        .unwrap();
-    assert_eq!(updated.repositories[0].base_branch.as_deref(), Some("main"));
     let bundle = agent.bundle().await.unwrap();
     assert_eq!(bundle.preset.as_deref(), Some("dev"));
     assert_eq!(
-        bundle.repositories[1].base_branch.as_deref(),
-        Some("release")
+        (bundle.environment.as_str(), bundle.name.as_str()),
+        ("acme", "first")
     );
-    assert_eq!(bundle.repositories, created.repositories);
+    assert_eq!(bundle.startup_script.as_deref(), Some("git clone x"));
     let providers = &bundle.git.providers;
     assert_eq!(providers.len(), 2);
     assert_eq!(providers[0].name, "github");
@@ -544,8 +436,10 @@ async fn providers_credentials_and_presets_set_up_the_git_of_a_codespace() {
     let gh = providers[0].gh.as_ref().unwrap();
     assert_eq!((gh.user.as_str(), gh.token.expose()), ("octo", "t-work"));
     assert_eq!(providers[1].name, "ghe");
-    assert!(!providers[1].credentials);
-    assert!(providers[1].gh.is_none());
+    assert!(providers[1].credentials);
+    let gh = providers[1].gh.as_ref().unwrap();
+    assert_eq!((gh.user.as_str(), gh.token.expose()), ("dev", "t-ghe"));
+    assert_eq!(providers[1].git_name.as_deref(), Some("Dev"));
     assert_eq!(providers[1].git_email.as_deref(), Some("dev@example.com"));
 
     let token = agent
@@ -558,6 +452,40 @@ async fn providers_credentials_and_presets_set_up_the_git_of_a_codespace() {
         (token.username.as_str(), token.password.expose()),
         ("octo", "t-work")
     );
+    let none = agent
+        .git_credential(&format!("{web}/other/thing"))
+        .await
+        .unwrap();
+    assert_eq!(none.token, None);
+    let token = agent
+        .git_credential(&format!("{}/team/app.git", ghe.uri()))
+        .await
+        .unwrap()
+        .token
+        .unwrap();
+    assert_eq!(token.password.expose(), "t-ghe");
+    assert_eq!(
+        code(laptop.git_credential("https://x/a/b").await.unwrap_err()),
+        ErrorCode::Forbidden
+    );
+
+    let (_other, _other_calls) = connect_host(&oracle, "other").await;
+    let err = laptop
+        .set_environment("acme", with_credentials("other", &["work"]))
+        .await
+        .unwrap_err();
+    assert_eq!(code(err), ErrorCode::Conflict);
+    laptop
+        .set_environment("acme", with_credentials("box", &["all"]))
+        .await
+        .unwrap();
+    let event = next_event(&mut agent_events, |e| matches!(e, Event::GitChanged { .. })).await;
+    assert_eq!(
+        event,
+        Event::GitChanged {
+            environments: vec!["acme".into()]
+        }
+    );
     let token = agent
         .git_credential(&format!("{web}/other/thing"))
         .await
@@ -565,166 +493,21 @@ async fn providers_credentials_and_presets_set_up_the_git_of_a_codespace() {
         .token
         .unwrap();
     assert_eq!(token.password.expose(), "t-all");
-    let none = agent
-        .git_credential(&format!("{}/team/app.git", ghe.uri()))
-        .await
-        .unwrap();
-    assert_eq!(none.token, None);
-    assert_eq!(
-        code(laptop.git_credential("https://x/a/b").await.unwrap_err()),
-        ErrorCode::Forbidden
-    );
-
-    laptop
-        .update_workspace_with_access(
-            "acme",
-            None,
-            None,
-            None,
-            None,
-            None,
-            Some(WorkspaceAccess {
-                git_credentials: vec!["work".into()],
-                ..Default::default()
-            }),
-        )
-        .await
-        .unwrap();
-    let event = next_event(&mut agent_events, |e| matches!(e, Event::GitChanged { .. })).await;
-    assert_eq!(
-        event,
-        Event::GitChanged {
-            workspaces: vec!["acme".into()]
-        }
-    );
-    let token = agent
-        .git_credential(&format!("{web}/other/thing"))
-        .await
-        .unwrap();
-    assert_eq!(token.token, None);
 
     for (result, conflict) in [
         (laptop.delete_git_provider("github").await, "credentials"),
-        (laptop.delete_git_credential("work").await, "workspaces"),
+        (laptop.delete_git_credential("all").await, "environments"),
         (laptop.delete_preset("dev").await, "codespaces"),
     ] {
         let err = result.unwrap_err();
         assert!(message(err).contains(conflict));
     }
+    laptop.delete_git_credential("far-token").await.unwrap();
     laptop.delete_git_provider("far").await.unwrap();
     assert_eq!(
         code(laptop.delete_git_provider("far").await.unwrap_err()),
         ErrorCode::NotFound
     );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_codespace_uses_the_base_branch_of_an_empty_repository() {
-    let oracle = start_oracle().await;
-    let (laptop, _events) = oracle.connect(Role::Device, "laptop").await;
-    let hub = github(&[]).await;
-    let web = hub.uri();
-    laptop
-        .set_git_provider(GitProviderInput {
-            name: "github".into(),
-            web_url: web.clone(),
-            api_url: Some(web.clone()),
-            git_name: None,
-            git_email: None,
-            route: ProviderRoute::Direct,
-        })
-        .await
-        .unwrap();
-    laptop.set_preset("dev", "").await.unwrap();
-    for name in ["empty", "fresh", "full"] {
-        Mock::given(method("GET"))
-            .and(path(format!("/repos/acme/{name}")))
-            .respond_with(ResponseTemplate::new(200).set_body_json(repo("acme", name, &web)))
-            .mount(&hub)
-            .await;
-    }
-    Mock::given(method("GET"))
-        .and(path("/repos/acme/empty/branches"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
-        .mount(&hub)
-        .await;
-    Mock::given(method("GET"))
-        .and(path("/repos/acme/fresh/branches"))
-        .respond_with(
-            ResponseTemplate::new(409)
-                .set_body_json(json!({"message": "Git Repository is empty."})),
-        )
-        .mount(&hub)
-        .await;
-    Mock::given(method("GET"))
-        .and(path("/repos/acme/full/branches"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!([{"name": "main"}])))
-        .mount(&hub)
-        .await;
-    let (_host, _calls) = start_host(&oracle).await;
-    laptop
-        .create_workspace(
-            "acme",
-            "box",
-            vec![
-                repository("github:acme/empty"),
-                repository("github:acme/fresh"),
-                repository("github:acme/full"),
-            ],
-        )
-        .await
-        .unwrap();
-
-    let created = laptop
-        .create_codespace_with_warnings(NewCodespace {
-            workspace: "acme".into(),
-            preset: Some("dev".into()),
-            base_branches: [("fresh".to_owned(), "trunk".to_owned())].into(),
-            ..Default::default()
-        })
-        .await
-        .unwrap();
-    let codespace = created.codespace;
-    let planned = format!("loom/{}", codespace.id);
-    let branches: Vec<Option<&str>> = codespace
-        .repositories
-        .iter()
-        .map(|r| r.branch.as_deref())
-        .collect();
-    assert_eq!(
-        branches,
-        vec![Some("main"), Some("trunk"), Some(planned.as_str())]
-    );
-    assert_eq!(codespace.branch, planned);
-    assert_eq!(
-        created.warnings,
-        vec![
-            format!(
-                "empty has no branches yet, so the codespace uses the branch main instead of {planned}"
-            ),
-            format!(
-                "fresh has no branches yet, so the codespace uses the branch trunk instead of {planned}"
-            ),
-        ]
-    );
-
-    laptop
-        .create_workspace("solo", "box", vec![repository("github:acme/empty")])
-        .await
-        .unwrap();
-    let solo = || NewCodespace {
-        workspace: "solo".into(),
-        preset: Some("dev".into()),
-        ..Default::default()
-    };
-    let created = laptop.create_codespace_with_warnings(solo()).await.unwrap();
-    assert_eq!(created.codespace.branch, "main");
-    assert_eq!(created.warnings.len(), 1);
-    let err = laptop
-        .create_codespace_with_warnings(solo())
-        .await
-        .unwrap_err();
-    assert!(message(err).contains("uses the branch main"));
 }
 
 async fn host_call(calls: &mut OracleCalls) -> (u64, HostCall) {
@@ -761,7 +544,7 @@ async fn volumes_require_host_confirmation_and_stay_reserved_until_close() {
     let answer = async {
         let (id, call) = host_call(&mut calls).await;
         assert!(
-            matches!(call, HostCall::CheckWorkspace(check) if check.directories == ["/srv/data"])
+            matches!(call, HostCall::CheckEnvironment(check) if check.directories == ["/srv/data"])
         );
         host.reply(
             id,
@@ -780,7 +563,7 @@ async fn volumes_require_host_confirmation_and_stay_reserved_until_close() {
         let answer = async {
             let (id, call) = host_call(calls).await;
             assert!(
-                matches!(call, HostCall::CheckWorkspace(check) if check.directories == ["/srv/data"])
+                matches!(call, HostCall::CheckEnvironment(check) if check.directories == ["/srv/data"])
             );
             client.reply(id, Ok(confirmed.clone())).await.unwrap();
         };
@@ -793,25 +576,28 @@ async fn volumes_require_host_confirmation_and_stay_reserved_until_close() {
         ErrorCode::Conflict
     );
     assert_eq!(laptop.volumes().await.unwrap().len(), 4);
-    let repos = vec![repository("https://example.com/team/app.git")];
     let mounts = vec![
-        WorkspaceVolume {
+        EnvironmentVolume {
             volume: "cache".into(),
             path: "/workspaces/cache".into(),
             read_only: false,
         },
-        WorkspaceVolume {
+        EnvironmentVolume {
             volume: "data".into(),
             path: "/workspaces/data".into(),
             read_only: true,
         },
     ];
+    let mounted = |host: &str, volumes: Vec<EnvironmentVolume>| Environment {
+        volumes,
+        ..environment(host)
+    };
     let mut invalid = mounts.clone();
-    invalid[0].path = "/workspaces/app/target".into();
+    invalid[0].path = "/workspaces/worktrees/target".into();
     assert_eq!(
         code(
             laptop
-                .create_workspace_with_volumes("acme", "box", repos.clone(), invalid)
+                .set_environment("acme", mounted("box", invalid))
                 .await
                 .unwrap_err()
         ),
@@ -819,25 +605,24 @@ async fn volumes_require_host_confirmation_and_stay_reserved_until_close() {
     );
     for response in [json!({}), json!({"volumes": true}), confirmed.clone()] {
         let expected = response == confirmed;
-        let create =
-            laptop.create_workspace_with_volumes("acme", "box", repos.clone(), mounts.clone());
+        let create = laptop.set_environment("acme", mounted("box", mounts.clone()));
         let answer = async {
             let (id, call) = host_call(&mut calls).await;
             assert!(
-                matches!(call, HostCall::CheckWorkspace(check) if check.directories == ["/srv/data"])
+                matches!(call, HostCall::CheckEnvironment(check) if check.directories == ["/srv/data"])
             );
             host.reply(id, Ok(response)).await.unwrap();
         };
         let (result, ()) = tokio::join!(create, answer);
         if expected {
-            assert_eq!(result.unwrap().volumes, mounts);
+            assert_eq!(result.unwrap().environment.volumes, mounts);
         } else {
             assert_eq!(code(result.unwrap_err()), ErrorCode::Unavailable);
-            assert!(laptop.workspaces().await.unwrap().is_empty());
+            assert!(laptop.environments().await.unwrap().is_empty());
         }
     }
     let err = laptop.delete_volume("box", "cache").await.unwrap_err();
-    assert!(message(err).contains("workspaces acme"));
+    assert!(message(err).contains("environments acme"));
     laptop
         .create_volume(VolumeInput {
             host: "box".into(),
@@ -853,34 +638,36 @@ async fn volumes_require_host_confirmation_and_stay_reserved_until_close() {
         ("other", &other, &mut other_calls),
     ] {
         if name == "other" {
-            let bad_move = laptop.update_workspace(
+            let bad_move = laptop.set_environment(
                 "acme",
-                Some(name),
-                None,
-                Some(vec![WorkspaceVolume {
-                    volume: "box-only".into(),
-                    path: "/workspaces/only".into(),
-                    read_only: false,
-                }]),
+                mounted(
+                    name,
+                    vec![EnvironmentVolume {
+                        volume: "box-only".into(),
+                        path: "/workspaces/only".into(),
+                        read_only: false,
+                    }],
+                ),
             );
             assert_eq!(code(bad_move.await.unwrap_err()), ErrorCode::NotFound);
-            let update = laptop.update_workspace("acme", Some(name), None, None);
+            let update = laptop.set_environment("acme", mounted(name, mounts.clone()));
             let answer = async {
                 let (id, call) = host_call(calls).await;
-                assert!(matches!(call, HostCall::CheckWorkspace(_)));
+                assert!(matches!(call, HostCall::CheckEnvironment(_)));
                 client.reply(id, Ok(confirmed.clone())).await.unwrap();
             };
             let (result, ()) = tokio::join!(update, answer);
-            assert_eq!(result.unwrap().host, name);
+            assert_eq!(result.unwrap().environment.host, name);
         }
         let create = laptop.create_codespace(NewCodespace {
-            workspace: "acme".into(),
+            environment: "acme".into(),
+            name: "main".into(),
             preset: Some("dev".into()),
             ..Default::default()
         });
         let answer = async {
             let (id, call) = host_call(calls).await;
-            assert!(matches!(call, HostCall::CheckWorkspace(_)));
+            assert!(matches!(call, HostCall::CheckEnvironment(_)));
             client.reply(id, Ok(confirmed.clone())).await.unwrap();
             let (id, call) = host_call(calls).await;
             let HostCall::CreateInstance(request) = call else {
@@ -894,8 +681,17 @@ async fn volumes_require_host_confirmation_and_stay_reserved_until_close() {
         let (result, ()) = tokio::join!(create, answer);
         let codespace = result.unwrap();
         if name == "other" {
+            assert_eq!(
+                code(
+                    laptop
+                        .set_environment("acme", mounted("box", vec![]))
+                        .await
+                        .unwrap_err()
+                ),
+                ErrorCode::Conflict
+            );
             laptop
-                .update_workspace("acme", None, None, Some(vec![]))
+                .set_environment("acme", mounted("other", vec![]))
                 .await
                 .unwrap();
             for name in ["cache", "data"] {
@@ -1085,7 +881,6 @@ async fn model_accounts_secrets_and_presets_reach_the_codespace() {
     let (laptop, mut events) = oracle.connect(Role::Device, "laptop").await;
     laptop.subscribe().await.unwrap();
     let (_host, mut calls) = start_host(&oracle).await;
-    let files = MockServer::start().await;
 
     let key = laptop
         .set_model_api_key("key", "openai", "sk-test")
@@ -1148,11 +943,11 @@ async fn model_accounts_secrets_and_presets_reach_the_codespace() {
         ),
         (
             "environment:\n  secrets:\n    NPM_TOKEN: missing\n",
-            "set access in the workspace",
+            "set access in the environment",
         ),
         (
             "environment:\n  secret_files:\n    ~/.kube/config: missing\n",
-            "set access in the workspace",
+            "set access in the environment",
         ),
         (
             "environment:\n  secret_files:\n    .kube/config: kube\n",
@@ -1235,36 +1030,34 @@ async fn model_accounts_secrets_and_presets_reach_the_codespace() {
     let accounts = laptop.model_accounts().await.unwrap();
     assert_eq!(accounts[0].presets, vec!["dev".to_owned()]);
     let saved = laptop
-        .create_workspace_with_access(
+        .set_environment_with_warnings(
             "acme",
-            "box",
-            None,
-            vec![repository(&format!("{}/app.git", files.uri()))],
-            vec![],
-            Default::default(),
-            WorkspaceAccess {
-                secrets: [
-                    ("NPM_TOKEN".into(), "npm".into()),
-                    ("NODE_AUTH_TOKEN".into(), "npm".into()),
-                ]
-                .into(),
-                secret_files: [("~/.kube/config".into(), "kube".into())].into(),
-                ..Default::default()
+            Environment {
+                access: EnvironmentAccess {
+                    secrets: [
+                        ("NPM_TOKEN".into(), "npm".into()),
+                        ("NODE_AUTH_TOKEN".into(), "npm".into()),
+                    ]
+                    .into(),
+                    secret_files: [("~/.kube/config".into(), "kube".into())].into(),
+                    ..Default::default()
+                },
+                ..environment("box")
             },
         )
         .await
         .unwrap();
-    assert_eq!(saved.warnings.len(), 1, "{:?}", saved.warnings);
-    assert!(saved.warnings[0].contains("cannot find the default branch"));
-    assert!(saved.warnings[0].contains("has no Git provider"));
-    assert_eq!(saved.workspace.repositories[0].base_branch, None);
-    assert_eq!(saved.workspace.access.secrets["NODE_AUTH_TOKEN"], "npm");
-    let listing = serde_json::to_string(&laptop.workspaces().await.unwrap()).unwrap();
+    assert!(saved.warnings.is_empty(), "{:?}", saved.warnings);
+    assert_eq!(
+        saved.environment.environment.access.secrets["NODE_AUTH_TOKEN"],
+        "npm"
+    );
+    let listing = serde_json::to_string(&laptop.environments().await.unwrap()).unwrap();
     assert!(!listing.contains("npm-1") && !listing.contains("kube-token-1"));
     let secrets = laptop.secrets().await.unwrap();
     assert_eq!(secrets[0].name, "kube");
-    assert_eq!(secrets[0].workspaces, ["acme"]);
-    assert_eq!(secrets[1].workspaces, ["acme"]);
+    assert_eq!(secrets[0].environments, ["acme"]);
+    assert_eq!(secrets[1].environments, ["acme"]);
     assert_eq!(
         code(laptop.delete_secret("npm").await.unwrap_err()),
         ErrorCode::Conflict
@@ -1278,14 +1071,18 @@ async fn model_accounts_secrets_and_presets_reach_the_codespace() {
         ErrorCode::Conflict
     );
 
-    laptop.set_workspace_notes("acme", "NOTES").await.unwrap();
+    laptop
+        .set_notes("acme", "/workspaces/app", "NOTES")
+        .await
+        .unwrap();
     let empty = FirstMessage {
         text: " ".into(),
         model: None,
     };
     let err = laptop
         .create_codespace(NewCodespace {
-            workspace: "acme".into(),
+            environment: "acme".into(),
+            name: "one".into(),
             first_message: Some(empty),
             ..Default::default()
         })
@@ -1294,7 +1091,8 @@ async fn model_accounts_secrets_and_presets_reach_the_codespace() {
     assert_eq!(code(err), ErrorCode::BadRequest);
     let created = laptop
         .create_codespace(NewCodespace {
-            workspace: "acme".into(),
+            environment: "acme".into(),
+            name: "one".into(),
             preset: Some("dev".into()),
             first_message: Some(FirstMessage {
                 text: "Start".into(),
@@ -1325,8 +1123,10 @@ async fn model_accounts_secrets_and_presets_reach_the_codespace() {
     agent.subscribe().await.unwrap();
 
     let bundle = agent.bundle().await.unwrap();
-    assert_eq!(bundle.notes.as_deref(), Some("NOTES"));
-    assert_eq!(bundle.notes_revision, Some(1));
+    let notes = &bundle.notes["/workspaces/app"];
+    assert_eq!((notes.text.as_str(), notes.revision), ("NOTES", 1));
+    assert_eq!(bundle.notes.len(), 1);
+    assert_eq!(bundle.startup_script, None);
     assert_eq!(bundle.agent.name, "dev");
     assert_eq!(bundle.agent.agents_md, "RULES");
     assert_eq!(
@@ -1369,7 +1169,7 @@ async fn model_accounts_secrets_and_presets_reach_the_codespace() {
         changed,
         Event::ConfigChanged {
             presets: vec![],
-            workspaces: vec!["acme".into()],
+            environments: vec!["acme".into()],
         }
     );
     let bundle = agent.bundle().await.unwrap();
@@ -1384,7 +1184,7 @@ async fn model_accounts_secrets_and_presets_reach_the_codespace() {
         changed,
         Event::ConfigChanged {
             presets: vec![],
-            workspaces: vec!["acme".into()],
+            environments: vec!["acme".into()],
         }
     );
     let bundle = agent.bundle().await.unwrap();
@@ -1409,7 +1209,7 @@ async fn model_accounts_secrets_and_presets_reach_the_codespace() {
         changed,
         Event::ConfigChanged {
             presets: vec!["dev".into()],
-            workspaces: vec![],
+            environments: vec![],
         }
     );
     let bundle = agent.bundle().await.unwrap();
@@ -1419,11 +1219,20 @@ async fn model_accounts_secrets_and_presets_reach_the_codespace() {
         ["skills/review/SKILL.md", "skills/review/scripts/run.sh"]
     );
 
-    agent.codespace_notes("CHANGED").await.unwrap();
+    agent
+        .codespace_notes("/workspaces/app", "CHANGED")
+        .await
+        .unwrap();
     assert_eq!(
-        laptop.workspace_notes("acme").await.unwrap().text,
+        laptop.notes("acme", "/workspaces/app").await.unwrap().text,
         "CHANGED"
     );
+    assert_eq!(
+        code(agent.codespace_notes("/etc", "x").await.unwrap_err()),
+        ErrorCode::BadRequest
+    );
+    agent.codespace_notes("/workspaces", "ROOT").await.unwrap();
+    assert_eq!(laptop.notes_list("acme").await.unwrap().len(), 2);
     let summary = |id: &str, state: &str| SessionSummary {
         id: id.into(),
         title: Some(format!("Session {id}")),
@@ -1458,5 +1267,5 @@ async fn model_accounts_secrets_and_presets_reach_the_codespace() {
     let sessions = laptop.sessions(Some(&created.id)).await.unwrap();
     assert_eq!(sessions.len(), 1);
     assert_eq!(sessions[0].session.state, "completed");
-    assert_eq!(sessions[0].workspace, "acme");
+    assert_eq!(sessions[0].environment, "acme");
 }

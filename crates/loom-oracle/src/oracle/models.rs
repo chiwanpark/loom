@@ -273,7 +273,7 @@ impl Oracle {
             if !account.presets.is_empty() {
                 self.emit(Event::ConfigChanged {
                     presets: account.presets.clone(),
-                    workspaces: Vec::new(),
+                    environments: Vec::new(),
                 });
             }
             self.emit(Event::ModelAccountChanged { account });

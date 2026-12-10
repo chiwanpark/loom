@@ -180,7 +180,7 @@ Each agent has notes, and each session has a task list. The agent uses them for 
 
 ### Notes
 
-The notes are the knowledge about the workspace of the agent: how to set up, build, test, and run the project, the conventions, your preferences, the decisions that stay true, and known problems with their causes and workarounds. All sessions of the agent share them. In a codespace, the other codespaces of the workspace also get them. Thus, the next session can use what a session found. The notes stay when you delete a session.
+The notes are the knowledge about the workspace of the agent: how to set up, build, test, and run the project, the conventions, your preferences, the decisions that stay true, and known problems with their causes and workarounds. All sessions of the agent share them. In a codespace, the notes belong to a directory of the environment, for example `/workspaces/server`, and the other codespaces of the environment also get them. Thus, the next session can use what a session found. The notes stay when you delete a session.
 
 The agent uses these tools:
 
@@ -204,7 +204,7 @@ When you archive a session that changed the notes, the model of the session clea
 
 To turn off the cleanup, set `tools.notes.cleanup: false` in `agent.yaml`.
 
-In a codespace, the agent then sends its notes to the oracle. If a different codespace changed the notes of the workspace, the same request to the model also merges their changes. See [Agent configuration in a codespace](oracle.md#agent-configuration-in-a-codespace).
+In a codespace, the agent then sends its notes to the oracle. If a different codespace changed the notes of the same directory, the same request to the model also merges their changes. See [Agent configuration in a codespace](oracle.md#agent-configuration-in-a-codespace).
 
 An agent from a version with notes for each session starts with the old notes of all its sessions. Each part has a heading with the title of the session.
 

@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -89,7 +88,7 @@ pub enum Command {
     ListEnvironments,
     SetEnvironment {
         name: String,
-        environment: Environment,
+        environment: Box<Environment>,
     },
     DeleteEnvironment {
         name: String,
@@ -99,9 +98,7 @@ pub enum Command {
         name: Option<String>,
     },
     PrebuildEnvironment {
-        host: String,
-        #[serde(default)]
-        environment: Option<String>,
+        name: String,
     },
     ListFeatures,
     SetFeature {
@@ -111,57 +108,16 @@ pub enum Command {
     DeleteFeature {
         name: String,
     },
-    ListWorkspaces,
-    CreateWorkspace {
-        name: String,
-        host: String,
-        #[serde(default)]
-        environment: Option<String>,
-        repositories: Vec<Repository>,
-        #[serde(default)]
-        volumes: Vec<WorkspaceVolume>,
-        #[serde(default)]
-        defaults: WorkspaceDefaults,
-        #[serde(default)]
-        access: WorkspaceAccess,
-    },
-    DeleteWorkspace {
-        name: String,
-    },
-    UpdateWorkspace {
-        name: String,
-        #[serde(default)]
-        host: Option<String>,
-        #[serde(default)]
-        environment: Option<String>,
-        #[serde(default)]
-        repositories: Option<Vec<Repository>>,
-        #[serde(default)]
-        volumes: Option<Vec<WorkspaceVolume>>,
-        #[serde(default)]
-        defaults: Option<WorkspaceDefaults>,
-        #[serde(default)]
-        access: Option<WorkspaceAccess>,
-    },
     ListCodespaces,
     CreateCodespace {
-        workspace: String,
+        environment: String,
+        name: String,
         #[serde(default)]
         preset: Option<String>,
         #[serde(default)]
         cpus: Option<u32>,
         #[serde(default)]
         memory_mib: Option<u64>,
-        #[serde(default)]
-        base_branch: Option<String>,
-        #[serde(default)]
-        base_branches: BTreeMap<String, String>,
-        #[serde(default)]
-        branch: Option<String>,
-        #[serde(default)]
-        branches: BTreeMap<String, String>,
-        #[serde(default)]
-        skip_repositories: Vec<String>,
         #[serde(default)]
         client_version: Option<String>,
         #[serde(default)]
@@ -210,16 +166,6 @@ pub enum Command {
     },
     DeleteSkill {
         name: String,
-    },
-    SearchRepositories {
-        provider: String,
-        #[serde(default)]
-        query: String,
-    },
-    ListBranches {
-        provider: String,
-        owner: String,
-        repository: String,
     },
     ListVolumes,
     CreateVolume(VolumeInput),
@@ -283,11 +229,16 @@ pub enum Command {
     DeleteSecret {
         name: String,
     },
-    GetWorkspaceNotes {
-        workspace: String,
+    ListNotes {
+        environment: String,
     },
-    SetWorkspaceNotes {
-        workspace: String,
+    GetNotes {
+        environment: String,
+        directory: String,
+    },
+    SetNotes {
+        environment: String,
+        directory: String,
         text: String,
     },
     ListSessions {
@@ -296,11 +247,14 @@ pub enum Command {
     },
     ModelCredentials,
     CodespaceNotes {
+        directory: String,
         text: String,
         #[serde(default)]
         base: Option<u64>,
     },
-    CodespaceLatestNotes,
+    CodespaceLatestNotes {
+        directory: String,
+    },
     CodespaceNotesDone,
     SessionSummaries {
         #[serde(default)]
@@ -575,12 +529,6 @@ pub enum Event {
     EnvironmentRemoved {
         name: String,
     },
-    WorkspaceChanged {
-        workspace: Workspace,
-    },
-    WorkspaceRemoved {
-        name: String,
-    },
     CodespaceChanged {
         codespace: Codespace,
     },
@@ -635,8 +583,9 @@ pub enum Event {
     SecretRemoved {
         name: String,
     },
-    WorkspaceNotesChanged {
-        workspace: String,
+    NotesChanged {
+        environment: String,
+        directory: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         updated_at: Option<u64>,
     },
@@ -654,12 +603,12 @@ pub enum Event {
         #[serde(default)]
         presets: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        workspaces: Vec<String>,
+        environments: Vec<String>,
     },
     DeviceKeysChanged,
     GitChanged {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        workspaces: Vec<String>,
+        environments: Vec<String>,
     },
     EventsLost,
     SkillChanged {

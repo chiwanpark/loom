@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use gpui::{
@@ -7,16 +6,15 @@ use gpui::{
     Subscription, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::{ActiveTheme, Disableable, Sizable, WindowExt, h_flex, v_flex};
 use loom_client::OracleClient;
 use loom_client::oracle_proto::{
-    CodespaceState, FirstMessage, Host, Models, Preset, Repository, Workspace,
+    Codespace, CodespaceState, FirstMessage, Host, Models, NamedEnvironment, Preset, valid_name,
 };
 use loom_view_model::codespaces::{
-    NewCodespaceDefaults, directory, format_memory, parse_memory, state_label, title,
+    NewCodespaceDefaults, format_memory, new_codespace_defaults, parse_memory, state_label, title,
 };
 use loom_view_model::settings::defaults_label;
 
@@ -25,13 +23,11 @@ use crate::oracle::OracleLink;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewCodespaceRequest {
-    pub workspace: String,
+    pub environment: String,
+    pub name: String,
     pub preset: String,
     pub cpus: u32,
     pub memory_mib: u64,
-    pub base_branches: BTreeMap<String, String>,
-    pub branches: BTreeMap<String, String>,
-    pub skip_repositories: Vec<String>,
     pub first_message: Option<FirstMessage>,
 }
 
@@ -40,26 +36,28 @@ pub type OnOpen = Rc<dyn Fn(&mut Window, &mut App)>;
 
 pub struct NewCodespaceForm {
     pub oracle: String,
-    pub workspace: Workspace,
+    pub environments: Vec<NamedEnvironment>,
+    pub environment: Option<String>,
     pub presets: Vec<Preset>,
-    pub host: Option<Host>,
-    pub defaults: NewCodespaceDefaults,
+    pub hosts: Vec<Host>,
+    pub codespaces: Vec<Codespace>,
 }
 
-struct RepositoryChoice {
-    directory: String,
-    enabled: bool,
-    base_branch: Entity<InputState>,
-    branch: Entity<InputState>,
+impl NewCodespaceForm {
+    fn environment(&self, name: &str) -> Option<&NamedEnvironment> {
+        self.environments.iter().find(|e| e.name == name)
+    }
 }
 
 pub struct NewCodespaceView {
     form: NewCodespaceForm,
+    environment: Option<String>,
+    defaults: NewCodespaceDefaults,
+    name: Entity<InputState>,
     preset: Option<String>,
     initial_preset: Option<String>,
     cpus: Entity<InputState>,
     memory: Entity<InputState>,
-    repositories: Vec<RepositoryChoice>,
     message: Entity<TextareaState>,
     model: Option<String>,
     models: Option<Models>,
@@ -74,15 +72,46 @@ pub struct NewCodespaceView {
 
 impl NewCodespaceView {
     fn is_changed(&self, cx: &App) -> bool {
-        let typed = |input: &Entity<InputState>| !input.read(cx).value().trim().is_empty();
         self.preset != self.initial_preset
             || self.model_picked
-            || self.cpus.read(cx).value().trim() != self.form.defaults.cpus.to_string()
-            || self.memory.read(cx).value().trim() != format_memory(self.form.defaults.memory_mib)
-            || self.repositories.iter().any(|choice| {
-                !choice.enabled || typed(&choice.base_branch) || typed(&choice.branch)
-            })
+            || self.environment != self.form.environment
+            || !self.name.read(cx).value().trim().is_empty()
+            || self.cpus.read(cx).value().trim() != self.defaults.cpus.to_string()
+            || self.memory.read(cx).value().trim() != format_memory(self.defaults.memory_mib)
             || !self.message.read(cx).value().trim().is_empty()
+    }
+
+    fn defaults_of(form: &NewCodespaceForm, environment: Option<&str>) -> NewCodespaceDefaults {
+        match environment.and_then(|name| form.environment(name)) {
+            Some(found) => new_codespace_defaults(&form.codespaces, found),
+            None => NewCodespaceDefaults {
+                preset: None,
+                cpus: loom_client::oracle_proto::DEFAULT_CPUS,
+                memory_mib: loom_client::oracle_proto::DEFAULT_MEMORY_MIB,
+            },
+        }
+    }
+
+    fn choose_environment(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let defaults = Self::defaults_of(&self.form, Some(&name));
+        self.cpus.update(cx, |input, cx| {
+            input.set_value(defaults.cpus.to_string(), window, cx)
+        });
+        self.memory.update(cx, |input, cx| {
+            input.set_value(format_memory(defaults.memory_mib), window, cx)
+        });
+        if let Some(preset) = defaults
+            .preset
+            .clone()
+            .filter(|p| self.form.presets.iter().any(|known| &known.name == p))
+            && self.preset.as_ref() != Some(&preset)
+        {
+            self.choose_preset(preset, window, cx);
+        }
+        self.defaults = defaults;
+        self.environment = Some(name);
+        self.error = None;
+        cx.notify();
     }
 
     fn choose_preset(&mut self, preset: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -114,6 +143,24 @@ impl NewCodespaceView {
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(environment) = self.environment.clone() else {
+            self.error = Some("Select an environment.".to_owned());
+            cx.notify();
+            return;
+        };
+        let name = self.name.read(cx).value().trim().to_owned();
+        if name.is_empty() {
+            self.error = Some("Give the codespace a name.".to_owned());
+            cx.notify();
+            return;
+        }
+        if !valid_name(&name) {
+            self.error = Some(
+                "Use 1 to 40 lowercase letters, digits, and dashes for the name, and start with a letter.".to_owned(),
+            );
+            cx.notify();
+            return;
+        }
         let Some(preset) = self.preset.clone() else {
             self.error = Some("Select a preset.".to_owned());
             cx.notify();
@@ -133,42 +180,17 @@ impl NewCodespaceView {
             cx.notify();
             return;
         };
-        if !self.repositories.iter().any(|choice| choice.enabled) {
-            self.error = Some("Select one repository or more to clone.".to_owned());
-            cx.notify();
-            return;
-        }
-        let mut base_branches = BTreeMap::new();
-        let mut branches = BTreeMap::new();
-        let mut skip_repositories = Vec::new();
-        for choice in &self.repositories {
-            if !choice.enabled {
-                skip_repositories.push(choice.directory.clone());
-                continue;
-            }
-            for (input, map) in [
-                (&choice.base_branch, &mut base_branches),
-                (&choice.branch, &mut branches),
-            ] {
-                let value = input.read(cx).value().trim().to_owned();
-                if !value.is_empty() {
-                    map.insert(choice.directory.clone(), value);
-                }
-            }
-        }
         let text = self.message.read(cx).value().trim().to_owned();
         let first_message = (!text.is_empty()).then(|| FirstMessage {
             text,
             model: self.model.clone(),
         });
         let request = NewCodespaceRequest {
-            workspace: self.form.workspace.name.clone(),
+            environment,
+            name,
             preset,
             cpus,
             memory_mib,
-            base_branches,
-            branches,
-            skip_repositories,
             first_message,
         };
         window.close_dialog(cx);
@@ -178,6 +200,47 @@ impl NewCodespaceView {
     fn preset_info(&self) -> Option<&Preset> {
         let name = self.preset.as_deref()?;
         self.form.presets.iter().find(|p| p.name == name)
+    }
+
+    fn render_environment_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let items: Vec<(String, String)> = self
+            .form
+            .environments
+            .iter()
+            .map(|e| {
+                let label = if e.default {
+                    format!("{} (default) · {}", e.name, e.environment.host)
+                } else {
+                    format!("{} · {}", e.name, e.environment.host)
+                };
+                (e.name.clone(), label)
+            })
+            .collect();
+        let current = self.environment.clone();
+        let label = current
+            .clone()
+            .unwrap_or_else(|| "Select an environment".to_owned());
+        let this = cx.entity().downgrade();
+        Button::new("codespace-environment")
+            .outline()
+            .small()
+            .label(label)
+            .dropdown_menu(move |mut menu, _, _| {
+                for (name, label) in &items {
+                    let this = this.clone();
+                    let picked = name.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(label.clone())
+                            .checked(current.as_deref() == Some(name))
+                            .on_click(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                                let _ = this.update(cx, |view, cx| {
+                                    view.choose_environment(picked.clone(), window, cx)
+                                });
+                            }),
+                    );
+                }
+                menu
+            })
     }
 
     fn render_preset_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -266,56 +329,6 @@ impl NewCodespaceView {
                 )
             })
     }
-
-    fn render_repositories(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let heading = |text: &'static str| {
-            div()
-                .flex_1()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(text)
-        };
-        v_flex()
-            .gap_1()
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(div().w(px(160.)).text_sm().child("Repositories"))
-                    .child(heading("Base branch"))
-                    .child(heading("Branch")),
-            )
-            .children(self.repositories.iter().enumerate().map(|(ix, choice)| {
-                h_flex()
-                    .gap_2()
-                    .child(
-                        div().w(px(160.)).overflow_hidden().child(
-                            Checkbox::new(("codespace-repository", ix))
-                                .label(choice.directory.clone())
-                                .checked(choice.enabled)
-                                .on_click(cx.listener(move |this, checked: &bool, _, cx| {
-                                    if let Some(choice) = this.repositories.get_mut(ix) {
-                                        choice.enabled = *checked;
-                                    }
-                                    cx.notify();
-                                })),
-                        ),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .child(Input::new(&choice.base_branch).disabled(!choice.enabled)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .child(Input::new(&choice.branch).disabled(!choice.enabled)),
-                    )
-            }))
-            .child(div().text_xs().text_color(theme.muted_foreground).whitespace_normal().child(
-                "The codespace clones the selected repositories and makes the branch from the base branch in each repository.",
-            ))
-    }
 }
 
 impl Render for NewCodespaceView {
@@ -329,28 +342,37 @@ impl Render for NewCodespaceView {
                 .whitespace_normal()
                 .child(text)
         };
-        let host = match &self.form.host {
-            Some(host) => {
-                let state = if host.connected {
-                    "connected"
-                } else {
-                    "not connected"
-                };
-                match &host.report {
-                    Some(report) => format!(
-                        "The codespace runs on the host {} ({state}, {} CPUs, {}).",
-                        host.name,
-                        report.cpus,
-                        format_memory(report.memory_mib)
-                    ),
-                    None => format!("The codespace runs on the host {} ({state}).", host.name),
-                }
-            }
-            None => format!(
-                "The codespace runs on the host {}.",
-                self.form.workspace.host
-            ),
-        };
+        let environment = self
+            .environment
+            .as_deref()
+            .and_then(|name| self.form.environment(name));
+        let host_name = environment.map(|e| e.environment.host.clone());
+        let host = host_name
+            .as_ref()
+            .map(
+                |name| match self.form.hosts.iter().find(|h| &h.name == name) {
+                    Some(host) => {
+                        let state = if host.connected {
+                            "connected"
+                        } else {
+                            "not connected"
+                        };
+                        match &host.report {
+                            Some(report) => format!(
+                                "The codespace runs on the host {} ({state}, {} CPUs, {}).",
+                                host.name,
+                                report.cpus,
+                                format_memory(report.memory_mib)
+                            ),
+                            None => {
+                                format!("The codespace runs on the host {} ({state}).", host.name)
+                            }
+                        }
+                    }
+                    None => format!("The codespace runs on the host {name}."),
+                },
+            )
+            .unwrap_or_default();
         let accounts = self.preset_info().map(|preset| {
             if preset.model_accounts.is_empty() {
                 "The preset names no model accounts.".to_owned()
@@ -368,8 +390,20 @@ impl Render for NewCodespaceView {
             .as_ref()
             .map(|m| m.errors.clone())
             .unwrap_or_default();
-        let defaults = defaults_label(&self.form.workspace.defaults);
+        let defaults = environment.and_then(|e| defaults_label(&e.environment.defaults));
+        let startup = environment.is_some_and(|e| e.environment.startup_script.is_some());
         let no_presets = self.form.presets.is_empty();
+        let no_environments = self.form.environments.is_empty();
+        let typed = self.name.read(cx).value().trim().to_owned();
+        let shown = environment
+            .map(|e| {
+                format!(
+                    "{} / {}",
+                    e.name,
+                    if typed.is_empty() { "…" } else { &typed }
+                )
+            })
+            .unwrap_or_default();
         v_flex()
             .gap_3()
             .child(
@@ -378,13 +412,46 @@ impl Render for NewCodespaceView {
                     .text_color(theme.muted_foreground)
                     .whitespace_normal()
                     .child(format!(
-                        "Start a codespace for the workspace {} of {}. {host}",
-                        self.form.workspace.name, self.form.oracle
+                        "Start a codespace on the oracle {}. {host}",
+                        self.form.oracle
                     )),
             )
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(label("Environment"))
+                    .child(h_flex().child(self.render_environment_menu(cx)))
+                    .when(no_environments, |el| {
+                        el.child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.warning)
+                                .whitespace_normal()
+                                .child("The oracle has no environments. Make an environment in the oracle settings first."),
+                        )
+                    }),
+            )
             .when_some(defaults, |el, defaults| {
-                el.child(note(format!("Defaults of the workspace: {defaults}.")))
+                el.child(note(format!("Defaults of the environment: {defaults}.")))
             })
+            .when(startup, |el| {
+                el.child(note(
+                    "The agent runs the startup script of the environment when the codespace starts."
+                        .to_owned(),
+                ))
+            })
+            .child(
+                v_flex()
+                    .gap_1()
+                    .debug_selector(|| "codespace-name".into())
+                    .child(label("Name"))
+                    .child(Input::new(&self.name))
+                    .when(!shown.is_empty(), |el| {
+                        el.child(note(format!(
+                            "The codespace shows as {shown}. The codespace works in /workspaces."
+                        )))
+                    }),
+            )
             .child(
                 v_flex()
                     .gap_1()
@@ -419,7 +486,6 @@ impl Render for NewCodespaceView {
                             .child(Input::new(&self.memory)),
                     ),
             )
-            .child(self.render_repositories(cx))
             .child(
                 v_flex()
                     .gap_1()
@@ -456,17 +522,10 @@ impl Render for NewCodespaceView {
                         Button::new("create-codespace")
                             .primary()
                             .label("Create")
-                            .disabled(self.preset.is_none())
+                            .disabled(self.preset.is_none() || self.environment.is_none())
                             .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
                     ),
             )
-    }
-}
-
-fn branch_placeholder(repository: &Repository) -> String {
-    match &repository.base_branch {
-        Some(branch) => branch.clone(),
-        None => "the default branch".to_owned(),
     }
 }
 
@@ -479,47 +538,42 @@ pub fn open(
     cx: &mut App,
 ) -> Entity<NewCodespaceView> {
     let view = cx.new(|cx| {
+        let environment = form.environment.clone();
+        let defaults = NewCodespaceView::defaults_of(&form, environment.as_deref());
         let cpus = cx.new(|cx| {
             let mut state = InputState::new(window, cx).placeholder("2");
-            state.set_value(form.defaults.cpus.to_string(), window, cx);
+            state.set_value(defaults.cpus.to_string(), window, cx);
             state
         });
         let memory = cx.new(|cx| {
             let mut state = InputState::new(window, cx).placeholder("4 GiB");
-            state.set_value(format_memory(form.defaults.memory_mib), window, cx);
+            state.set_value(format_memory(defaults.memory_mib), window, cx);
             state
         });
-        let repositories = form
-            .workspace
-            .repositories
-            .iter()
-            .map(|repository| RepositoryChoice {
-                directory: directory(repository),
-                enabled: true,
-                base_branch: cx.new(|cx| {
-                    InputState::new(window, cx).placeholder(branch_placeholder(repository))
-                }),
-                branch: cx.new(|cx| InputState::new(window, cx).placeholder("loom/<codespace ID>")),
-            })
-            .collect();
+        let name = cx.new(|cx| InputState::new(window, cx).placeholder("fix-login"));
+        let name_changed = cx
+            .subscribe(&name, |_, _, _: &gpui_component::input::InputEvent, cx| {
+                cx.notify()
+            });
         let message = cx.new(|cx| {
             TextareaState::new(window, cx).auto_grow(3, 10).placeholder(
                 "The agent starts a session with this message when the codespace is ready.",
             )
         });
-        let preset = form
-            .defaults
+        let preset = defaults
             .preset
             .clone()
             .filter(|name| form.presets.iter().any(|p| &p.name == name))
             .or_else(|| form.presets.first().map(|p| p.name.clone()));
         let mut view = NewCodespaceView {
             form,
+            environment,
+            defaults,
+            name,
             preset: None,
             initial_preset: preset.clone(),
             cpus,
             memory,
-            repositories,
             message,
             model: None,
             models: None,
@@ -529,7 +583,7 @@ pub fn open(
             backend,
             on_create,
             generation: 0,
-            _subscriptions: Vec::new(),
+            _subscriptions: vec![name_changed],
         };
         if let Some(preset) = preset {
             view.choose_preset(preset, window, cx);

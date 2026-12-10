@@ -198,18 +198,6 @@ impl Store {
                 credentials.join(", ")
             )));
         }
-        let workspaces = names(
-            &tx,
-            "SELECT DISTINCT w.name FROM workspace_repositories r
-             JOIN workspaces w ON w.id = r.workspace WHERE r.provider = ?1 ORDER BY w.name",
-            id,
-        )?;
-        if !workspaces.is_empty() {
-            return Err(StoreError::Conflict(format!(
-                "the workspaces {} use this provider",
-                workspaces.join(", ")
-            )));
-        }
         tx.execute("DELETE FROM providers WHERE id = ?1", [to_i64(id)])?;
         tx.commit()?;
         Ok(true)
@@ -345,16 +333,16 @@ impl Store {
         else {
             return Ok(false);
         };
-        let workspaces = names(
+        let environments = names(
             &tx,
-            "SELECT w.name FROM workspace_git_credentials g
-             JOIN workspaces w ON w.id = g.workspace WHERE g.credential = ?1 ORDER BY w.name",
+            "SELECT e.name FROM environment_git_credentials g
+             JOIN environments e ON e.id = g.environment WHERE g.credential = ?1 ORDER BY e.name",
             to_u64(id),
         )?;
-        if !workspaces.is_empty() {
+        if !environments.is_empty() {
             return Err(StoreError::Conflict(format!(
-                "the workspaces {} use this credential",
-                workspaces.join(", ")
+                "the environments {} use this credential",
+                environments.join(", ")
             )));
         }
         tx.execute("DELETE FROM git_credentials WHERE id = ?1", [id])?;
@@ -486,12 +474,12 @@ impl Store {
             )));
         }
         let defaults = tx
-            .prepare("SELECT name FROM workspaces WHERE preset = ?1 ORDER BY name")?
+            .prepare("SELECT name FROM environments WHERE preset = ?1 ORDER BY name")?
             .query_map([id], |r| r.get(0))?
             .collect::<Result<Vec<String>, _>>()?;
         if !defaults.is_empty() {
             return Err(StoreError::Conflict(format!(
-                "the workspaces {} use this preset as their default",
+                "the environments {} use this preset as their default",
                 defaults.join(", ")
             )));
         }
@@ -500,25 +488,25 @@ impl Store {
         Ok(true)
     }
 
-    pub fn workspace_credentials(&self, workspace: u64) -> StoreResult<Vec<CredentialRow>> {
+    pub fn environment_credentials(&self, environment: u64) -> StoreResult<Vec<CredentialRow>> {
         let rows = self
             .conn()
             .prepare(&format!(
-                "{CREDENTIAL_SELECT} JOIN workspace_git_credentials g ON g.credential = c.id
-                 WHERE g.workspace = ?1 ORDER BY g.position"
+                "{CREDENTIAL_SELECT} JOIN environment_git_credentials g ON g.credential = c.id
+                 WHERE g.environment = ?1 ORDER BY g.position"
             ))?
-            .query_map([to_i64(workspace)], credential_row)?
+            .query_map([to_i64(environment)], credential_row)?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
     }
 
-    pub fn workspaces_with_credential(&self, credential: u64) -> StoreResult<Vec<String>> {
+    pub fn environments_with_credential(&self, credential: u64) -> StoreResult<Vec<String>> {
         let names = self
             .conn()
             .prepare(
-                "SELECT w.name FROM workspace_git_credentials g
-                      JOIN workspaces w ON w.id = g.workspace
-                      WHERE g.credential = ?1 ORDER BY w.name",
+                "SELECT e.name FROM environment_git_credentials g
+                      JOIN environments e ON e.id = g.environment
+                      WHERE g.credential = ?1 ORDER BY e.name",
             )?
             .query_map([to_i64(credential)], |r| r.get(0))?
             .collect::<Result<Vec<_>, _>>()?;
@@ -528,7 +516,7 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
-    use loom_oracle_proto::{Repository, Role, WorkspaceAccess, WorkspaceDefaults};
+    use loom_oracle_proto::{Environment, EnvironmentAccess, EnvironmentDefaults, Role};
 
     use super::*;
     use crate::seal::MasterKey;
@@ -670,27 +658,29 @@ mod tests {
             vec![("anthropic".to_owned(), account.id, "work".to_owned())]
         );
         let (host, _) = store.add_peer(Role::Host, "box", &[1; 32], None).unwrap();
-        let workspace = store
-            .create_workspace_in(
+        let environment = store
+            .set_environment(
                 "access",
                 host.id,
-                None,
-                &[],
-                &[],
-                &WorkspaceDefaults::default(),
-                &WorkspaceAccess {
-                    git_credentials: vec!["all".into(), "work".into()],
-                    secrets: [("NPM_TOKEN".into(), "npm".into())].into(),
-                    secret_files: [("~/.kube/config".into(), "kube".into())].into(),
+                &Environment {
+                    access: EnvironmentAccess {
+                        git_credentials: vec!["all".into(), "work".into()],
+                        secrets: [("NPM_TOKEN".into(), "npm".into())].into(),
+                        secret_files: [("~/.kube/config".into(), "kube".into())].into(),
+                    },
+                    ..Environment::default()
                 },
             )
             .unwrap();
-        assert_eq!(workspace.access.secrets["NPM_TOKEN"], "npm");
-        assert_eq!(workspace.access.secret_files["~/.kube/config"], "kube");
+        assert_eq!(environment.access.secrets["NPM_TOKEN"], "npm");
+        assert_eq!(environment.access.secret_files["~/.kube/config"], "kube");
         assert_eq!(store.presets_with_account(account.id).unwrap(), vec!["dev"]);
-        assert_eq!(store.workspaces_with_secret(secret.id).unwrap(), ["access"]);
         assert_eq!(
-            store.workspaces_with_secret(kubeconfig.id).unwrap(),
+            store.environments_with_secret(secret.id).unwrap(),
+            ["access"]
+        );
+        assert_eq!(
+            store.environments_with_secret(kubeconfig.id).unwrap(),
             ["access"]
         );
         assert_eq!(
@@ -710,14 +700,14 @@ mod tests {
             Err(StoreError::Conflict(_))
         ));
         let ordered: Vec<String> = store
-            .workspace_credentials(workspace.id)
+            .environment_credentials(environment.id)
             .unwrap()
             .into_iter()
             .map(|c| c.name)
             .collect();
         assert_eq!(ordered, vec!["all".to_owned(), "work".to_owned()]);
         assert_eq!(
-            store.workspaces_with_credential(work.id).unwrap(),
+            store.environments_with_credential(work.id).unwrap(),
             ["access"]
         );
         assert!(matches!(
@@ -739,47 +729,32 @@ mod tests {
         assert_eq!(again.agents_md, "rules");
         assert_eq!(again.skills, vec!["a".to_owned()]);
         assert!(again.accounts.is_empty());
-        assert!(store.delete_workspace("access").unwrap());
+        assert!(store.delete_environment("access").unwrap());
         assert!(store.delete_secret("npm").unwrap());
         assert!(store.delete_secret("kube").unwrap());
         assert!(store.delete_credential("work").unwrap());
 
-        let repository = Repository {
-            url: "https://ghe.example.com/acme/server.git".into(),
-            provider: Some("ghe".into()),
-            directory: Some("server".into()),
-            base_branch: None,
-            branch: None,
-        };
-        let defaults = WorkspaceDefaults {
+        let defaults = EnvironmentDefaults {
             preset: Some("dev".into()),
             cpus: Some(4),
             memory_mib: Some(8192),
         };
-        let workspace = store
-            .create_workspace(
-                "acme",
-                host.id,
-                std::slice::from_ref(&repository),
-                &[],
-                &defaults,
-            )
-            .unwrap();
-        assert_eq!(workspace.repositories, vec![repository]);
-        assert_eq!(workspace.defaults, defaults);
+        let mut input = Environment {
+            defaults: defaults.clone(),
+            ..Environment::default()
+        };
+        let environment = store.set_environment("acme", host.id, &input).unwrap();
+        assert_eq!(environment.defaults, defaults);
         let Err(StoreError::Conflict(message)) = store.delete_preset("dev") else {
             panic!("a default preset must stay");
         };
         assert!(message.contains("acme"), "{message}");
-        let cleared = WorkspaceDefaults {
+        input.defaults = EnvironmentDefaults {
             preset: None,
             ..defaults
         };
-        let workspace = store
-            .update_workspace("acme", None, None, None, Some(&cleared))
-            .unwrap()
-            .unwrap();
-        assert_eq!(workspace.defaults, cleared);
+        let environment = store.set_environment("acme", host.id, &input).unwrap();
+        assert_eq!(environment.defaults, input.defaults);
         assert!(store.delete_preset("dev").unwrap());
         assert!(store.preset_by_name("dev").unwrap().is_none());
         assert!(matches!(

@@ -3266,7 +3266,7 @@ impl Workspace {
                         .icon(IconName::Plus)
                         .tooltip("New codespace (ctrl-alt-n)")
                         .on_click(
-                            cx.listener(|this, _, window, cx| this.workspace_picker(window, cx)),
+                            cx.listener(|this, _, window, cx| this.oracle_picker(window, cx)),
                         ),
                 )
                 .child(
@@ -3352,7 +3352,14 @@ impl Workspace {
             }
         }
         list = list
-            .children(self.git_change_rows(&conn, &listing.files, false, 0, &touched, cx))
+            .children(self.git_change_rows(
+                &conn,
+                &listing.files,
+                (false, &listing.directories),
+                0,
+                &touched,
+                cx,
+            ))
             .when(listing.truncated, |el| {
                 el.child(note(format!(
                     "Showing the first {} files.",
@@ -3396,7 +3403,7 @@ impl Workspace {
                 .children(self.git_change_rows(
                     &conn,
                     &committed.files,
-                    true,
+                    (true, &listing.directories),
                     listing.files.len() + 1,
                     &touched,
                     cx,
@@ -3416,7 +3423,7 @@ impl Workspace {
         &self,
         conn: &Entity<AgentConnection>,
         files: &[GitChange],
-        committed: bool,
+        (committed, directories): (bool, &[String]),
         first_ix: usize,
         touched: &HashSet<PathBuf>,
         cx: &Context<Self>,
@@ -3429,11 +3436,10 @@ impl Workspace {
             DiffKind::Uncommitted
         };
         let open = self.open_diff_path(kind, cx);
-        let directories = self.codespace_directories(conn, cx);
         let mut last_repository = None;
         let mut rows = Vec::new();
         for (ix, change) in files.iter().enumerate() {
-            let repository = loom_view_model::codespaces::repository_of(&change.path, &directories);
+            let repository = loom_view_model::codespaces::repository_of(&change.path, directories);
             if repository.is_some() && repository != last_repository {
                 rows.push(
                     h_flex()
@@ -3616,7 +3622,7 @@ impl Workspace {
     fn on_new_session(&mut self, _: &NewSession, window: &mut Window, cx: &mut Context<Self>) {
         match self.active_connection.clone() {
             Some(conn) => self.new_session(conn, window, cx),
-            None if !self.hosts.is_empty() => self.workspace_picker(window, cx),
+            None if !self.hosts.is_empty() => self.oracle_picker(window, cx),
             None => notify::info(window, cx, "Pair with an oracle first."),
         }
     }
@@ -5053,34 +5059,24 @@ mod tests {
     }
 
     #[gpui::test]
-    fn an_oracle_shows_its_workspaces_and_opens_new_codespace(cx: &mut TestAppContext) {
+    fn an_oracle_shows_its_environments_and_opens_new_codespace(cx: &mut TestAppContext) {
         use crate::oracle::tests::{TestOracle, wait};
-        use loom_client::oracle_proto::{Repository, Role};
+        use loom_client::oracle_proto::{Environment, Role};
 
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let test = TestOracle::start(&root);
         let _host = test.pair_host("box");
         let host = test.oracle.store().peers(Some(Role::Host)).unwrap()[0].id;
-        let repository = |url: &str| Repository {
-            url: url.into(),
-            provider: None,
-            directory: None,
-            base_branch: None,
-            branch: None,
-        };
+        for name in ["acme", "beta"] {
+            test.oracle
+                .store()
+                .set_environment(name, host, &Environment::default())
+                .unwrap();
+        }
         test.oracle
             .store()
-            .create_workspace(
-                "acme",
-                host,
-                &[
-                    repository("https://github.com/acme/server.git"),
-                    repository("https://github.com/acme/web.git"),
-                ],
-                &[],
-                &Default::default(),
-            )
+            .set_default_environment(Some("beta"))
             .unwrap();
         test.oracle.set_preset("dev", "", None, None, None).unwrap();
 
@@ -5107,7 +5103,7 @@ mod tests {
         wait(cx, |cx| {
             ws.read(cx).hosts[0].oracle.as_ref().is_some_and(|link| {
                 let link = link.read(cx);
-                !link.workspaces.is_empty() && !link.presets.is_empty() && !link.hosts.is_empty()
+                link.environments().len() == 2 && !link.presets.is_empty() && !link.hosts.is_empty()
             })
         });
         cx.run_until_parked();
@@ -5120,11 +5116,16 @@ mod tests {
 
         let link = ws.read_with(cx, |ws, _| ws.hosts[0].oracle.clone().unwrap());
         ws.update_in(cx, |ws, window, cx| {
-            ws.new_codespace_dialog(link.clone(), "acme", window, cx)
+            ws.new_codespace_dialog(link.clone(), None, window, cx)
         });
         cx.run_until_parked();
         assert!(has_dialog(cx));
         assert!(cx.debug_bounds("create-codespace").is_some());
+        assert!(cx.debug_bounds("codespace-name").is_some());
+        click("create-codespace", cx);
+        assert!(has_dialog(cx), "a codespace without a name cannot start");
+        let codespaces = test.oracle.store().codespaces().unwrap();
+        assert!(codespaces.is_empty());
         cx.update(|window, cx| window.close_dialog(cx));
         cx.run_until_parked();
 
@@ -5138,30 +5139,13 @@ mod tests {
         cx.run_until_parked();
         assert!(has_dialog(cx));
         assert!(cx.debug_bounds("oracle-settings").is_some());
-        assert!(cx.debug_bounds("settings-page-workspaces").is_some());
-        click("settings-page-workspaces", cx);
-        assert!(cx.debug_bounds("settings-workspace-0").is_some());
+        assert!(cx.debug_bounds("settings-page-workspaces").is_none());
+        click("settings-page-environments", cx);
+        assert!(cx.debug_bounds("settings-environment-1").is_some());
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         assert!(!has_dialog(cx));
         assert!(cx.debug_bounds("oracle-settings").is_none());
-
-        cx.dispatch_action(OracleSettings);
-        cx.run_until_parked();
-        click("settings-page-workspaces", cx);
-        click("new-workspace", cx);
-        assert!(
-            cx.debug_bounds("dialog-1").is_some(),
-            "no repository search"
-        );
-        cx.simulate_input("acme/app");
-        cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
-        assert!(
-            cx.debug_bounds("dialog-1").is_some(),
-            "Enter closed the repository search"
-        );
-        assert!(cx.debug_bounds("search-error").is_some());
     }
 
     #[gpui::test]
@@ -5176,13 +5160,14 @@ mod tests {
         let _host = test.pair_host("box");
         let store = test.oracle.store();
         let host = store.peers(Some(Role::Host)).unwrap()[0].id;
-        let workspace = store
-            .create_workspace("acme", host, &[], &[], &Default::default())
+        let environment = store
+            .set_environment("acme", host, &Default::default())
             .unwrap();
         let row = CodespaceRow {
             id: "k3x9".into(),
-            workspace: workspace.id,
-            workspace_name: "acme".into(),
+            name: "main".into(),
+            environment: environment.id,
+            environment_name: "acme".into(),
             host,
             host_name: "box".into(),
             preset: None,
@@ -5192,9 +5177,6 @@ mod tests {
             cpus: 2,
             memory_mib: 4096,
             instance: "loom-k3x9".into(),
-            branch: "loom/k3x9".into(),
-            base_branch: None,
-            repositories: Vec::new(),
             client_version: None,
             agent: None,
             step: None,
@@ -5281,13 +5263,14 @@ mod tests {
         let _host = test.pair_host("box");
         let store = test.oracle.store();
         let host = store.peers(Some(Role::Host)).unwrap()[0].id;
-        let workspace = store
-            .create_workspace("acme", host, &[], &[], &Default::default())
+        let environment = store
+            .set_environment("acme", host, &Default::default())
             .unwrap();
         let row = CodespaceRow {
             id: "k3x9".into(),
-            workspace: workspace.id,
-            workspace_name: "acme".into(),
+            name: "main".into(),
+            environment: environment.id,
+            environment_name: "acme".into(),
             host,
             host_name: "box".into(),
             preset: None,
@@ -5297,9 +5280,6 @@ mod tests {
             cpus: 2,
             memory_mib: 4096,
             instance: "loom-k3x9".into(),
-            branch: "loom/k3x9".into(),
-            base_branch: None,
-            repositories: Vec::new(),
             client_version: None,
             agent: Some(AgentAddress {
                 host_id: "ab".repeat(32),

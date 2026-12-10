@@ -179,7 +179,7 @@ impl SettingsView {
     ) {
         self.confirm_then(
             format!("Delete the volume {name} on {host}?"),
-            "The host deletes the files of the volume. The oracle refuses this while a workspace or open codespace uses the volume.".to_owned(),
+            "The host deletes the files of the volume. The oracle refuses this while an environment or open codespace uses the volume.".to_owned(),
             "Delete",
             move |this, window, cx| {
                 let (host, volume) = (host.clone(), name.clone());
@@ -231,7 +231,7 @@ impl SettingsView {
         );
     }
 
-    fn edit_environment(&mut self, host: &Host, window: &mut Window, cx: &mut Context<Self>) {
+    fn edit_host_environment(&mut self, host: &Host, window: &mut Window, cx: &mut Context<Self>) {
         let link = self.link.clone();
         let name = host.name.clone();
         let current = host.environment.clone();
@@ -343,7 +343,7 @@ impl SettingsView {
     fn remove_host(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
         self.confirm_then(
             format!("Remove the host {name}?"),
-            "The host cannot connect to the oracle again. The oracle refuses this while workspaces or codespaces use the host.".to_owned(),
+            "The host cannot connect to the oracle again. The oracle refuses this while environments or codespaces use the host.".to_owned(),
             "Remove",
             move |this, window, cx| {
                 let host = name.clone();
@@ -388,7 +388,10 @@ impl SettingsView {
                         })),
                 )
                 .separator()
-                .item(PopupMenuItem::new("Environment…").on_click(action(Self::edit_environment)))
+                .item(
+                    PopupMenuItem::new("Environment…")
+                        .on_click(action(Self::edit_host_environment)),
+                )
                 .item(PopupMenuItem::new("SSH destination…").on_click(action(Self::edit_ssh)))
                 .item(PopupMenuItem::new("Limits…").on_click(action(Self::edit_limits)))
                 .separator()
@@ -567,7 +570,7 @@ impl SettingsView {
         }
         let link = self.link.read(cx);
         let volumes = volumes_on_host(&link.config.volumes, &host.name);
-        let workspaces = &link.workspaces;
+        let environments = link.environments();
         el = el.child(
             h_flex()
                 .pt_1()
@@ -609,12 +612,13 @@ impl SettingsView {
                 Some(Err(err)) => Some(format!("size unknown: {err}")),
                 None => None,
             };
-            let used: Vec<String> = workspaces
+            let used: Vec<String> = environments
                 .iter()
-                .filter(|w| {
-                    w.host == host.name && w.volumes.iter().any(|m| m.volume == volume.name)
+                .filter(|e| {
+                    e.environment.host == host.name
+                        && (e.environment.volumes.iter()).any(|m| m.volume == volume.name)
                 })
-                .map(|w| w.name.clone())
+                .map(|e| e.name.clone())
                 .collect();
             let mut parts = vec![volume_label(volume)];
             if let Some(size) = size {
@@ -624,7 +628,7 @@ impl SettingsView {
                 parts.push("not created yet".to_owned());
             }
             if !used.is_empty() {
-                parts.push(format!("workspaces {}", used.join(", ")));
+                parts.push(format!("environments {}", used.join(", ")));
             }
             let (vol_host, vol_name) = (host.name.clone(), volume.name.clone());
             el = el.child(

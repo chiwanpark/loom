@@ -622,7 +622,7 @@ impl SettingsView {
                 .child(self.render_preset_skills(draft, cx))
                 .when(!form_view, |el| {
                     el.child(detail(
-                        "Set model accounts in llm.accounts. Set Git credentials and secrets on the Workspaces page.",
+                        "Set model accounts in llm.accounts. Set Git credentials and secrets on the Environments page.",
                         cx,
                     ))
                     .child(detail(hint, cx))

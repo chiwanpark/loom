@@ -182,7 +182,7 @@ impl Loom {
             LoomError::invalid("a notification of a version this app does not know")
         })?;
         let mut notice = PushNotice::of(&key.oracle, notice);
-        notice.workspace = format!("{} · {}", key.workspace, key.branch);
+        notice.workspace = format!("{} / {}", key.environment, key.name);
         notice.codespace = Some(key.codespace);
         Ok(notice)
     }
@@ -208,11 +208,8 @@ impl Loom {
         host: String,
         instance: String,
     ) -> Result<Arc<AgentConnection>> {
-        let (relay, directories) = self.codespace_relay(&host, &instance)?;
-        let connection =
-            AgentConnection::open(relay, InstanceId(instance), self.identity.clone()).await?;
-        connection.set_directories(directories);
-        Ok(connection)
+        let relay = self.codespace_relay(&host, &instance)?;
+        AgentConnection::open(relay, InstanceId(instance), self.identity.clone()).await
     }
 }
 
@@ -237,18 +234,17 @@ impl Loom {
             vec![crate::oracle::CodespaceKey {
                 oracle: name.clone(),
                 codespace: instance.clone(),
-                workspace: instance.clone(),
-                branch: "main".into(),
+                environment: instance.clone(),
+                name: "main".into(),
                 host_id,
                 host_key,
                 instance: Some(instance),
-                repositories: Vec::new(),
             }],
         );
         Ok(())
     }
 
-    fn codespace_relay(&self, name: &str, instance: &str) -> Result<(RelayHost, Vec<String>)> {
+    fn codespace_relay(&self, name: &str, instance: &str) -> Result<RelayHost> {
         let url = {
             let hosts = self.lock();
             hosts
@@ -264,9 +260,8 @@ impl Loom {
             .ok_or_else(|| LoomError::Offline {
                 message: format!("{name} lists no codespace with the agent {instance}"),
             })?;
-        let relay = RelayHost::from_parts(&url, &key.host_id, &key.host_key, None)
-            .map_err(|err| LoomError::invalid(err.to_string()))?;
-        Ok((relay, key.repositories))
+        RelayHost::from_parts(&url, &key.host_id, &key.host_key, None)
+            .map_err(|err| LoomError::invalid(err.to_string()))
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Vec<Host>> {
@@ -368,12 +363,11 @@ mod tests {
             vec![crate::oracle::CodespaceKey {
                 oracle: "next".into(),
                 codespace: "c1".into(),
-                workspace: "acme".into(),
-                branch: "loom/c1".into(),
+                environment: "acme".into(),
+                name: "login".into(),
                 host_id: host_id.clone(),
                 host_key: encode_key(&agent.static_public()),
                 instance: Some("i1".into()),
-                repositories: vec!["app".into()],
             }],
         );
         let notice = loom_client::proto::push::PushNotice {
@@ -394,7 +388,7 @@ mod tests {
         let opened = loom.open_push(host_id.clone(), payload.clone()).unwrap();
         assert_eq!(opened.host, "next");
         assert_eq!(opened.codespace.as_deref(), Some("c1"));
-        assert_eq!(opened.workspace, "acme · loom/c1");
+        assert_eq!(opened.workspace, "acme / login");
         assert_eq!(opened.session, "s1");
 
         let again = Loom::new(dir.path().to_string_lossy().into_owned()).unwrap();

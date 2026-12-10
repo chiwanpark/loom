@@ -63,13 +63,13 @@ The app removes the hosts that it paired with before Loom-Next, because Loom no 
 
 ## Codespaces
 
-An oracle keeps workspaces, presets, and codespaces. Each session runs in a codespace. See [Oracle](oracle.md) and [Hosts and codespaces](host.md).
+An oracle keeps environments, presets, and codespaces. A codespace is a launched environment on the host of the environment. Each session runs in a codespace. See [Oracle](oracle.md) and [Hosts and codespaces](host.md).
 
 The start screen shows the codespaces of the paired oracles. A closed codespace does not show.
 
-- Sessions that need you come first, under **Needs you**. These are the sessions that wait for approval of a tool call, and then the sessions that completed a turn that you did not see yet, newest first. Each card shows the title of the session, the workspace, and the branch. Tap a card to open the session. A completed session leaves the list when you open it in a client.
-- The other codespaces show under the name of their workspace. If you paired with more than one oracle, the name of the oracle follows the name of the workspace.
-- For each codespace, the screen shows the branch, the host, the preset, the status, and the number of open sessions. Its icon shows what the sessions do: needs approval, working, or completed.
+- Sessions that need you come first, under **Needs you**. These are the sessions that wait for approval of a tool call, and then the sessions that completed a turn that you did not see yet, newest first. Each card shows the title of the session and its codespace, for example `server / login`. Tap a card to open the session. A completed session leaves the list when you open it in a client.
+- The other codespaces show under the name of their environment. If you paired with more than one oracle, the name of the oracle follows the name of the environment.
+- For each codespace, the screen shows the name, the host, the preset, the status, and the number of open sessions. Its icon shows what the sessions do: needs approval, working, or completed.
 - If the app cannot connect to an oracle, a line at the top shows the oracle and the error, with **Retry**.
 - Pull the list down to refresh it.
 
@@ -79,32 +79,16 @@ The menu of the start screen has **Oracles** and **Font**.
 
 ### New codespace
 
-1. Press **+** on the start screen and select a workspace.
-2. Select the preset. The screen starts with the defaults of the workspace. For a value that the workspace does not set, it uses the value of the last codespace of the workspace. Each codespace needs a preset. The screen shows the host of the workspace and the model accounts of the preset.
-3. Set the CPU limit and the memory limit, for example `4 GiB`.
-4. Under **Repositories**, select the repositories to clone. Each repository of the workspace has a check box, and all are selected at first. Clear the check box of a repository that the codespace does not need. Select one repository or more. A cleared repository hides its fields.
-5. Optional: for each repository, type the **Base branch** and the **Branch**, for example `main` and `feature/login`. The agent makes the branch from the base branch. An empty **Base branch** uses the base branch of the workspace, or the default branch of the repository. An empty **Branch** uses `loom/<codespace>`. A repository of a Git provider that has no branches, such as a new empty repository, uses its base branch instead, and the progress screen shows a warning that the branch changed. See [Empty repositories](oracle.md#empty-repositories). Two open codespaces of a workspace cannot use the same branch in the same repository.
-6. Optional: type the first message and select its model.
-7. Press **Create**.
+1. Press **+** on the start screen and select an environment. The default environment of each oracle shows **(default)**.
+2. Type the name of the codespace, for example `login`. The name has lowercase letters, digits, and dashes. Two open codespaces of an environment cannot have the same name. The codespace shows as `<environment> / <name>`.
+3. Select the preset. The screen starts with the defaults of the environment. For a value that the environment does not set, it uses the value of the last codespace of the environment. Each codespace needs a preset. The screen shows the host of the environment and the model accounts of the preset.
+4. Set the CPU limit and the memory limit, for example `4 GiB`.
+5. Optional: type the first message and select its model.
+6. Press **Create**.
 
-A progress screen shows the warnings of the oracle and the steps of the start. When the codespace is ready, press **Open**.
+A progress screen shows the warnings of the oracle and the steps of the start. When the codespace is ready, press **Open**. The codespace does not clone repositories. The startup script of the environment can clone them. See [Startup script](host.md#startup-script).
 
-### New workspace
-
-1. Press **+** on the start screen and select **New workspace**. If you paired with more than one oracle, select **New workspace on** the oracle.
-2. Add a repository. Type a search, such as `owner/name`, and select a repository in the results. The search uses the Git credentials of the Git provider. If the oracle has more than one Git provider, select the provider first. You can also type the URL of a repository and press **Add**.
-3. Optional: add more repositories with **Add repository**. Tap a repository to set its directory in `/workspaces` and its base branch. An empty base branch becomes the default branch of the repository when you create the workspace. See [Git providers](oracle.md#git-providers). Press **×** to remove a repository.
-4. Make sure that the name is correct. The app suggests a name from the first repository. A name has lowercase letters, digits, and dashes, and starts with a letter.
-5. Select the host. The codespaces of the workspace run on this host.
-6. Optional: if the oracle has environments, select one. **Default** uses the default environment of the oracle, or the default image if there is no default environment.
-7. Optional: press **Add volume** to mount a volume of the selected host at an absolute path in the codespace.
-8. Optional: under **Defaults**, select a preset and type the CPUs and the memory, for example `4 GiB`. A new codespace of the workspace starts with these values.
-9. Optional: under **Access (optional)**, select the Git credentials. In **Secret variables**, type one `VARIABLE=secret-name` on each line. In **Secret files**, type one `path=secret-name` on each line. See [Workspace access](oracle.md#workspace-access).
-10. Press **Create**. If the oracle shows warnings, for example for a repository that has no Git credential, the app shows them.
-
-The app then opens the **New codespace** screen for the new workspace.
-
-To change or delete a workspace, use the **Workspaces** page of the oracle settings in the desktop client. To make a volume or a Git provider, also use the desktop client.
+The app cannot make, change, or delete an environment. Use the **Environments** page of the oracle settings in the desktop client. To make a volume or a Git provider, also use the desktop client.
 
 ### Codespace menu
 
@@ -118,7 +102,7 @@ The menu of a codespace row on the start screen has these items:
 
 In an open codespace, the menu of the top bar also has **Stop codespace** and **Close codespace**. After you stop or close the codespace, the app goes back to the start screen.
 
-In a codespace with more than one repository, **Changes** shows the files under the name of their repository.
+When `/workspaces` has more than one repository, **Changes** shows the files under the name of their repository.
 
 The model picker shows the account name of each model provider.
 
@@ -126,7 +110,7 @@ The app tells the oracle where to send notifications. The oracle gives this to t
 
 ## Sessions
 
-Tap a codespace to open it. The top bar shows the title of the session or the terminal that shows, and the workspace and the branch of the codespace below it. A completed session becomes idle when you open it in the app.
+Tap a codespace to open it. The top bar shows the title of the session or the terminal that shows, and the environment and the name of the codespace below it. A completed session becomes idle when you open it in the app.
 
 Tap the title to open the session list. The list shows the oracle and the host of the codespace, the open sessions, and the terminals. A dot next to the title tells you that a different session of the codespace waits for approval or completed a turn.
 
@@ -151,7 +135,7 @@ The menu of the top bar has three groups:
 1. Tap the title in the top bar and choose **Resume a session**, or run `/resume`.
 2. Select a session. You can type to find a session by its title.
 
-The list shows the archived sessions of the codespace, and the sessions of the closed codespaces of the same workspace, newest first. The session opens and shows. See [Session archive](oracle.md#session-archive).
+The list shows the archived sessions of the codespace, and the sessions of the closed codespaces of the same environment, newest first. The session opens and shows. See [Session archive](oracle.md#session-archive).
 
 ### In a session
 

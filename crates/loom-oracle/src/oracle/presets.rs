@@ -18,7 +18,7 @@ const MAX_TITLE: usize = 500;
 fn session(row: &SessionRow) -> CodespaceSession {
     CodespaceSession {
         codespace: row.codespace.clone(),
-        workspace: row.workspace.clone(),
+        environment: row.environment.clone(),
         session: row.session.clone(),
     }
 }
@@ -104,7 +104,7 @@ impl Oracle {
         });
         self.emit(Event::ConfigChanged {
             presets: vec![name.to_owned()],
-            workspaces: Vec::new(),
+            environments: Vec::new(),
         });
         Ok(preset)
     }
@@ -119,7 +119,7 @@ impl Oracle {
     pub(super) fn agent_bundle(
         &self,
         preset: Option<u64>,
-        workspace: u64,
+        environment: u64,
     ) -> Result<PresetBundle, OracleError> {
         let Some(row) = preset
             .map(|id| self.store.preset(id))
@@ -137,7 +137,7 @@ impl Oracle {
                 content,
             })
             .collect();
-        let bindings = self.store.workspace_secret_bindings(workspace)?;
+        let bindings = self.store.environment_secret_bindings(environment)?;
         let value = |id| -> Result<Secret, OracleError> {
             Ok(Secret::new(self.store.secret_value(id)?.as_str()))
         };
@@ -176,7 +176,7 @@ impl Oracle {
     fn secret_info(&self, row: &SecretRow) -> Result<SecretInfo, OracleError> {
         Ok(SecretInfo {
             name: row.name.clone(),
-            workspaces: self.store.workspaces_with_secret(row.id)?,
+            environments: self.store.environments_with_secret(row.id)?,
             created_at: row.created_at,
             updated_at: row.updated_at,
         })
@@ -210,10 +210,10 @@ impl Oracle {
         let row = self.store.put_secret(name, value)?;
         self.audit(by, "secret_set", &format!("secret {name}"));
         let info = self.secret_info(&row)?;
-        if !info.workspaces.is_empty() {
+        if !info.environments.is_empty() {
             self.emit(Event::ConfigChanged {
                 presets: Vec::new(),
-                workspaces: info.workspaces.clone(),
+                environments: info.environments.clone(),
             });
         }
         self.emit(Event::SecretChanged {
@@ -269,7 +269,7 @@ impl Oracle {
             self.emit(Event::SessionChanged {
                 session: CodespaceSession {
                     codespace: row.id.clone(),
-                    workspace: row.workspace_name.clone(),
+                    environment: row.environment_name.clone(),
                     session: summary.clone(),
                 },
             });

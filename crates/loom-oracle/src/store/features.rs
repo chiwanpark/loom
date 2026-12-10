@@ -1,4 +1,4 @@
-use loom_oracle_proto::{Environment, Feature, NamedFeature};
+use loom_oracle_proto::{Feature, Image, NamedFeature};
 use rusqlite::{OptionalExtension, params};
 
 use super::{Store, StoreError, StoreResult, now_unix, to_i64, to_u64};
@@ -100,7 +100,7 @@ impl Store {
             .collect::<Result<Vec<_>, _>>()?;
         let mut users = Vec::new();
         for (env_name, data) in environments {
-            let environment: Environment =
+            let environment: Image =
                 serde_json::from_str(&data).map_err(|_| StoreError::Malformed("environment"))?;
             if environment.features.iter().any(|f| f == name) {
                 users.push(env_name);

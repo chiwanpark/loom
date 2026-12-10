@@ -216,8 +216,8 @@ mod tests {
 
         let codespace = |state: &str, version: Option<&str>| -> Codespace {
             serde_json::from_value(json!({
-                "id": "c1", "workspace": "acme", "host": "box", "state": state,
-                "cpus": 1, "memory_mib": 512, "instance": "loom-c1", "branch": "loom/c1",
+                "id": "c1", "name": "main", "environment": "acme", "host": "box", "state": state,
+                "cpus": 1, "memory_mib": 512, "instance": "loom-c1",
                 "created_at": 1, "updated_at": 1,
                 "agent": {"host_id": "h", "host_key": "k", "version": version},
             }))

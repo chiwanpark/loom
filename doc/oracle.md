@@ -5,7 +5,7 @@ The oracle is the central service of Loom.
 The oracle does these things:
 
 - It is the relay between the clients and the agents of the codespaces.
-- It has a control service. Paired devices manage hosts, Git providers and credentials, model accounts, secrets, presets, workspaces, notes, and volumes through this service.
+- It has a control service. Paired devices manage hosts, environments, Git providers and credentials, model accounts, secrets, presets, notes, and volumes through this service.
 - It starts codespaces on hosts. See [Hosts and codespaces](host.md).
 - It keeps its data in a SQLite store. It encrypts the secrets in the store with a master key.
 
@@ -170,7 +170,7 @@ The agents send their session metrics every 5 minutes and when their activity ch
 
 ## Audit log
 
-The oracle records each change: pairings, devices, hosts, workspaces, presets, credentials, and codespaces. The entries show the device that made the change. Entries without a device are changes of the oracle itself, such as an idle stop (`codespace_idle_stopped`) or a deletion after the retention (`codespace_expired`). Read the log in **Settings > Audit log** of the desktop app.
+The oracle records each change: pairings, devices, hosts, environments, presets, credentials, and codespaces. The entries show the device that made the change. Entries without a device are changes of the oracle itself, such as an idle stop (`codespace_idle_stopped`) or a deletion after the retention (`codespace_expired`). Read the log in **Settings > Audit log** of the desktop app.
 
 ## Session archive
 
@@ -185,7 +185,7 @@ If the host is not connected, the archive and the delete wait for the host. If t
 
 A lost codespace has no archive, because its instance is not there.
 
-Only the agents of the same workspace read an archive. Clients do not read it. To continue a session of a closed codespace, resume it in an open codespace of the same workspace:
+Only the agents of the same environment read an archive. Clients do not read it. To continue a session of a closed codespace, resume it in an open codespace of the same environment:
 
 - In the desktop client, click **Resume** below the prompt box. See [Resume a session](desktop.md#resume-a-session).
 - In the Android app, choose **Resume a session** in the menu of a session.
@@ -201,20 +201,10 @@ A Git provider is github.com or a GitHub Enterprise Server. It has a name, a web
 
 Each host tests which providers it reaches when it connects and when a provider changes. The oracle keeps a result for 10 minutes.
 
-A workspace can have up to 20 repositories. The oracle finds the provider of a repository from the start of its URL. A repository whose URL matches no provider is public: the codespace clones it without a credential.
+The host of an environment must reach the Git providers of the Git credentials of the environment:
 
-When you save a workspace, the oracle sets the base branch of each repository that has no base branch. It uses the default branch that the provider tells for the repository at that time. If the oracle cannot find the default branch, for example because the repository has no provider, the base branch stays empty and the oracle gives a warning. Then a codespace uses the default branch of the repository when it clones it. A later change of the default branch on the provider does not change the workspace. To use the new default branch, clear the base branch and save the workspace again.
-
-The host of a workspace must reach the providers of all its repositories:
-
-- When you save a workspace, the oracle refuses it if the host is connected and cannot reach a provider.
+- When you save an environment, the oracle refuses it if the host is connected and cannot reach a provider.
 - When you make a codespace, the oracle refuses it if the host is not connected or cannot reach a provider.
-
-### Empty repositories
-
-A repository with no branches, such as a new empty repository on GitHub, has no base branch to start from. On GitHub, the first branch that you push to an empty repository becomes its default branch. Thus, when you create a codespace, the oracle asks the provider if each repository has branches. For an empty repository, the codespace uses the base branch of the repository instead of the branch that you gave or `loom/<codespace>`. If the repository has no base branch, the codespace uses the default branch that the provider tells. The oracle gives a warning for each repository whose branch changed. Then your first push makes the base branch.
-
-The oracle cannot do this check for a repository that has no provider. Then the codespace clones the empty repository and makes its usual branch.
 
 ### Git credentials
 
@@ -245,13 +235,13 @@ llm:
 
 All names must exist when you save the preset. The oracle refuses to delete a model account while a preset uses it.
 
-A preset cannot set `git.credentials`, `environment.secrets`, or `environment.secret_files`. Set the Git credentials and the secrets in the access of the workspace. See [Workspace access](#workspace-access).
+A preset cannot set `git.credentials`, `environment.secrets`, or `environment.secret_files`. Set the Git credentials and the secrets in the access of the environment. See [Environment access](#environment-access).
 
 The agent sets some sections itself: `allowed_roots`, `socket`, `storage`, `lifecycle`, `relay.enabled`, `relay.url`, and `environment.env_file`. A preset with one of these sections is not valid. In a preset, the default of `policy.default` is `allow`, because the codespace is the sandbox. The file can set `policy.default: ask`.
 
 A preset selects skills by their names. The skills must exist on the oracle when you save the preset. See [Skills](#skills). A preset cannot set `skills.paths`. A preset that an earlier version saved with `skills.paths` keeps working, but the oracle refuses to save it again until you remove `skills.paths`.
 
-When a preset, a model account, or a skill of a preset changes, the oracle sends `config_changed` with the names of the presets. When the secrets of a workspace change, or the value of a secret that a workspace uses changes, the oracle sends `config_changed` with the names of the workspaces. The codespaces of these presets and workspaces read the new configuration. New sessions use it at once.
+When a preset, a model account, or a skill of a preset changes, the oracle sends `config_changed` with the names of the presets. When the secrets of an environment change, or the value of a secret that an environment uses changes, the oracle sends `config_changed` with the names of the environments. The codespaces of these presets and environments read the new configuration. New sessions use it at once.
 
 ### Skills
 
@@ -274,71 +264,81 @@ A codespace never gets a refresh token. The agent asks the oracle for an access 
 
 ### Git in a codespace
 
-For each repository, the codespace uses the Git credential of the workspace with the smallest scope that matches. If two credentials have the same scope, the first in the list wins. See [Workspace access](#workspace-access).
+An environment has at most one Git credential for each Git provider. For each repository, the codespace uses the Git credential of the environment for the provider of the repository, if its scope matches the repository. A repository whose URL matches no provider, or that is out of the scope of the credential, gets no token: the codespace can only read it if it is public. See [Environment access](#environment-access).
 
-The codespace configures Git for each provider:
+The codespace configures Git for each provider of its Git credentials:
 
 - The Git credential helper asks the oracle for the token of each repository when Git needs it. Git does not keep the token.
-- `gh` uses the credential of the first repository of the provider. The codespace writes this token to the configuration file of `gh`.
-- The Git name and email come from the provider. If the provider has no name, the codespace uses the login of the credential. If the provider is github.com and has no email, the codespace uses the noreply address of the login. For other providers, set the email on the provider. When the codespace has no email for a provider, the oracle shows a warning when you save the workspace.
+- `gh` signs in to each provider with the credential of the environment for this provider. The codespace writes the tokens to the configuration file of `gh`.
+- The Git name and email come from the provider. If the provider has no name, the codespace uses the login of the credential. If the provider is github.com and has no email, the codespace uses the noreply address of the login. For other providers, set the email on the provider. When the codespace has no email for a provider, the oracle shows a warning when you save the environment. Git uses the name and the email of the provider of the remote URL of each repository.
 
-When a provider, a credential, or the Git credentials of a workspace change, the oracle sends `git_changed` to the codespaces. They read the new setup.
+When a provider, a credential, or the Git credentials of an environment change, the oracle sends `git_changed` to the codespaces. They read the new setup.
 
 ### Agent configuration in a codespace
 
-The agent of a codespace writes its preset and the secrets of its workspace to these files:
+The agent of a codespace writes its preset and the secrets of its environment to these files:
 
 - `agent.yaml` goes to `~/.config/loom/agent.yaml`, and `AGENTS.md` goes to `~/.config/loom/AGENTS.md`.
 - The skills go to `~/.config/loom/skills/`.
 - The secrets go to `~/.local/share/loom/secrets.env`, with mode 0600. The agent reads this file as its environment file. The model sees only the variable names.
 - The secret files go to their paths, with mode 0600. The agent hides their secret values from the model. See [Secret files](environment.md#secret-files).
 
-The agent also reads `AGENTS.md`, `.loom/skills/`, and `.agents/skills/` of each repository of the workspace.
+The agent also reads `AGENTS.md`, `.loom/skills/`, and `.agents/skills/` of each repository in `/workspaces` when it starts.
 
-The oracle keeps the notes of each workspace, with a revision number. A new codespace gets the notes of its workspace. While the codespace runs, the agent does not send each change of its notes to the oracle. The agent sends its notes at these times:
+The oracle keeps the notes of each directory of an environment, with a revision number. A new codespace gets the notes of its environment. While the codespace runs, the agent does not send each change of its notes to the oracle. The agent sends its notes at these times:
 
 - When you archive a session that changed the notes. One model call with the model of the session cleans up the notes for the archived session.
 - Before the codespace stops or closes. The oracle waits up to 3 minutes for the agent before it stops the instance.
 
-The agent sends its notes with the revision that its notes started from. If a different codespace or a device changed the notes of the workspace after that revision, the oracle refuses the notes. Then the agent gets the latest notes, merges them into its notes with one model call, and sends them again. After 3 refusals, the oracle keeps its notes. When a codespace resumes, the agent gets the latest notes of the workspace if its own notes did not change. The agent also sends a summary of each session: the title, the state, and the model.
+The agent sends its notes with the revision that its notes started from. If a different codespace or a device changed the notes of the directory after that revision, the oracle refuses the notes. Then the agent gets the latest notes, merges them into its notes with one model call, and sends them again. After 3 refusals, the oracle keeps its notes. When a codespace resumes, the agent gets the latest notes of the directory if its own notes did not change. The agent also sends a summary of each session: the title, the state, and the model.
 
-## Workspace defaults
+## Environment defaults
 
-A workspace can have a default preset, a default number of CPUs, and a default memory limit. Set them in the workspace form of the desktop client or of the Android app.
+An environment can have a default preset, a default number of CPUs, and a default memory limit. Set them in the environment form of the desktop client.
 
-- When a `create_codespace` request has no `preset`, the codespace gets the default preset of the workspace. If the workspace has no default preset, `create_codespace` refuses the request.
-- When a request has no `cpus` or `memory_mib`, the codespace gets the default of the workspace. If the workspace has no default, the oracle uses 2 CPUs and 4096 MiB.
-- The new codespace dialogs start with the defaults of the workspace. For a value that the workspace does not set, they use the value of the last codespace of the workspace. Each new codespace must select a preset.
+- When a `create_codespace` request has no `preset`, the codespace gets the default preset of the environment. If the environment has no default preset, `create_codespace` refuses the request.
+- When a request has no `cpus` or `memory_mib`, the codespace gets the default of the environment. If the environment has no default, the oracle uses 2 CPUs and 4096 MiB.
+- The new codespace dialogs start with the defaults of the environment. For a value that the environment does not set, they use the value of the last codespace of the environment. Each new codespace must select a preset.
 
-When you save a workspace, the oracle checks that the preset exists and that the limits fit the host. The oracle does this check again when the host of the workspace changes. You cannot delete a preset while a workspace uses it as its default.
+When you save an environment, the oracle checks that the preset exists and that the limits fit the host. You cannot delete a preset while an environment uses it as its default.
 
-## Workspace access
+## Environment access
 
-The access of a workspace gives its codespaces Git credentials and secrets of the oracle. All codespaces of the workspace use the same access, with each preset. Set the access in the **Access** section of the workspace form of the desktop client, or under **Access (optional)** in the **New workspace** screen of the Android app.
+The access of an environment gives its codespaces Git credentials and secrets of the oracle. All codespaces of the environment use the same access, with each preset. Set the access in the **Access** section of the environment form of the desktop client.
 
-- **Git credentials** is a list of Git credential names. See [Git in a codespace](#git-in-a-codespace).
+- **Git credentials** is a list of Git credential names, at most one for each Git provider. See [Git in a codespace](#git-in-a-codespace).
 - **Secret variables** gives the secret of each environment variable. Two variables can use the same secret.
 - **Secret files** gives the secret of each file, for example the configuration file of a CLI. See [Secret files](environment.md#secret-files).
 
-All names must exist when you save the workspace. When you save a workspace, the oracle shows warnings, for example for a repository that has no Git credential, or for a Git provider that has no email. The oracle refuses to delete a Git credential or a secret while a workspace uses it.
+All names must exist when you save the environment. When you save an environment, the oracle shows a warning for a Git provider that has no email. The oracle refuses to delete a Git credential or a secret while an environment uses it.
 
-When the access of a workspace changes, the running codespaces of the workspace read the new access.
+When the access of an environment changes, the running codespaces of the environment read the new access.
 
-An oracle of an earlier version kept the access in the presets. When the oracle starts with this version, it copies the access to each workspace from the default preset of the workspace. If the workspace has no default preset, the oracle uses the preset of the newest codespace of the workspace. It does not combine the access of different presets. Then it removes the access from the presets.
+## Environment volumes
 
-## Workspace volumes
-
-A volume keeps data after a codespace closes. Each volume belongs to one host, and its name is unique on that host. Define volumes in the details of each host on the **Hosts** page of the oracle settings in the desktop client, and mount them in workspaces on the **Workspaces** page.
+A volume keeps data after a codespace closes. Each volume belongs to one host, and its name is unique on that host. Define volumes in the details of each host on the **Hosts** page of the oracle settings in the desktop client, and mount them in environments on the **Environments** page.
 
 Each mount specifies a volume, an absolute mount path, and whether the mount is read-only.
-A workspace can mount only volumes of its host. If a workspace moves to a different host, the oracle refuses the change when the new host does not have all mounted volumes.
-Mount paths cannot overlap each other, the repository clones, the agent data directories, or system directories.
+An environment can mount only volumes of its host. If an environment moves to a different host, the oracle refuses the change when the new host does not have all mounted volumes.
+Mount paths cannot overlap each other, `/workspaces/worktrees`, the agent data directories, or system directories. A mount path can be in `/workspaces`, but it cannot be `/workspaces`.
 Host directory volumes must use paths permitted by their host. The oracle checks the path against the rules of the host when you create the volume. See [host setup](host.md#host-directories).
-The oracle checks volume support and directory paths when it saves a workspace with a connected host. It checks again before it starts each codespace.
+The oracle checks volume support and directory paths when it saves an environment with a connected host. It checks again before it starts each codespace.
 
-Updating a workspace replaces its mount list for new codespaces only.
-Before you delete a volume, remove its mounts from all workspaces and close the codespaces that still use it.
+Updating an environment replaces its mount list for new codespaces only.
+Before you delete a volume, remove its mounts from all environments and close the codespaces that still use it.
 If a custom volume has already been created on the host, the oracle must reach that host to delete it.
+
+## Upgrade from workspaces
+
+An oracle of an earlier version had workspaces. Each codespace belonged to a workspace, and the codespace cloned the repositories of its workspace. When the oracle starts with this version, it changes each workspace to an environment with the same name:
+
+- The environment gets the host, the volumes, the access, and the defaults of the workspace, and the image of the environment that the workspace used. A workspace without an environment gets the image of the default environment.
+- When the workspace had two or more Git credentials for one Git provider, the environment keeps the first.
+- The codespaces of the workspace belong to the environment. The name of each codespace comes from its branch, for example `loom/k3x9` becomes `k3x9`.
+- The notes of the workspace belong to the directory of its repository, for example `/workspaces/server`. When the workspace had two or more repositories, the notes belong to `/workspaces`.
+- The oracle removes the repositories and the branches. Existing codespaces keep their clones. New codespaces do not clone: add the clones to the startup script of the environment.
+- When the oracle has one host, each environment that no workspace used becomes an environment on this host.
+- No environment is the default environment after the upgrade.
 
 ## Control service
 
@@ -347,7 +347,7 @@ The control service is an agent with the instance name `oracle` on the relay of 
 Each paired peer has a role: `device`, `host`, or `codespace`. Each role has its own commands. All roles can call `oracle_info`.
 
 - A device pairs with a link from `loom-oracle pair` or `create_device_pairing`.
-- A host pairs with a link from `loom-oracle pair --host` or `create_host_pairing`. If a host with the same label pairs again, it gets the new key and keeps its workspaces.
+- A host pairs with a link from `loom-oracle pair --host` or `create_host_pairing`. If a host with the same label pairs again, it gets the new key and keeps its environments.
 - A codespace agent pairs with the link in its bootstrap file. The link works only for its codespace, and the label of the peer is the ID of the codespace.
 
 The messages are JSON. Receivers ignore fields and events that they do not know. The client and the oracle do not need the same version.
@@ -377,10 +377,10 @@ Commands of devices:
 | `remove_host` | `name` | |
 | `set_host_environment` | `name`, `environment` | `host` |
 | `list_environments` | | `environments` |
-| `set_environment` | `name`, `environment` | `environment` |
+| `set_environment` | `name`, `environment` | `environment`, `warnings` |
 | `delete_environment` | `name` | |
 | `set_default_environment` | optional `name` | `environments` |
-| `prebuild_environment` | `host`, optional `environment` | `hash`, `built` |
+| `prebuild_environment` | `name` | `hash`, `built` |
 | `list_features` | | `features` |
 | `set_feature` | `name`, `feature` | `feature` |
 | `delete_feature` | `name` | |
@@ -411,34 +411,50 @@ Commands of devices:
 | `list_secrets` | | `secrets` |
 | `set_secret` | `name`, `value` | `secret` |
 | `delete_secret` | `name` | |
-| `get_workspace_notes`, `set_workspace_notes` | `workspace`, and `text` to set | `workspace`, `text`, `updated_at` |
+| `list_notes` | `environment` | `notes`, each with `environment`, `directory`, `text`, and `updated_at` |
+| `get_notes`, `set_notes` | `environment`, `directory`, and `text` to set | `environment`, `directory`, `text`, `updated_at` |
 | `list_sessions` | optional `codespace` | `sessions` |
-| `search_repositories` | `provider`, `query` | `repositories`, `more`, `errors` |
-| `list_branches` | `provider`, `owner`, `repository` | `branches`, `default_branch`, `more` |
-| `list_workspaces` | | `workspaces` |
-| `create_workspace` | `name`, `host`, optional `environment`, `repositories` (each with `url`, optional `provider`, `directory`, and `base_branch`), optional `volumes`, `defaults`, and `access` | `workspace`, `warnings` |
-| `update_workspace` | `name`, optional `host`, `environment`, `repositories`, `volumes`, `defaults`, and `access` | `workspace`, `warnings` |
-| `delete_workspace` | `name` | |
 | `list_volumes` | | `volumes` |
 | `create_volume` | `host`, `name`, `kind` (`incus` or `directory`), optional `size_mib` or `path` | `volume` |
 | `delete_volume` | `host`, `name` | |
 | `list_codespaces` | | `codespaces` |
-| `create_codespace` | `workspace`, optional `preset`, `cpus`, `memory_mib`, `base_branch`, `base_branches` (directory to branch), `branch` (the branch of the repositories without their own branch; default `loom/<codespace>`), `branches` (directory to branch), `skip_repositories` (directories not to clone), `client_version`, `first_message` (`text` and optional `model`) | `codespace`, `warnings` |
+| `create_codespace` | `environment`, `name`, optional `preset`, `cpus`, `memory_mib`, `client_version`, `first_message` (`text` and optional `model`) | `codespace`, `warnings` |
 | `close_codespace` | `id` | `codespace` |
 
-In `create_codespace`, the branch of each repository is its entry in `branches`, else `branch`, else `loom/<codespace>`. The branch of the codespace, which the clients show, is `branch`, else the branch that all of the repositories share, else `loom/<codespace>`. A repository of a provider that has no branches uses its base branch instead, and `warnings` tells about each change (see [Empty repositories](#empty-repositories)). Then the branch of the codespace is the branch that all of the repositories share, if they share one. The oracle refuses a directory that is not in the workspace, a name that is not a branch name, and a request that skips all of the repositories. It also refuses a branch that an open codespace of the workspace uses in the same repository.
+### Environments
 
-A named environment has `base_image`, `setup_script`, `variables`, and `features`. The environment of a host has `ca_certificates` and `docker.registry_mirrors`. All are optional.
+An environment has these fields:
 
-One named environment can be the default environment. Its `default` is `true` in `list_environments`. A workspace without an environment uses the default environment. If there is no default environment, the workspace uses the default image. `set_default_environment` with a `name` makes that environment the default environment. Without a `name`, it clears the default environment. The oracle refuses to delete the default environment while a workspace without an environment uses it. `prebuild_environment` without an `environment` builds the image of the default environment.
+| Field | Meaning |
+| --- | --- |
+| `host` | The host of the codespaces of the environment. Each environment has exactly one host. |
+| `image` | The image of the codespaces: optional `base_image`, `setup_script`, `variables`, and `features`. |
+| `volumes` | The mounts. Each mount has `volume`, `path`, and optional `read_only`. The volumes must be on the host of the environment. |
+| `defaults` | Optional `preset`, `cpus`, and `memory_mib` of a new codespace. |
+| `access` | Optional `git_credentials` (a list of credential names, at most one for each Git provider), `secrets` (variable to secret name), and `secret_files` (path to secret name). |
+| `startup_script` | Optional. The agent runs this script once, when the codespace is created. See [Startup script](host.md#startup-script). |
 
-A named feature has `setup_script` and `variables`, both optional. `features` of an environment is a list of feature names, in the sequence of installation. Each feature must exist, and an environment can have each feature one time and up to 32 features. The oracle refuses to delete a feature while an environment uses it. Before the oracle sends an environment to a host, it puts the setup scripts of the features and of the environment into one setup script, and merges the variables. See [Features](host.md#features).
+`set_environment` makes an environment or replaces all of its fields. The oracle checks that the host can reach the Git providers of the credentials and that the volumes are on the host. `warnings` tells about a Git provider without a Git email. The oracle refuses to change the host while the environment has open codespaces. To move an environment to a different host, close its codespaces, and select volumes on the new host.
 
-The `defaults` of a workspace have optional `preset`, `cpus`, and `memory_mib`. In `update_workspace`, `defaults` replaces all three values. Without `defaults`, the workspace keeps its defaults.
+The environment of a host has `ca_certificates` and `docker.registry_mirrors`. Both are optional. The host adds them to the image of each environment.
 
-The `access` of a workspace has optional `git_credentials` (a list of credential names), `secrets` (variable to secret name), and `secret_files` (path to secret name). In `update_workspace`, `access` replaces all three values. Without `access`, the workspace keeps its access.
+One environment can be the default environment. Its `default` is `true` in `list_environments`. The clients select it first in their dialogs for a new codespace. `set_default_environment` with a `name` makes that environment the default environment. Without a `name`, it clears the default environment. `prebuild_environment` builds the image of the environment on its host.
 
-Each workspace mount has `volume`, `path`, and optional `read_only`. Each volume has `host`, `name`, `kind`, `created_on_host`, and optional `size_mib` or `path`.
+`delete_environment` deletes the environment, its closed codespaces, and its notes. The oracle refuses it while the environment has open codespaces.
+
+A named feature has `setup_script` and `variables`, both optional. `features` of an image is a list of feature names, in the sequence of installation. Each feature must exist, and an image can have each feature one time and up to 32 features. The oracle refuses to delete a feature while an environment uses it. Before the oracle sends an image to a host, it puts the setup scripts of the features and of the image into one setup script, and merges the variables. See [Features](host.md#features).
+
+Each volume has `host`, `name`, `kind`, `created_on_host`, and optional `size_mib` or `path`.
+
+### Codespaces
+
+A codespace is a launched environment on the host of the environment. `create_codespace` needs the name of the environment and a `name` for the codespace: 1 to 40 lowercase letters, digits, and `-`, that start with a letter. The open codespaces of one environment have different names. The clients show a codespace as `<environment> / <name>`.
+
+The codespace does not clone repositories. Clone them in the startup script of the environment, or in a session. The working directory of a codespace is `/workspaces`.
+
+### Notes
+
+The notes belong to a directory in `/workspaces` of an environment, for example `/workspaces/server`. All codespaces of the environment share them. A session uses the notes of its working directory.
 
 Commands of hosts:
 
@@ -452,7 +468,7 @@ Calls to hosts:
 
 - `create_instance` sends the codespace, instance name, limits, environment, bootstrap file, agent version, and optional `volumes`. Each mount has `name`, `kind`, `path`, `read_only`, and optional `size_mib` or `source`.
 - `delete_instance` and `list_instances` operate on instances.
-- `check_workspace` sends `providers` and `directories`. The reply has a result for each item and `volumes: true` if the host supports volume calls.
+- `check_environment` sends `providers` and `directories`. The reply has a result for each item and `volumes: true` if the host supports volume calls.
 - `provider_request` sends one API call to a provider.
 - `delete_volume` sends `volume`, the name of the custom volume to remove.
 - `prebuild_image` sends `environment` and `keep_environments`. The host builds the image if missing and replies with `hash` and `built`.
@@ -466,30 +482,30 @@ Commands of codespace agents:
 | Command | Fields | Result |
 | --- | --- | --- |
 | `subscribe` | | The agent gets `device_keys_changed`, `git_changed`, `config_changed`, and `codespace_notes_wanted` for its codespace. |
-| `codespace_bundle` | | The repositories, the branch, the keys and the push tokens of the devices, the relay URL, the preset, the Git setup of each provider, the agent configuration with the secret values, the notes, and `notes_revision`. |
+| `codespace_bundle` | | The name and the environment of the codespace, the keys and the push tokens of the devices, the relay URL, the preset, the Git setup of each provider, the agent configuration with the secret values, the notes of each directory with their revisions, and the startup script. |
 | `codespace_agent` | `address`: `host_id`, `host_key`, `instance`, `version`, `notes_sync` | The relay of the oracle accepts this agent. The `agent` of the codespace shows the `version` of the agent. With `notes_sync`, the oracle sends `codespace_notes_wanted` before the codespace stops or closes. |
 | `codespace_progress` | `step` | |
 | `codespace_ready` | | |
 | `codespace_failed` | `error` | |
 | `git_credential` | `url` | `token` with `username`, `password`, and `expires_at`, or no token |
 | `model_credentials` | | `sections` (the credential of each provider, without refresh tokens), `accounts`, `valid_secs`, `errors` |
-| `codespace_notes` | `text`, optional `base` | `saved` and `revision`. With `base`, the oracle refuses the notes if their revision is not `base`. |
-| `codespace_latest_notes` | | `text` and `revision` of the notes of the workspace |
+| `codespace_notes` | `directory`, `text`, optional `base` | `saved` and `revision`. With `base`, the oracle refuses the notes if their revision is not `base`. |
+| `codespace_latest_notes` | `directory` | `text` and `revision` of the notes of the directory |
 | `codespace_notes_done` | | The oracle stops waiting for the notes of the codespace. |
 | `session_summaries` | `sessions`, `removed`, `full` | With `full`, the oracle removes the sessions that are not in the list. |
 | `take_first_message` | | `message`, or no message. The oracle gives the first message only once. |
-| `list_archived_sessions` | | `sessions`: the sessions of the archives of the closed codespaces of the same workspace that have a conversation and were not resumed, newest first. Each has `codespace`, `branch`, `id`, `title`, `model`, `created_at`, and `updated_at`. |
+| `list_archived_sessions` | | `sessions`: the sessions of the archives of the closed codespaces of the same environment that have a conversation and were not resumed, newest first. Each has `codespace`, `name`, `id`, `title`, `model`, `created_at`, and `updated_at`. |
 | `get_archived_session` | `codespace`, `session`, optional `offset` | `session`, `state` (a part of at most 1 MiB of the session state from `offset`, in base64), `size` (the size of the whole state), and `tasks` |
 | `archive_events` | `codespace`, `session`, optional `after` | `events` (in base64), `last`, `more` |
 | `mark_session_resumed` | `codespace`, `session` | |
 
 A codespace has one of these states: `provisioning`, `starting`, `ready`, `closing`, `closed`, `failed`, and `lost`.
 
-The events are `device_changed`, `device_removed`, `pairing_changed`, `pairing_removed`, `host_changed`, `host_removed`, `workspace_changed`, `workspace_removed`, `codespace_changed`, `codespace_progress`, `codespace_removed`, `git_provider_changed`, `git_provider_removed`, `git_credential_changed`, `git_credential_removed`, `preset_changed`, and `preset_removed`. A closed codespace is removed with its workspace or its host. If a client reads the events too slowly, the oracle sends `events_lost`. Then the client reads the lists again.
+The events are `device_changed`, `device_removed`, `pairing_changed`, `pairing_removed`, `host_changed`, `host_removed`, `environment_changed`, `environment_removed`, `codespace_changed`, `codespace_progress`, `codespace_removed`, `git_provider_changed`, `git_provider_removed`, `git_credential_changed`, `git_credential_removed`, `preset_changed`, and `preset_removed`. A closed codespace is removed with its environment or its host. If a client reads the events too slowly, the oracle sends `events_lost`. Then the client reads the lists again.
 
 Volume changes send `volume_changed` and `volume_removed` (with `host` and `name`) to devices.
 
-Other events for devices are: `model_account_changed`, `model_account_removed`, `model_login_finished`, `secret_changed`, `secret_removed`, `workspace_notes_changed`, `session_changed`, `session_removed`, and `config_changed`. A device sign-in with a device code ends with `model_login_finished`.
+Other events for devices are: `model_account_changed`, `model_account_removed`, `model_login_finished`, `secret_changed`, `secret_removed`, `notes_changed` (with `environment` and `directory`), `session_changed`, `session_removed`, and `config_changed`. A device sign-in with a device code ends with `model_login_finished`.
 
 The error codes are `bad_request`, `unknown_command`, `not_found`, `forbidden`, `conflict`, `unavailable`, and `internal`.
 

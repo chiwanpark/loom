@@ -17,7 +17,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.FilterChip
@@ -64,7 +63,6 @@ import com.chiwanpark.loom.core.LoomException
 import com.chiwanpark.loom.core.NewCodespaceForm
 import com.chiwanpark.loom.core.NewCodespaceRequest
 import com.chiwanpark.loom.core.OracleModels
-import com.chiwanpark.loom.core.RepositoryChoice
 import com.chiwanpark.loom.core.RepositoryState
 import com.chiwanpark.loom.core.closePlan
 import com.chiwanpark.loom.core.inTime
@@ -122,37 +120,39 @@ fun openCodespace(
 @Composable
 fun NewCodespaceChooser(
     oracles: List<OracleLink>,
-    onWorkspace: (OracleLink, String) -> Unit,
-    onNewWorkspace: (OracleLink) -> Unit,
+    onEnvironment: (OracleLink, String) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val none = oracles.all { it.lists?.environments.isNullOrEmpty() }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("New codespace") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
+                if (none) {
+                    Text(
+                        "The oracle has no environments. Make an environment in the oracle settings of the desktop client first.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 for (oracle in oracles) {
-                    for (workspace in oracle.lists?.workspaces.orEmpty()) {
+                    for (environment in oracle.lists?.environments.orEmpty()) {
                         CompactListItem(
-                            modifier = Modifier.clickable { onWorkspace(oracle, workspace.name) },
+                            modifier = Modifier.clickable { onEnvironment(oracle, environment.name) },
                             leadingContent = { LoomIcon(LoomIcons.FolderGit, null, size = 20.dp) },
-                            headlineContent = { Text(workspace.name) },
+                            headlineContent = {
+                                Text(if (environment.isDefault) "${environment.name} (default)" else environment.name)
+                            },
                             supportingContent = {
                                 Text(
-                                    "${oracle.host} · " + workspace.repositories.joinToString(", ") { it.directory },
+                                    "${oracle.host} · host ${environment.host}",
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             },
                         )
                     }
-                }
-                for (oracle in oracles) {
-                    CompactListItem(
-                        modifier = Modifier.clickable { onNewWorkspace(oracle) },
-                        leadingContent = { LoomIcon(LoomIcons.FolderPlus, null, size = 20.dp) },
-                        headlineContent = { Text(if (oracles.size > 1) "New workspace on ${oracle.host}" else "New workspace") },
-                    )
                 }
             }
         },
@@ -199,13 +199,13 @@ fun LazyListScope.codespaceItems(
         }
     }
 
-    for ((group, entries) in all.groupBy { (oracle, codespace) -> oracle.host to codespace.workspace }) {
-        val (host, workspace) = group
-        item(key = "group/$host/$workspace") {
-            GroupHeader(if (manyOracles) "$workspace · $host" else workspace)
+    for ((group, entries) in all.groupBy { (oracle, codespace) -> oracle.host to codespace.environment }) {
+        val (host, environment) = group
+        item(key = "group/$host/$environment") {
+            GroupHeader(if (manyOracles) "$environment · $host" else environment)
         }
         for ((oracle, codespace) in entries) {
-            row("codespace/${oracle.host}/${codespace.id}", oracle, codespace, codespace.branch)
+            row("codespace/${oracle.host}/${codespace.id}", oracle, codespace, codespace.name)
         }
     }
 }
@@ -475,23 +475,17 @@ private fun CloseCodespaceDialog(
     )
 }
 
-class RepositoryDraft(val directory: String, val baseBranchHint: String) {
-    var enabled by mutableStateOf(true)
-    var baseBranch by mutableStateOf("")
-    var branch by mutableStateOf("")
-}
-
 class NewCodespaceDraft(form: NewCodespaceForm) {
+    var name by mutableStateOf("")
     var preset by mutableStateOf(form.preset)
     var cpus by mutableStateOf(form.cpus.toString())
     var memory by mutableStateOf(form.memory)
-    val repositories = form.repositories.map { RepositoryDraft(it.directory, it.baseBranch ?: "the default branch") }
     var message by mutableStateOf("")
     var model by mutableStateOf<String?>(null)
 }
 
 @Composable
-fun NewCodespaceScreen(app: LoomApplication, oracle: OracleLink, workspace: String) {
+fun NewCodespaceScreen(app: LoomApplication, oracle: OracleLink, environment: String) {
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     var form by remember { mutableStateOf<NewCodespaceForm?>(null) }
@@ -503,7 +497,7 @@ fun NewCodespaceScreen(app: LoomApplication, oracle: OracleLink, workspace: Stri
     LaunchedEffect(connected) {
         if (!connected || form != null) return@LaunchedEffect
         try {
-            val loaded = oracle.connection().newCodespaceForm(workspace)
+            val loaded = oracle.connection().newCodespaceForm(environment)
             draft = NewCodespaceDraft(loaded)
             form = loaded
         } catch (e: LoomException) {
@@ -528,6 +522,10 @@ fun NewCodespaceScreen(app: LoomApplication, oracle: OracleLink, workspace: Stri
     fun create() {
         val loaded = form ?: return
         val current = draft ?: return
+        if (current.name.isBlank()) {
+            scope.launch { snackbar.showSnackbar("Give the codespace a name.") }
+            return
+        }
         val chosen = current.preset ?: run {
             scope.launch { snackbar.showSnackbar("Select a preset.") }
             return
@@ -537,22 +535,16 @@ fun NewCodespaceScreen(app: LoomApplication, oracle: OracleLink, workspace: Stri
             scope.launch { snackbar.showSnackbar("“${current.cpus}” is not a number of CPUs.") }
             return
         }
-        if (current.repositories.none { it.enabled }) {
-            scope.launch { snackbar.showSnackbar("Select one repository or more to clone.") }
-            return
-        }
         creating = true
         scope.launch {
             try {
                 val created = oracle.connection().createCodespace(
                     NewCodespaceRequest(
-                        workspace = loaded.workspace,
+                        environment = loaded.environment,
+                        name = current.name.trim(),
                         preset = chosen,
                         cpus = count,
                         memory = current.memory,
-                        repositories = current.repositories.map {
-                            RepositoryChoice(it.directory, it.enabled, it.baseBranch, it.branch)
-                        },
                         firstMessage = current.message.trim().ifEmpty { null },
                         model = current.model,
                     ),
@@ -567,7 +559,7 @@ fun NewCodespaceScreen(app: LoomApplication, oracle: OracleLink, workspace: Stri
     }
 
     Scaffold(
-        topBar = { LoomTopBar("New codespace", subtitle = "$workspace on ${oracle.host}", onBack = { app.navigator.pop() }) },
+        topBar = { LoomTopBar("New codespace", subtitle = "$environment on ${oracle.host}", onBack = { app.navigator.pop() }) },
         snackbarHost = { LoomSnackbarHost(snackbar) },
     ) { padding ->
         val loaded = form
@@ -617,6 +609,25 @@ fun NewCodespaceFields(
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        OutlinedTextField(
+            value = draft.name,
+            onValueChange = { draft.name = it },
+            label = { Text("Name") },
+            placeholder = { Text("fix-login") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(
+                capitalization = KeyboardCapitalization.None,
+                autoCorrectEnabled = false,
+                keyboardType = KeyboardType.Ascii,
+            ),
+            supportingText = {
+                Text(
+                    "The codespace shows as ${form.environment} / ${draft.name.trim().ifEmpty { "…" }}. " +
+                        "Use lowercase letters, digits, and dashes.",
+                )
+            },
+            modifier = Modifier.fillMaxWidth(),
+        )
         Text("Preset", style = MaterialTheme.typography.titleSmall)
         Box {
             OutlinedButton(onClick = { presetMenu = true }) { Text(preset ?: "Select a preset") }
@@ -663,7 +674,6 @@ fun NewCodespaceFields(
                 modifier = Modifier.weight(1f),
             )
         }
-        RepositoryChoices(draft.repositories)
         HorizontalDivider()
         OutlinedTextField(
             value = draft.message,
@@ -697,7 +707,7 @@ fun NewCodespaceFields(
             Text("Models: $error", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            Button(enabled = !creating && connected && preset != null, onClick = onCreate) {
+            Button(enabled = !creating && connected && preset != null && draft.name.isNotBlank(), onClick = onCreate) {
                 if (creating) {
                     CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                     Box(Modifier.width(8.dp))
@@ -705,60 +715,6 @@ fun NewCodespaceFields(
                 Text("Create")
             }
         }
-    }
-}
-
-@Composable
-private fun RepositoryChoices(repositories: List<RepositoryDraft>) {
-    val branchKeyboard = KeyboardOptions(
-        capitalization = KeyboardCapitalization.None,
-        autoCorrectEnabled = false,
-        keyboardType = KeyboardType.Ascii,
-    )
-    val branchStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace)
-
-    @Composable
-    fun BranchField(label: String, value: String, hint: String, onChange: (String) -> Unit, modifier: Modifier) {
-        Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            OutlinedTextField(
-                value = value,
-                onValueChange = onChange,
-                placeholder = { Text(hint, style = branchStyle, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                singleLine = true,
-                textStyle = branchStyle,
-                keyboardOptions = branchKeyboard,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-    }
-
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Repositories", style = MaterialTheme.typography.titleSmall)
-        for (repository in repositories) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(checked = repository.enabled, onCheckedChange = { repository.enabled = it })
-                Text(repository.directory, style = MaterialTheme.typography.bodyLarge)
-            }
-            if (repository.enabled) {
-                Row(Modifier.padding(start = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    BranchField(
-                        "Base branch",
-                        repository.baseBranch,
-                        repository.baseBranchHint,
-                        { repository.baseBranch = it },
-                        Modifier.weight(1f),
-                    )
-                    BranchField("Branch", repository.branch, "loom/<ID>", { repository.branch = it }, Modifier.weight(1f))
-                }
-            }
-        }
-        Text(
-            "The codespace clones the selected repositories and makes the branch from the base branch in each one. " +
-                "An empty branch is loom/<codespace ID>.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
     }
 }
 

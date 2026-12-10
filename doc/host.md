@@ -2,7 +2,7 @@
 
 A host runs the codespaces of the oracle. The daemon `loom-host` connects out to the oracle and starts, stops, and deletes the codespaces of the host.
 
-A workspace has one or more repositories and can have persistent volumes. A codespace is an Incus container. In the container, the agent clones the repositories that the client selected with the Git credentials of its workspace, makes the branch of each repository (`loom/<codespace>` if the client gives no name) in its clone, and registers with the relay of the oracle. Clients connect to the agent through this relay, or over SSH.
+An environment has one host, an image, a startup script, persistent volumes, access, and defaults. A codespace is a launched environment: an Incus container on the host of the environment. In the container, the agent sets up Git with the Git credentials of the environment, runs the startup script of the environment, and registers with the relay of the oracle. Clients connect to the agent through this relay, or over SSH.
 
 Prebuilt binaries of `loom-host` and `loom-agent` are on the [releases page](https://github.com/chiwanpark/loom/releases). Or build them from source:
 
@@ -109,7 +109,7 @@ For development builds, set `agent.path` to a local `loom-agent` binary.
 
 ## The codespace image
 
-The `incus` driver builds an image for each combination of workspace environment and host network settings. It builds a new image when the environment or host settings change, and keeps images that workspaces on the host still use.
+The `incus` driver builds an image for each combination of the image of an environment and the network settings of the host. It builds a new image when the image or the host settings change, and keeps the images that the environments of the host still use.
 
 1. It starts a container from the base image. The default is `images:debian/13`. The base image can be `images:<alias>`, `ubuntu:<alias>`, or the alias of a local image. It must be Debian or Ubuntu.
 2. It puts the environment variables into `/etc/loom/environment`, the CA certificates into `/usr/local/share/ca-certificates/`, and the registry mirrors into `/etc/docker/daemon.json`.
@@ -117,7 +117,7 @@ The `incus` driver builds an image for each combination of workspace environment
 4. It runs the setup script of the environment as root, if there is one. The setup scripts of the features of the environment are part of this script. See [Features](#features).
 5. It stops the container and publishes it as `loom-image-<hash>`, with zstd compression if Incus can use it.
 
-Define environments on the **Environments** page of the oracle settings in the desktop client, and select one in each workspace. A workspace without an environment uses the default environment. To set it, click **Make default** on an environment. You can prebuild an image on a host with **Prebuild…** before launching a codespace. Otherwise, the first codespace after a change waits for the build. On a test host with the `dir` pool, the first codespace took 50 seconds with the build. On the test hosts, a codespace from an existing image took 4 to 6 seconds.
+Define environments and their images on the **Environments** page of the oracle settings in the desktop client. You can prebuild the image of an environment on its host with **Prebuild** before launching a codespace. Otherwise, the first codespace after a change waits for the build. On a test host with the `dir` pool, the first codespace took 50 seconds with the build. On the test hosts, a codespace from an existing image took 4 to 6 seconds.
 
 `loom-host check --docker` starts a test container from the newest image, and runs `docker run hello-world` in it.
 
@@ -229,7 +229,7 @@ With the local socket, `loom-host` makes sure that each path is in `rules.direct
 The mapping applies to all new codespaces on the host. A read-only mount cannot be used to write to the directory.
 The process driver uses symlinks and permits mount paths only below `/workspaces/`. It does not apply quotas, read-only marks, or UID/GID mappings.
 
-See [Workspace volumes](oracle.md#workspace-volumes) for how to create, mount, and delete volumes.
+See [Environment volumes](oracle.md#environment-volumes) for how to create, mount, and delete volumes.
 
 ## Make a codespace
 
@@ -246,8 +246,8 @@ llm:
     anthropic: work
 ```
 
-4. Create a workspace with its host and repositories on **Workspaces**. Under **Access**, select the Git credential. Under **Defaults**, select the preset.
-5. Click **+** in the header of the Codespaces panel (or in the Android app), and select the workspace to start a codespace.
+4. Create an environment with its host on **Environments**. Under **Startup script**, clone your repositories, for example `git clone https://github.com/acme/server.git`. Under **Access**, select the Git credential. Under **Defaults**, select the preset.
+5. Click **+** in the header of the Codespaces panel (or in the Android app), select the environment, and type a name for the codespace.
 
 You can give a first message when you create the codespace: the agent starts a session with it when the codespace is ready, without a connected client.
 
@@ -257,7 +257,7 @@ Closing a codespace from its menu deletes the container of the codespace and rev
 
 Choose **Stop codespace…** in the codespace menu to stop the instance of a codespace. The disk of the instance and its volumes stay. The sessions, the terminals, and the processes in the codespace end. The oracle also stops a codespace after a time without activity. See [Codespace lifecycle](oracle.md#codespace-lifecycle).
 
-Choose **Resume codespace…** (or click a stopped codespace) to start the instance again. The agent starts with its sessions and its clones, and reports `ready` again. The oracle deletes a codespace that stays stopped for longer than its retention.
+Choose **Resume codespace…** (or click a stopped codespace) to start the instance again. The agent starts with its sessions and the files in `/workspaces`, and reports `ready` again. The oracle deletes a codespace that stays stopped for longer than its retention.
 
 With the `incus` driver, `loom-host` first asks the container to stop. If the container does not stop in time, it forces the stop. With the `process` driver, `loom-host` stops the agent process.
 
@@ -289,36 +289,37 @@ In a codespace, `loom-agent serve --managed` runs the agent:
 
 1. The bootstrap file `~/.config/loom/bootstrap.json` of the agent contains a one-time link for this codespace.
 2. The agent makes its keys and pairs with the oracle. Then it deletes the bootstrap file. It keeps the address of the oracle in `managed.json` in its data directory, so it can start again without the link.
-3. The agent sets up Git for the providers of the workspace, clones each selected repository, and makes the branch of that repository in its clone. The branch is `loom/<codespace>` if the client gives no name.
-4. The agent runs the setup script of each repository in the sequence of the workspace. See [Repository setup](#repository-setup).
+3. The agent sets up Git for the providers of the Git credentials of the environment, and writes the secrets and the secret files of the environment.
+4. In a new codespace, the agent runs the startup script of the environment. See [Startup script](#startup-script).
 5. The agent writes the agent configuration of its preset and gets the model credentials from the oracle. See [Agent configuration in a codespace](oracle.md#agent-configuration-in-a-codespace). If the configuration is not valid, the codespace fails.
 6. The agent accepts the keys of the devices of the oracle. It also gets the push token of each device, so it can send notifications to the Android app through the relay of the oracle. When you pair or revoke a device, or a device sets a new push token, the agent gets the change.
 7. The agent registers with the relay of the oracle and reports `ready`. If the codespace has a first message, the agent then starts a session with it.
 
 `--bootstrap <path>` selects a different bootstrap file.
 
-| Workspace | Directory of each clone | Root directory of the agent |
-| --- | --- | --- |
-| One repository | `/workspaces/<directory>` | The clone. |
-| More than one repository | `/workspaces/<directory>` | `/workspaces` |
-
-A codespace of an earlier version keeps its clones in `/workspaces/<workspace>/<directory>`.
+The root directory of the agent is `/workspaces`. You can clone more than one repository into it. The agent finds the repositories in `/workspaces` and in its subdirectories, two levels deep. It does not look in `/workspaces/worktrees`.
 
 The Git setup of a codespace is in the data directory of the agent (`~/.local/share/loom/git`). The global Git configuration of the user includes the file `git/config`:
 
-- For each provider with a credential in the workspace, `loom-agent git-credential` is the only credential helper. It asks the agent through the socket `git/credential.sock`, and the agent asks the oracle.
-- Each clone has the Git name and email of its provider in its own configuration. Other clones of a provider get them through `includeIf "hasconfig:remote.*.url:…"`.
-- The agent writes the token for `gh` of each provider into `~/.config/gh/hosts.yml`. It keeps the hosts that it did not write.
+- For each provider with a credential in the environment, `loom-agent git-credential` is the only credential helper. It asks the agent through the socket `git/credential.sock`, and the agent asks the oracle.
+- Each repository of a provider gets the Git name and email of the provider through `includeIf "hasconfig:remote.*.url:…"`.
+- The agent writes the token for `gh` of each provider into `~/.config/gh/hosts.yml`. Thus `gh` is signed in to each provider of the environment. The agent keeps the hosts that it did not write.
 
 When the oracle sends `git_changed`, the agent writes these files again.
 
-## Repository setup
+## Startup script
 
-A repository can have the setup script `.loom/setup.sh` for its codespaces. The agent runs it with `bash` after the clone, as the user `dev` in the directory of the clone. The setup of the host image runs before, as root. See [The codespace image](#the-codespace-image).
+An environment can have a startup script. The agent runs it with `bash` once, when the codespace is created, as the user `dev` in `/workspaces`. Git, the secrets, and the secret files are ready before it runs. Use it to clone repositories and to prepare them, for example:
 
-The script gets the environment of the agent and the secrets of the workspace. It can run for up to 45 minutes. The agent runs it one time for each clone. It does not run it again after a restart, also when it failed.
+```sh
+git clone https://github.com/acme/server.git
+git clone https://github.com/acme/web.git
+(cd web && npm ci)
+```
 
-If the script fails, the codespace does not fail, so that you can examine the problem in it. The progress of the codespace shows the failure. The output of the script of each repository is in `~/.local/share/loom/setup/<directory>.log` in the codespace.
+The setup script of the image runs before, as root, when the host builds the image. See [The codespace image](#the-codespace-image). The startup script gets the environment of the agent and the secret variables of the environment. It can run for up to 45 minutes. The agent does not run it again after a restart or a resume, also when it failed. A change of the startup script applies to new codespaces only.
+
+If the script fails, the codespace does not fail, so that you can examine the problem in it. The progress of the codespace shows the failure as a warning. The output of the script is in `~/.local/share/loom/startup/startup.log` in the codespace.
 
 Loom does not read `devcontainer.json`. The base image and the setup script of the environment set the environment.
 
@@ -328,15 +329,15 @@ A client asks the agent of a codespace for these Git actions:
 
 | Action | What the agent does |
 | --- | --- |
-| Status | Reports the branch, the base branch, the changed files, the commits after the base, and the commits that are not pushed, for each clone. |
-| Push | Pushes the branch of each clone that has commits that are not pushed, optionally committing uncommitted changes first. |
-| Pull request | For each clone of a provider with commits after the base, pushes the branch and opens a pull request into the base. If the branch has an open pull request, the agent uses it. When it opens more than one, it adds links to the others to each body. |
+| Status | Reports the branch, the base branch, the changed files, the commits after the base, and the commits that are not pushed, for each repository in `/workspaces`. The base is the default branch of `origin`. |
+| Push | Pushes the branch of each repository that has commits that are not pushed, optionally committing uncommitted changes first. |
+| Pull request | For each repository of a provider with commits after the base, pushes the branch and opens a pull request into the base. If the branch has an open pull request, the agent uses it. When it opens more than one, it adds links to the others to each body. |
 
 The agent sends the API calls for pull requests to the provider with the token that the oracle selects for the repository. It does not use `gh`. A repository without a provider gets no pull request.
 
-In a codespace with more than one repository, the **Changes** panel shows the changes of all clones. The path of each file starts with the directory of its clone.
+When `/workspaces` is not a repository, the **Changes** panel shows the changes of all repositories in it. The path of each file starts with the directory of its repository.
 
-The close guard runs before a codespace closes. It asks the agent for the state of each clone. A clone has unsaved work when it has changed files or commits that are not pushed. For each repository with unsaved work, choose **Push** (with a commit message if there are uncommitted changes) or **Discard**. If a push fails or the agent does not answer, the codespace stays open unless you force the close.
+The close guard runs before a codespace closes. It asks the agent for the state of each repository. A repository has unsaved work when it has changed files or commits that are not pushed. For each repository with unsaved work, choose **Push** (with a commit message if there are uncommitted changes) or **Discard**. If a push fails or the agent does not answer, the codespace stays open unless you force the close.
 
 ## Codespace states
 

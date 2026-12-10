@@ -1,10 +1,9 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use loom_client::oracle_proto::{
-    self as oracle, AgentAddress, CodespaceState, Event, FirstMessage, Repository, WorkspaceAccess,
-    WorkspaceDefaults, WorkspaceVolume, valid_name,
+    self as oracle, AgentAddress, CodespaceState, Event, FirstMessage, NamedEnvironment, valid_name,
 };
 use loom_client::proto::{InstanceId, PushRepositories, RepositoryStatus};
 use loom_client::{
@@ -13,10 +12,9 @@ use loom_client::{
 };
 use loom_view_model::codespace_list::{self, Activity};
 use loom_view_model::codespaces::{
-    self, can_stop, directories, format_memory, new_codespace_defaults, parse_memory, session_info,
-    state_label, work_text,
+    self, can_stop, format_memory, new_codespace_defaults, parse_memory, session_info, state_label,
+    work_text,
 };
-use loom_view_model::settings::{parse_variables, suggest_name};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 
@@ -77,38 +75,29 @@ impl From<Activity> for CodespaceActivity {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct OracleRepository {
-    pub url: String,
-    pub directory: String,
-    pub base_branch: Option<String>,
-}
-
-impl From<&Repository> for OracleRepository {
-    fn from(repository: &Repository) -> Self {
-        Self {
-            url: repository.url.clone(),
-            directory: codespaces::directory(repository),
-            base_branch: repository.base_branch.clone(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct OracleWorkspace {
+pub struct OracleEnvironment {
     pub name: String,
     pub host: String,
-    pub repositories: Vec<OracleRepository>,
+    pub is_default: bool,
+}
+
+fn oracle_environment(environment: &NamedEnvironment) -> OracleEnvironment {
+    OracleEnvironment {
+        name: environment.name.clone(),
+        host: environment.environment.host.clone(),
+        is_default: environment.default,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct Codespace {
     pub id: String,
-    pub workspace: String,
+    pub environment: String,
+    pub name: String,
     pub host: String,
     pub preset: Option<String>,
     pub status: CodespaceStatus,
     pub state: String,
-    pub branch: String,
     pub cpus: u32,
     pub memory: String,
     pub step: Option<String>,
@@ -118,7 +107,6 @@ pub struct Codespace {
     pub detail: String,
     pub activity: Option<CodespaceActivity>,
     pub instance: Option<String>,
-    pub repositories: Vec<String>,
     pub created_at: u64,
     pub stoppable: bool,
     pub stop_at: Option<u64>,
@@ -130,12 +118,12 @@ impl Codespace {
         let row = codespace_list::row("", codespace, sessions);
         Self {
             id: codespace.id.clone(),
-            workspace: codespace.workspace.clone(),
+            environment: codespace.environment.clone(),
+            name: codespace.name.clone(),
             host: codespace.host.clone(),
             preset: codespace.preset.clone(),
             status: codespace.state.into(),
             state: state_label(codespace),
-            branch: codespace.branch.clone(),
             cpus: codespace.cpus,
             memory: format_memory(codespace.memory_mib),
             step: codespace.step.clone(),
@@ -145,7 +133,6 @@ impl Codespace {
             detail: row.detail,
             activity: row.activity.map(CodespaceActivity::from),
             instance: codespace.agent.as_ref().and_then(|a| a.instance.clone()),
-            repositories: directories(&codespace.repositories),
             created_at: codespace.created_at,
             stoppable: can_stop(codespace),
             stop_at: codespace.stop_at,
@@ -157,8 +144,8 @@ impl Codespace {
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct CodespaceSession {
     pub codespace: String,
-    pub workspace: String,
-    pub branch: String,
+    pub environment: String,
+    pub name: String,
     pub instance: Option<String>,
     pub session: SessionSummary,
     pub updated_at: u64,
@@ -194,7 +181,7 @@ pub struct OracleHost {
 pub struct OracleLists {
     pub connected: bool,
     pub error: Option<String>,
-    pub workspaces: Vec<OracleWorkspace>,
+    pub environments: Vec<OracleEnvironment>,
     pub codespaces: Vec<Codespace>,
     pub sessions: Vec<CodespaceSession>,
     pub presets: Vec<OraclePreset>,
@@ -203,64 +190,24 @@ pub struct OracleLists {
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct NewCodespaceForm {
-    pub workspace: String,
+    pub environment: String,
     pub host: String,
     pub host_detail: Option<String>,
     pub presets: Vec<OraclePreset>,
     pub preset: Option<String>,
     pub cpus: u32,
     pub memory: String,
-    pub repositories: Vec<OracleRepository>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct RepositoryChoice {
-    pub directory: String,
-    pub enabled: bool,
-    pub base_branch: String,
-    pub branch: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct NewCodespaceRequest {
-    pub workspace: String,
+    pub environment: String,
+    pub name: String,
     pub preset: String,
     pub cpus: u32,
     pub memory: String,
-    pub repositories: Vec<RepositoryChoice>,
     pub first_message: Option<String>,
     pub model: Option<String>,
-}
-
-#[derive(Debug, Default, PartialEq, Eq)]
-struct ChosenRepositories {
-    base_branches: BTreeMap<String, String>,
-    branches: BTreeMap<String, String>,
-    skip: Vec<String>,
-}
-
-fn chosen_repositories(choices: Vec<RepositoryChoice>) -> Result<ChosenRepositories> {
-    if !choices.iter().any(|choice| choice.enabled) {
-        return Err(LoomError::invalid("select one repository or more to clone"));
-    }
-    let mut chosen = ChosenRepositories::default();
-    for choice in choices {
-        if !choice.enabled {
-            chosen.skip.push(choice.directory);
-            continue;
-        }
-        let base_branch = choice.base_branch.trim();
-        if !base_branch.is_empty() {
-            chosen
-                .base_branches
-                .insert(choice.directory.clone(), base_branch.to_owned());
-        }
-        let branch = choice.branch.trim();
-        if !branch.is_empty() {
-            chosen.branches.insert(choice.directory, branch.to_owned());
-        }
-    }
-    Ok(chosen)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -277,109 +224,9 @@ pub struct OracleModels {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct CreatedWorkspace {
-    pub workspace: OracleWorkspace,
-    pub warnings: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct CreatedCodespace {
     pub codespace: Codespace,
     pub warnings: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct HostVolume {
-    pub host: String,
-    pub name: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct NewWorkspaceForm {
-    pub hosts: Vec<OracleHost>,
-    pub host: Option<String>,
-    pub environments: Vec<String>,
-    pub default_environment: Option<String>,
-    pub providers: Vec<String>,
-    pub volumes: Vec<HostVolume>,
-    pub presets: Vec<String>,
-    pub git_credentials: Vec<String>,
-    pub secrets: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct FoundRepository {
-    pub owner: String,
-    pub name: String,
-    pub url: String,
-    pub description: Option<String>,
-    pub is_private: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct RepositorySearchResult {
-    pub repositories: Vec<FoundRepository>,
-    pub more: bool,
-    pub errors: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct WorkspaceRepository {
-    pub url: String,
-    pub provider: Option<String>,
-    pub directory: Option<String>,
-    pub base_branch: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct WorkspaceMount {
-    pub volume: String,
-    pub path: String,
-    pub read_only: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct NewWorkspaceRequest {
-    pub name: String,
-    pub host: String,
-    pub environment: Option<String>,
-    pub repositories: Vec<WorkspaceRepository>,
-    pub volumes: Vec<WorkspaceMount>,
-    pub preset: Option<String>,
-    pub cpus: Option<u32>,
-    pub memory: Option<String>,
-    pub git_credentials: Vec<String>,
-    pub secrets: Vec<String>,
-    pub secret_files: Vec<String>,
-}
-
-fn trimmed(text: Option<String>) -> Option<String> {
-    text.map(|text| text.trim().to_owned())
-        .filter(|text| !text.is_empty())
-}
-
-impl From<WorkspaceRepository> for Repository {
-    fn from(repository: WorkspaceRepository) -> Self {
-        Self {
-            url: repository.url.trim().to_owned(),
-            provider: trimmed(repository.provider),
-            directory: trimmed(repository.directory),
-            base_branch: trimmed(repository.base_branch),
-            branch: None,
-        }
-    }
-}
-
-fn oracle_workspace(workspace: &oracle::Workspace) -> OracleWorkspace {
-    OracleWorkspace {
-        name: workspace.name.clone(),
-        host: workspace.host.clone(),
-        repositories: workspace
-            .repositories
-            .iter()
-            .map(OracleRepository::from)
-            .collect(),
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -425,13 +272,13 @@ pub struct PullRequestOutcome {
 pub(crate) struct CodespaceKey {
     pub oracle: String,
     pub codespace: String,
-    pub workspace: String,
-    pub branch: String,
+    #[serde(default)]
+    pub environment: String,
+    #[serde(default)]
+    pub name: String,
     pub host_id: String,
     pub host_key: String,
     pub instance: Option<String>,
-    #[serde(default)]
-    pub repositories: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -506,7 +353,7 @@ impl KeyBook {
 
 #[derive(Default)]
 struct Lists {
-    workspaces: Vec<oracle::Workspace>,
+    environments: Vec<NamedEnvironment>,
     codespaces: Vec<oracle::Codespace>,
     presets: Vec<oracle::Preset>,
     hosts: Vec<oracle::Host>,
@@ -607,10 +454,12 @@ impl Shared {
         let state = &mut *state;
         let lists = &mut state.lists;
         match event {
-            Event::WorkspaceChanged { workspace } => {
-                upsert(&mut lists.workspaces, workspace, |a, b| a.name == b.name)
+            Event::EnvironmentChanged { environment } => {
+                upsert(&mut lists.environments, environment, |a, b| {
+                    a.name == b.name
+                })
             }
-            Event::WorkspaceRemoved { name } => lists.workspaces.retain(|w| w.name != name),
+            Event::EnvironmentRemoved { name } => lists.environments.retain(|e| e.name != name),
             Event::CodespaceChanged { codespace } => {
                 upsert(&mut lists.codespaces, codespace, |a, b| a.id == b.id)
             }
@@ -654,12 +503,11 @@ impl Shared {
                     Some(CodespaceKey {
                         oracle: self.name.clone(),
                         codespace: c.id.clone(),
-                        workspace: c.workspace.clone(),
-                        branch: c.branch.clone(),
+                        environment: c.environment.clone(),
+                        name: c.name.clone(),
                         host_id: agent.host_id.clone(),
                         host_key: agent.host_key.clone(),
                         instance: agent.instance.clone(),
-                        repositories: directories(&c.repositories),
                     })
                 })
                 .collect()
@@ -707,9 +555,9 @@ impl Shared {
             .map(|c| Codespace::of(c, &infos(&c.id)))
             .collect();
         codespaces.sort_by_key(|c| std::cmp::Reverse(c.created_at));
-        let mut workspaces: Vec<OracleWorkspace> =
-            lists.workspaces.iter().map(oracle_workspace).collect();
-        workspaces.sort_by(|a, b| a.name.cmp(&b.name));
+        let mut environments: Vec<OracleEnvironment> =
+            lists.environments.iter().map(oracle_environment).collect();
+        environments.sort_by(|a, b| (!a.is_default, &a.name).cmp(&(!b.is_default, &b.name)));
         let sessions = lists
             .sessions
             .iter()
@@ -720,8 +568,8 @@ impl Shared {
                 }
                 Some(CodespaceSession {
                     codespace: s.codespace.clone(),
-                    workspace: s.workspace.clone(),
-                    branch: codespace.branch.clone(),
+                    environment: s.environment.clone(),
+                    name: codespace.name.clone(),
                     instance: codespace.agent.as_ref().and_then(|a| a.instance.clone()),
                     session: SessionSummary::from(&session_info(&s.session)),
                     updated_at: s.session.updated_at,
@@ -743,7 +591,7 @@ impl Shared {
         OracleLists {
             connected: state.client.as_ref().is_some_and(|c| !c.is_closed()),
             error: state.error.clone(),
-            workspaces,
+            environments,
             codespaces,
             sessions,
             presets,
@@ -771,7 +619,7 @@ fn oracle_error(err: ClientError) -> LoomError {
 
 async fn load(client: &OracleClient) -> Result<Lists> {
     Ok(Lists {
-        workspaces: client.workspaces().await.map_err(oracle_error)?,
+        environments: client.environments().await.map_err(oracle_error)?,
         codespaces: client.codespaces().await.map_err(oracle_error)?,
         presets: client.presets().await.map_err(oracle_error)?,
         hosts: client.hosts().await.map_err(oracle_error)?,
@@ -889,15 +737,15 @@ impl OracleConnection {
             .find(|c| c.id == id)
     }
 
-    pub fn new_codespace_form(&self, workspace: String) -> Result<NewCodespaceForm> {
+    pub fn new_codespace_form(&self, environment: String) -> Result<NewCodespaceForm> {
         let state = self.shared.lock();
         let lists = &state.lists;
         let found = lists
-            .workspaces
+            .environments
             .iter()
-            .find(|w| w.name == workspace)
+            .find(|e| e.name == environment)
             .ok_or_else(|| {
-                LoomError::invalid(format!("the oracle has no workspace {workspace}"))
+                LoomError::invalid(format!("the oracle has no environment {environment}"))
             })?;
         let defaults = new_codespace_defaults(&lists.codespaces, found);
         let mut presets: Vec<OraclePreset> = lists.presets.iter().map(OraclePreset::from).collect();
@@ -909,7 +757,7 @@ impl OracleConnection {
         let host_detail = lists
             .hosts
             .iter()
-            .find(|h| h.name == found.host)
+            .find(|h| h.name == found.environment.host)
             .map(|host| {
                 let state = if host.connected {
                     "connected"
@@ -926,18 +774,13 @@ impl OracleConnection {
                 }
             });
         Ok(NewCodespaceForm {
-            workspace: found.name.clone(),
-            host: found.host.clone(),
+            environment: found.name.clone(),
+            host: found.environment.host.clone(),
             host_detail,
             presets,
             preset,
             cpus: defaults.cpus,
             memory: format_memory(defaults.memory_mib),
-            repositories: found
-                .repositories
-                .iter()
-                .map(OracleRepository::from)
-                .collect(),
         })
     }
 
@@ -975,6 +818,12 @@ impl OracleConnection {
         self: Arc<Self>,
         request: NewCodespaceRequest,
     ) -> Result<CreatedCodespace> {
+        let name = request.name.trim().to_owned();
+        if !valid_name(&name) {
+            return Err(LoomError::invalid(
+                "Give the codespace a name of lowercase letters, digits, and dashes that starts with a letter.",
+            ));
+        }
         let memory_mib = parse_memory(&request.memory).ok_or_else(|| {
             LoomError::invalid(format!(
                 "{:?} is not an amount of memory, such as 4 GiB or 512 MiB",
@@ -984,7 +833,6 @@ impl OracleConnection {
         if request.cpus == 0 {
             return Err(LoomError::invalid("a codespace needs one CPU or more"));
         }
-        let chosen = chosen_repositories(request.repositories)?;
         let first_message = request
             .first_message
             .map(|text| text.trim().to_owned())
@@ -994,15 +842,11 @@ impl OracleConnection {
                 model: request.model,
             });
         let new = NewCodespace {
-            workspace: request.workspace,
+            environment: request.environment,
+            name,
             preset: Some(request.preset),
             cpus: Some(request.cpus),
             memory_mib: Some(memory_mib),
-            base_branch: None,
-            base_branches: chosen.base_branches,
-            branch: None,
-            branches: chosen.branches,
-            skip_repositories: chosen.skip,
             client_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
             first_message,
         };
@@ -1025,192 +869,6 @@ impl OracleConnection {
             Ok(CreatedCodespace {
                 codespace: Codespace::of(&created.codespace, &[]),
                 warnings: created.warnings,
-            })
-        })
-        .await
-    }
-
-    pub async fn new_workspace_form(self: Arc<Self>) -> Result<NewWorkspaceForm> {
-        let client = self.shared.client()?;
-        let lists = self.shared.lists();
-        let hosts = lists.hosts;
-        if hosts.is_empty() {
-            return Err(LoomError::invalid(
-                "The oracle has no hosts. Add a host in the oracle settings of the desktop client first.",
-            ));
-        }
-        let host = hosts
-            .iter()
-            .find(|h| h.connected)
-            .or(hosts.first())
-            .map(|h| h.name.clone());
-        let mut presets: Vec<String> = lists.presets.into_iter().map(|p| p.name).collect();
-        presets.sort();
-        run(async move {
-            let providers = client.git_providers().await.map_err(oracle_error)?;
-            let volumes = client.volumes().await.map_err(oracle_error)?;
-            let environments = client.environments().await.map_err(oracle_error)?;
-            let credentials = client.git_credentials().await.map_err(oracle_error)?;
-            let secrets = client.secrets().await.map_err(oracle_error)?;
-            let default_environment = environments
-                .iter()
-                .find(|e| e.default)
-                .map(|e| e.name.clone());
-            Ok(NewWorkspaceForm {
-                hosts,
-                host,
-                environments: environments.into_iter().map(|e| e.name).collect(),
-                default_environment,
-                providers: providers.into_iter().map(|p| p.name).collect(),
-                volumes: volumes
-                    .into_iter()
-                    .map(|v| HostVolume {
-                        host: v.host,
-                        name: v.name,
-                    })
-                    .collect(),
-                presets,
-                git_credentials: credentials.into_iter().map(|c| c.name).collect(),
-                secrets: secrets.into_iter().map(|s| s.name).collect(),
-            })
-        })
-        .await
-    }
-
-    pub async fn search_repositories(
-        self: Arc<Self>,
-        provider: String,
-        query: String,
-    ) -> Result<RepositorySearchResult> {
-        let client = self.shared.client()?;
-        run(async move {
-            let found = client
-                .search_repositories(&provider, query.trim())
-                .await
-                .map_err(oracle_error)?;
-            Ok(RepositorySearchResult {
-                repositories: found
-                    .repositories
-                    .into_iter()
-                    .map(|r| FoundRepository {
-                        owner: r.owner,
-                        name: r.name,
-                        url: r.url,
-                        description: r.description,
-                        is_private: r.private,
-                    })
-                    .collect(),
-                more: found.more,
-                errors: found.errors,
-            })
-        })
-        .await
-    }
-
-    pub fn suggest_workspace_name(&self, url: String) -> String {
-        let taken: Vec<String> = self
-            .shared
-            .lock()
-            .lists
-            .workspaces
-            .iter()
-            .map(|w| w.name.clone())
-            .collect();
-        suggest_name(&repository_directory(url), &taken)
-    }
-
-    pub async fn create_workspace(
-        self: Arc<Self>,
-        request: NewWorkspaceRequest,
-    ) -> Result<CreatedWorkspace> {
-        let name = request.name.trim().to_owned();
-        if !valid_name(&name) {
-            return Err(LoomError::invalid(
-                "Give the workspace a name of lowercase letters, digits, and dashes.",
-            ));
-        }
-        if self
-            .shared
-            .lock()
-            .lists
-            .workspaces
-            .iter()
-            .any(|w| w.name == name)
-        {
-            return Err(LoomError::invalid(format!(
-                "A workspace {name} is there already."
-            )));
-        }
-        let repositories: Vec<Repository> = request
-            .repositories
-            .into_iter()
-            .map(Repository::from)
-            .collect();
-        if repositories.is_empty() {
-            return Err(LoomError::invalid("Add a repository."));
-        }
-        let mut volumes = Vec::new();
-        for mount in request.volumes {
-            let path = mount.path.trim().to_owned();
-            if !path.starts_with('/') {
-                return Err(LoomError::invalid(format!(
-                    "{path:?} is not an absolute path."
-                )));
-            }
-            volumes.push(WorkspaceVolume {
-                volume: mount.volume,
-                path,
-                read_only: mount.read_only,
-            });
-        }
-        let memory_mib = match trimmed(request.memory) {
-            Some(text) => Some(parse_memory(&text).ok_or_else(|| {
-                LoomError::invalid(format!(
-                    "{text:?} is not an amount of memory, such as 4 GiB or 512 MiB."
-                ))
-            })?),
-            None => None,
-        };
-        if request.cpus == Some(0) {
-            return Err(LoomError::invalid("A codespace needs one CPU or more."));
-        }
-        let defaults = WorkspaceDefaults {
-            preset: trimmed(request.preset),
-            cpus: request.cpus,
-            memory_mib,
-        };
-        let client = self.shared.client()?;
-        let shared = self.shared.clone();
-        let environment = trimmed(request.environment);
-        let access = WorkspaceAccess {
-            git_credentials: request.git_credentials,
-            secrets: parse_variables(&request.secrets).map_err(LoomError::invalid)?,
-            secret_files: parse_variables(&request.secret_files).map_err(LoomError::invalid)?,
-        };
-        run(async move {
-            let saved = client
-                .create_workspace_with_access(
-                    &name,
-                    &request.host,
-                    environment.as_deref(),
-                    repositories,
-                    volumes,
-                    defaults,
-                    access,
-                )
-                .await
-                .map_err(oracle_error)?;
-            let workspace = saved.workspace;
-            let mut state = shared.lock();
-            upsert(&mut state.lists.workspaces, workspace.clone(), |a, b| {
-                a.name == b.name
-            });
-            state.changed = true;
-            drop(state);
-            shared.wake.notify_one();
-            Ok(CreatedWorkspace {
-                workspace: oracle_workspace(&workspace),
-                warnings: saved.warnings,
             })
         })
         .await
@@ -1244,7 +902,7 @@ impl OracleConnection {
     }
 
     pub async fn connect_codespace(self: Arc<Self>, id: String) -> Result<Arc<AgentConnection>> {
-        let (codespace, address) = self.shared.address(&id)?;
+        let (_, address) = self.shared.address(&id)?;
         let relay = RelayHost::from_parts(
             &self.shared.endpoint.url,
             &address.host_id,
@@ -1255,11 +913,7 @@ impl OracleConnection {
         let instance = address.instance.ok_or_else(|| LoomError::Offline {
             message: "The agent of the codespace has no instance.".into(),
         })?;
-        let connection =
-            AgentConnection::open(relay, InstanceId(instance), self.shared.identity.clone())
-                .await?;
-        connection.set_directories(directories(&codespace.repositories));
-        Ok(connection)
+        AgentConnection::open(relay, InstanceId(instance), self.shared.identity.clone()).await
     }
 
     pub async fn set_push_token(self: Arc<Self>, token: Option<String>) -> Result<()> {
@@ -1347,26 +1001,6 @@ pub fn age(now: u64, then: u64) -> String {
 }
 
 #[uniffi::export]
-pub fn repository_url(text: String) -> Option<String> {
-    let text = text.trim();
-    ["https://", "git@", "ssh://"]
-        .iter()
-        .any(|prefix| text.starts_with(prefix))
-        .then(|| text.to_owned())
-}
-
-#[uniffi::export]
-pub fn repository_directory(url: String) -> String {
-    codespaces::directory(&Repository {
-        url,
-        provider: None,
-        directory: None,
-        base_branch: None,
-        branch: None,
-    })
-}
-
-#[uniffi::export]
 pub fn close_plan(
     repositories: Vec<RepositoryState>,
     push: Vec<String>,
@@ -1420,38 +1054,6 @@ mod tests {
     }
 
     #[test]
-    fn the_chosen_repositories_name_their_branches_and_the_skipped_ones() {
-        let choice =
-            |directory: &str, enabled: bool, base_branch: &str, branch: &str| RepositoryChoice {
-                directory: directory.into(),
-                enabled,
-                base_branch: base_branch.into(),
-                branch: branch.into(),
-            };
-        let chosen = chosen_repositories(vec![
-            choice("app", true, " release ", ""),
-            choice("lib", true, "", " feature/lib "),
-            choice("docs", false, "main", "feature/docs"),
-        ])
-        .unwrap();
-        assert_eq!(
-            chosen,
-            ChosenRepositories {
-                base_branches: [("app".into(), "release".into())].into(),
-                branches: [("lib".into(), "feature/lib".into())].into(),
-                skip: vec!["docs".into()],
-            }
-        );
-        assert!(
-            chosen_repositories(vec![
-                choice("app", false, "", ""),
-                choice("lib", false, "", "")
-            ])
-            .is_err()
-        );
-    }
-
-    #[test]
     fn the_close_plan_needs_a_choice_for_each_repository_with_work() {
         let repos = vec![state("app", 2, 0), state("lib", 0, 1), state("docs", 0, 0)];
         assert!(repos[0].needs_choice && repos[1].needs_choice && !repos[2].needs_choice);
@@ -1481,12 +1083,11 @@ mod tests {
         let key = |oracle: &str, id: &str| CodespaceKey {
             oracle: oracle.into(),
             codespace: id.into(),
-            workspace: "acme".into(),
-            branch: format!("loom/{id}"),
+            environment: "acme".into(),
+            name: format!("n-{id}"),
             host_id: format!("{id:0>64}"),
             host_key: "k".into(),
             instance: Some(format!("i-{id}")),
-            repositories: Vec::new(),
         };
         book.set("next", vec![key("next", "a"), key("next", "b")]);
         book.set("other", vec![key("other", "c")]);

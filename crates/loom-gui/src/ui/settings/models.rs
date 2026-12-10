@@ -628,7 +628,7 @@ impl SettingsView {
     fn delete_secret(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
         self.confirm_then(
             format!("Delete the secret {name}?"),
-            "The oracle refuses this while a workspace uses the secret.".to_owned(),
+            "The oracle refuses this while an environment uses the secret.".to_owned(),
             "Delete",
             move |this, window, cx| {
                 let secret = name.clone();
@@ -646,7 +646,7 @@ impl SettingsView {
         let now = now_unix();
         let link = self.link.read(cx);
         let secrets = link.config.secrets.clone();
-        let workspaces = link.workspaces.clone();
+        let environments = link.environments().to_vec();
         let add = small_button("add-secret", "Add secret…")
             .on_click(cx.listener(|this, _, window, cx| this.edit_secret(None, window, cx)))
             .into_any_element();
@@ -655,7 +655,7 @@ impl SettingsView {
             .into_any_element();
         let mut page = v_flex().gap_2().child(header(
             "Secrets",
-            "Values for codespaces, such as package registry tokens or configuration files. Select secrets for variables and files on the Workspaces page.",
+            "Values for codespaces, such as package registry tokens or configuration files. Select secrets for variables and files on the Environments page.",
             vec![add_file, add],
             cx,
         ));
@@ -663,12 +663,12 @@ impl SettingsView {
             page = page.child(empty("No secrets.", cx));
         }
         for (ix, secret) in secrets.iter().enumerate() {
-            let uses = secret_uses(&workspaces, &secret.name);
+            let uses = secret_uses(&environments, &secret.name);
             let used = if uses.is_empty() {
-                "no workspaces".to_owned()
+                "no environments".to_owned()
             } else {
                 uses.iter()
-                    .map(|(workspace, target)| format!("{target} in {workspace}"))
+                    .map(|(environment, target)| format!("{target} in {environment}"))
                     .collect::<Vec<_>>()
                     .join(", ")
             };

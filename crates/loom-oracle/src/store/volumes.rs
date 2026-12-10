@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use loom_oracle_proto::{CodespaceState, InstanceVolume, VolumeKind, WorkspaceVolume};
+use loom_oracle_proto::{CodespaceState, EnvironmentVolume, InstanceVolume, VolumeKind};
 use rusqlite::{OptionalExtension, Row, Transaction, params};
 
 use super::{Store, StoreError, StoreResult, now_unix, to_i64, to_u64};
@@ -239,17 +239,17 @@ fn volume_row(row: &Row<'_>) -> rusqlite::Result<VolumeRow> {
     })
 }
 
-pub(super) fn workspace_volumes(
+pub(super) fn environment_volumes(
     conn: &rusqlite::Connection,
-    workspace: u64,
-) -> StoreResult<Vec<WorkspaceVolume>> {
+    environment: u64,
+) -> StoreResult<Vec<EnvironmentVolume>> {
     let rows = conn
         .prepare(
-            "SELECT v.name, w.path, w.read_only FROM workspace_volumes w
-             JOIN volumes v ON v.id = w.volume WHERE w.workspace = ?1 ORDER BY w.position",
+            "SELECT v.name, e.path, e.read_only FROM environment_volumes e
+             JOIN volumes v ON v.id = e.volume WHERE e.environment = ?1 ORDER BY e.position",
         )?
-        .query_map([to_i64(workspace)], |row| {
-            Ok(WorkspaceVolume {
+        .query_map([to_i64(environment)], |row| {
+            Ok(EnvironmentVolume {
                 volume: row.get(0)?,
                 path: row.get(1)?,
                 read_only: row.get(2)?,
@@ -269,23 +269,23 @@ fn volume_on_host(tx: &Transaction<'_>, host: u64, name: &str) -> StoreResult<i6
     .ok_or_else(|| StoreError::Conflict(format!("the host has no volume {name}")))
 }
 
-pub(super) fn put_workspace_volumes(
+pub(super) fn put_environment_volumes(
     tx: &Transaction<'_>,
-    workspace: i64,
+    environment: i64,
     host: u64,
-    volumes: &[WorkspaceVolume],
+    volumes: &[EnvironmentVolume],
 ) -> StoreResult<()> {
     tx.execute(
-        "DELETE FROM workspace_volumes WHERE workspace = ?1",
-        [workspace],
+        "DELETE FROM environment_volumes WHERE environment = ?1",
+        [environment],
     )?;
     for (position, volume) in volumes.iter().enumerate() {
         let id = volume_on_host(tx, host, &volume.volume)?;
         tx.execute(
-            "INSERT INTO workspace_volumes (workspace, position, volume, path, read_only)
+            "INSERT INTO environment_volumes (environment, position, volume, path, read_only)
              VALUES (?1, ?2, ?3, ?4, ?5)",
             params![
-                workspace,
+                environment,
                 position as i64,
                 id,
                 volume.path,
@@ -378,17 +378,17 @@ impl Store {
 
     pub fn check_volume_delete(&self, id: u64) -> StoreResult<()> {
         let conn = self.conn();
-        let workspaces = conn
+        let environments = conn
             .prepare(
-                "SELECT DISTINCT w.name FROM workspace_volumes v JOIN workspaces w ON w.id = v.workspace
-                 WHERE v.volume = ?1 ORDER BY w.name",
+                "SELECT DISTINCT e.name FROM environment_volumes v JOIN environments e ON e.id = v.environment
+                 WHERE v.volume = ?1 ORDER BY e.name",
             )?
             .query_map([to_i64(id)], |r| r.get::<_, String>(0))?
             .collect::<Result<Vec<_>, _>>()?;
-        if !workspaces.is_empty() {
+        if !environments.is_empty() {
             return Err(StoreError::Conflict(format!(
-                "the workspaces {} use this volume",
-                workspaces.join(", ")
+                "the environments {} use this volume",
+                environments.join(", ")
             )));
         }
         let codespaces = conn

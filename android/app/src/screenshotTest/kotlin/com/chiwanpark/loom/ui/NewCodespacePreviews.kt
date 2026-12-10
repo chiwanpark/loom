@@ -12,21 +12,15 @@ import com.chiwanpark.loom.core.NewCodespaceForm
 import com.chiwanpark.loom.core.OracleModel
 import com.chiwanpark.loom.core.OracleModels
 import com.chiwanpark.loom.core.OraclePreset
-import com.chiwanpark.loom.core.OracleRepository
 
 private val sampleForm = NewCodespaceForm(
-    workspace = "loom",
+    environment = "loom",
     host = "devbox",
     hostDetail = "connected, 16 CPUs, 64 GiB",
     presets = listOf(OraclePreset("dev", listOf("anthropic: work"))),
     preset = "dev",
     cpus = 4u,
     memory = "8 GiB",
-    repositories = listOf(
-        OracleRepository("https://github.com/acme/server.git", "server", "main"),
-        OracleRepository("https://github.com/acme/web.git", "web", "develop"),
-        OracleRepository("https://github.com/acme/docs.git", "docs", null),
-    ),
 )
 
 private val sampleModels = OracleModels(
@@ -40,8 +34,7 @@ private fun NewCodespace() {
     val draft = remember {
         NewCodespaceDraft(sampleForm).apply {
             model = sampleModels.defaultModel
-            repositories[1].branch = "feature/login"
-            repositories[2].enabled = false
+            name = "fix-login"
         }
     }
     Column(Modifier.fillMaxSize()) {

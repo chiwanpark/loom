@@ -18,7 +18,7 @@ pub fn open(
             let result = task.await;
             let _ = cx.update(|window, cx| match result {
                 Some(Ok(sessions)) if sessions.is_empty() => {
-                    notify::info(window, cx, "This workspace has no archived sessions.")
+                    notify::info(window, cx, "This environment has no archived sessions.")
                 }
                 Some(Ok(sessions)) => {
                     let now = crate::ui::settings::now_unix();

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -9,21 +9,20 @@ use bytes::Bytes;
 use loom_crypto::{ClientIdentity, PairingUri, decode_key, encode_key};
 use loom_oracle_proto::{
     AgentAddress, ArchivePage, ArchivedSession, ArchivedSessionPart, ArchivedSessions, AuditLog,
-    Branches, Bundle, ClientHello, ClientMessage, Codespace, CodespaceConnection,
-    CodespaceConnections, CodespaceMetrics, CodespaceResult, CodespaceSession, Codespaces, Command,
-    Device, DeviceResult, Devices, Empty, Environment, EnvironmentResult, Environments, Event,
-    Feature, FeatureResult, Features, FirstMessage, FirstMessageResult, GitCredential,
-    GitCredentialInput, GitCredentialResult, GitCredentials, GitProvider, GitProviderInput,
-    GitProviderResult, GitProviders, GitTokenResult, Host, HostCall, HostEnvironment, HostLimits,
-    HostReport, HostResult, Hosts, InstanceReport, ModelAccount, ModelAccountResult, ModelAccounts,
+    Bundle, ClientHello, ClientMessage, Codespace, CodespaceConnection, CodespaceConnections,
+    CodespaceMetrics, CodespaceResult, CodespaceSession, Codespaces, Command, Device, DeviceResult,
+    Devices, DirectoryNotes, Empty, Environment, EnvironmentResult, Environments, Event, Feature,
+    FeatureResult, Features, FirstMessage, FirstMessageResult, GitCredential, GitCredentialInput,
+    GitCredentialResult, GitCredentials, GitProvider, GitProviderInput, GitProviderResult,
+    GitProviders, GitTokenResult, Host, HostCall, HostEnvironment, HostLimits, HostReport,
+    HostResult, Hosts, InstanceReport, ModelAccount, ModelAccountResult, ModelAccounts,
     ModelCredentials, ModelLogin, ModelLoginInput, ModelLoginMethod, Models, NamedEnvironment,
-    NamedFeature, ORACLE_INSTANCE, OracleError, OracleInfo, PROTOCOL_VERSION, Pairing, PairingLink,
-    Pairings, PrebuildResult, Preset, PresetDetail, PresetResult, Presets, Reply, Repository,
-    RepositorySearch, Request, SavedNotes, Secret, SecretInfo, SecretResult, Secrets, ServerHello,
-    ServerMessage, SessionSummary, Sessions, SharedNotes, Skill, SkillDetail, SkillFile,
-    SkillResult, Skills, UpdateResult, Volume, VolumeInput, VolumeResult, VolumeUsage,
-    VolumeUsages, Volumes, Workspace, WorkspaceAccess, WorkspaceDefaults, WorkspaceNotes,
-    WorkspaceResult, WorkspaceVolume, Workspaces, encode, parse_server_message,
+    NamedFeature, NotesList, ORACLE_INSTANCE, OracleError, OracleInfo, PROTOCOL_VERSION, Pairing,
+    PairingLink, Pairings, PrebuildResult, Preset, PresetDetail, PresetResult, Presets, Reply,
+    Request, SavedNotes, Secret, SecretInfo, SecretResult, Secrets, ServerHello, ServerMessage,
+    SessionSummary, Sessions, SharedNotes, Skill, SkillDetail, SkillFile, SkillResult, Skills,
+    UpdateResult, Volume, VolumeInput, VolumeResult, VolumeUsage, VolumeUsages, Volumes, encode,
+    parse_server_message,
 };
 use loom_proto::relay::{AgentId, HostId};
 use loom_proto::{InstanceId, SequencedEvent};
@@ -175,15 +174,11 @@ impl OracleCalls {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NewCodespace {
-    pub workspace: String,
+    pub environment: String,
+    pub name: String,
     pub preset: Option<String>,
     pub cpus: Option<u32>,
     pub memory_mib: Option<u64>,
-    pub base_branch: Option<String>,
-    pub base_branches: BTreeMap<String, String>,
-    pub branch: Option<String>,
-    pub branches: BTreeMap<String, String>,
-    pub skip_repositories: Vec<String>,
     pub client_version: Option<String>,
     pub first_message: Option<FirstMessage>,
 }
@@ -483,11 +478,21 @@ impl OracleClient {
         name: &str,
         environment: Environment,
     ) -> Result<NamedEnvironment> {
-        let name = name.to_owned();
         Ok(self
-            .call::<EnvironmentResult>(Command::SetEnvironment { name, environment })
+            .set_environment_with_warnings(name, environment)
             .await?
             .environment)
+    }
+
+    pub async fn set_environment_with_warnings(
+        &self,
+        name: &str,
+        environment: Environment,
+    ) -> Result<EnvironmentResult> {
+        let name = name.to_owned();
+        let environment = Box::new(environment);
+        self.call(Command::SetEnvironment { name, environment })
+            .await
     }
 
     pub async fn delete_environment(&self, name: &str) -> Result<()> {
@@ -523,14 +528,9 @@ impl OracleClient {
         done(self.call(Command::DeleteFeature { name }).await)
     }
 
-    pub async fn prebuild_environment(
-        &self,
-        host: &str,
-        environment: Option<&str>,
-    ) -> Result<PrebuildResult> {
+    pub async fn prebuild_environment(&self, name: &str) -> Result<PrebuildResult> {
         self.call(Command::PrebuildEnvironment {
-            host: host.to_owned(),
-            environment: environment.map(str::to_owned),
+            name: name.to_owned(),
         })
         .await
     }
@@ -592,179 +592,6 @@ impl OracleClient {
             .version)
     }
 
-    pub async fn workspaces(&self) -> Result<Vec<Workspace>> {
-        Ok(self
-            .call::<Workspaces>(Command::ListWorkspaces)
-            .await?
-            .workspaces)
-    }
-
-    pub async fn create_workspace(
-        &self,
-        name: &str,
-        host: &str,
-        repositories: Vec<Repository>,
-    ) -> Result<Workspace> {
-        self.create_workspace_with(
-            name,
-            host,
-            repositories,
-            Vec::new(),
-            WorkspaceDefaults::default(),
-        )
-        .await
-    }
-
-    pub async fn create_workspace_with_volumes(
-        &self,
-        name: &str,
-        host: &str,
-        repositories: Vec<Repository>,
-        volumes: Vec<WorkspaceVolume>,
-    ) -> Result<Workspace> {
-        self.create_workspace_with(
-            name,
-            host,
-            repositories,
-            volumes,
-            WorkspaceDefaults::default(),
-        )
-        .await
-    }
-
-    pub async fn create_workspace_with(
-        &self,
-        name: &str,
-        host: &str,
-        repositories: Vec<Repository>,
-        volumes: Vec<WorkspaceVolume>,
-        defaults: WorkspaceDefaults,
-    ) -> Result<Workspace> {
-        self.create_workspace_in(name, host, None, repositories, volumes, defaults)
-            .await
-    }
-
-    pub async fn create_workspace_in(
-        &self,
-        name: &str,
-        host: &str,
-        environment: Option<&str>,
-        repositories: Vec<Repository>,
-        volumes: Vec<WorkspaceVolume>,
-        defaults: WorkspaceDefaults,
-    ) -> Result<Workspace> {
-        Ok(self
-            .create_workspace_with_access(
-                name,
-                host,
-                environment,
-                repositories,
-                volumes,
-                defaults,
-                WorkspaceAccess::default(),
-            )
-            .await?
-            .workspace)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub async fn create_workspace_with_access(
-        &self,
-        name: &str,
-        host: &str,
-        environment: Option<&str>,
-        repositories: Vec<Repository>,
-        volumes: Vec<WorkspaceVolume>,
-        defaults: WorkspaceDefaults,
-        access: WorkspaceAccess,
-    ) -> Result<WorkspaceResult> {
-        let (name, host) = (name.to_owned(), host.to_owned());
-        self.call(Command::CreateWorkspace {
-            name,
-            host,
-            environment: environment.map(str::to_owned),
-            repositories,
-            volumes,
-            defaults,
-            access,
-        })
-        .await
-    }
-
-    pub async fn update_workspace(
-        &self,
-        name: &str,
-        host: Option<&str>,
-        repositories: Option<Vec<Repository>>,
-        volumes: Option<Vec<WorkspaceVolume>>,
-    ) -> Result<Workspace> {
-        self.update_workspace_with(name, host, repositories, volumes, None)
-            .await
-    }
-
-    pub async fn update_workspace_with(
-        &self,
-        name: &str,
-        host: Option<&str>,
-        repositories: Option<Vec<Repository>>,
-        volumes: Option<Vec<WorkspaceVolume>>,
-        defaults: Option<WorkspaceDefaults>,
-    ) -> Result<Workspace> {
-        self.update_workspace_in(name, host, None, repositories, volumes, defaults)
-            .await
-    }
-
-    pub async fn update_workspace_in(
-        &self,
-        name: &str,
-        host: Option<&str>,
-        environment: Option<Option<&str>>,
-        repositories: Option<Vec<Repository>>,
-        volumes: Option<Vec<WorkspaceVolume>>,
-        defaults: Option<WorkspaceDefaults>,
-    ) -> Result<Workspace> {
-        Ok(self
-            .update_workspace_with_access(
-                name,
-                host,
-                environment,
-                repositories,
-                volumes,
-                defaults,
-                None,
-            )
-            .await?
-            .workspace)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub async fn update_workspace_with_access(
-        &self,
-        name: &str,
-        host: Option<&str>,
-        environment: Option<Option<&str>>,
-        repositories: Option<Vec<Repository>>,
-        volumes: Option<Vec<WorkspaceVolume>>,
-        defaults: Option<WorkspaceDefaults>,
-        access: Option<WorkspaceAccess>,
-    ) -> Result<WorkspaceResult> {
-        self.call(Command::UpdateWorkspace {
-            name: name.to_owned(),
-            host: host.map(str::to_owned),
-            environment: environment.map(|e| e.unwrap_or_default().to_owned()),
-            repositories,
-            volumes,
-            defaults,
-            access,
-        })
-        .await
-    }
-
-    pub async fn delete_workspace(&self, name: &str) -> Result<()> {
-        let name = name.to_owned();
-        done(self.call(Command::DeleteWorkspace { name }).await)
-    }
-
     pub async fn codespaces(&self) -> Result<Vec<Codespace>> {
         Ok(self
             .call::<Codespaces>(Command::ListCodespaces)
@@ -781,15 +608,11 @@ impl OracleClient {
         new: NewCodespace,
     ) -> Result<CodespaceResult> {
         self.call::<CodespaceResult>(Command::CreateCodespace {
-            workspace: new.workspace,
+            environment: new.environment,
+            name: new.name,
             preset: new.preset,
             cpus: new.cpus,
             memory_mib: new.memory_mib,
-            base_branch: new.base_branch,
-            base_branches: new.base_branches,
-            branch: new.branch,
-            branches: new.branches,
-            skip_repositories: new.skip_repositories,
             client_version: new.client_version,
             first_message: new.first_message,
         })
@@ -1141,15 +964,35 @@ impl OracleClient {
         done(self.call(Command::DeleteSecret { name }).await)
     }
 
-    pub async fn workspace_notes(&self, workspace: &str) -> Result<WorkspaceNotes> {
-        let workspace = workspace.to_owned();
-        self.call(Command::GetWorkspaceNotes { workspace }).await
+    pub async fn notes_list(&self, environment: &str) -> Result<Vec<DirectoryNotes>> {
+        let environment = environment.to_owned();
+        Ok(self
+            .call::<NotesList>(Command::ListNotes { environment })
+            .await?
+            .notes)
     }
 
-    pub async fn set_workspace_notes(&self, workspace: &str, text: &str) -> Result<WorkspaceNotes> {
-        let (workspace, text) = (workspace.to_owned(), text.to_owned());
-        self.call(Command::SetWorkspaceNotes { workspace, text })
-            .await
+    pub async fn notes(&self, environment: &str, directory: &str) -> Result<DirectoryNotes> {
+        let (environment, directory) = (environment.to_owned(), directory.to_owned());
+        self.call(Command::GetNotes {
+            environment,
+            directory,
+        })
+        .await
+    }
+
+    pub async fn set_notes(
+        &self,
+        environment: &str,
+        directory: &str,
+        text: &str,
+    ) -> Result<DirectoryNotes> {
+        self.call(Command::SetNotes {
+            environment: environment.to_owned(),
+            directory: directory.to_owned(),
+            text: text.to_owned(),
+        })
+        .await
     }
 
     pub async fn sessions(&self, codespace: Option<&str>) -> Result<Vec<CodespaceSession>> {
@@ -1164,25 +1007,36 @@ impl OracleClient {
         self.call(Command::ModelCredentials).await
     }
 
-    pub async fn codespace_notes(&self, text: &str) -> Result<()> {
-        let text = text.to_owned();
+    pub async fn codespace_notes(&self, directory: &str, text: &str) -> Result<()> {
+        let (directory, text) = (directory.to_owned(), text.to_owned());
         done(
-            self.call(Command::CodespaceNotes { text, base: None })
-                .await,
+            self.call(Command::CodespaceNotes {
+                directory,
+                text,
+                base: None,
+            })
+            .await,
         )
     }
 
-    pub async fn save_codespace_notes(&self, text: &str, base: u64) -> Result<SavedNotes> {
-        let text = text.to_owned();
+    pub async fn save_codespace_notes(
+        &self,
+        directory: &str,
+        text: &str,
+        base: u64,
+    ) -> Result<SavedNotes> {
+        let (directory, text) = (directory.to_owned(), text.to_owned());
         self.call(Command::CodespaceNotes {
+            directory,
             text,
             base: Some(base),
         })
         .await
     }
 
-    pub async fn codespace_latest_notes(&self) -> Result<SharedNotes> {
-        self.call(Command::CodespaceLatestNotes).await
+    pub async fn codespace_latest_notes(&self, directory: &str) -> Result<SharedNotes> {
+        let directory = directory.to_owned();
+        self.call(Command::CodespaceLatestNotes { directory }).await
     }
 
     pub async fn codespace_notes_done(&self) -> Result<()> {
@@ -1210,30 +1064,6 @@ impl OracleClient {
             .call::<FirstMessageResult>(Command::TakeFirstMessage)
             .await?
             .message)
-    }
-
-    pub async fn search_repositories(
-        &self,
-        provider: &str,
-        query: &str,
-    ) -> Result<RepositorySearch> {
-        let (provider, query) = (provider.to_owned(), query.to_owned());
-        self.call(Command::SearchRepositories { provider, query })
-            .await
-    }
-
-    pub async fn branches(
-        &self,
-        provider: &str,
-        owner: &str,
-        repository: &str,
-    ) -> Result<Branches> {
-        self.call(Command::ListBranches {
-            provider: provider.to_owned(),
-            owner: owner.to_owned(),
-            repository: repository.to_owned(),
-        })
-        .await
     }
 
     pub async fn git_credential(&self, url: &str) -> Result<GitTokenResult> {

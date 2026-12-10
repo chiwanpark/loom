@@ -94,7 +94,7 @@ pub fn prepare_mounts(
     let mut mounts = Vec::with_capacity(volumes.len());
     for (index, volume) in volumes.iter().enumerate() {
         incus_volume(&volume.name)?;
-        check_mount_path(&volume.path, &[]).map_err(anyhow::Error::msg)?;
+        check_mount_path(&volume.path).map_err(anyhow::Error::msg)?;
         if volumes[..index]
             .iter()
             .any(|other| other.name == volume.name || nested(&other.path, &volume.path))

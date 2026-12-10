@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 pub use oracle::{
     CREDENTIALS_ENV, NewCodespaceArgs, Oracle, RelayHosts, STORE_FILE, master_key_path,
     normalize_url, open_store, pairing_link, pairing_ttl, parse_preset, provider_path,
-    resolve_repository, select_credential, valid_branch, validate_environment,
+    select_credential, validate_image,
 };
 pub use seal::{MasterKey, SealError, Sealer};
 pub use store::{Store, StoreError};

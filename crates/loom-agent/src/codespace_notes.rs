@@ -64,17 +64,23 @@ fn takes_latest(stored: Option<&SharedText>, local: &str) -> bool {
 
 pub struct OracleNotes {
     clients: watch::Receiver<OracleClient>,
+    directory: String,
     path: PathBuf,
     stored: Option<SharedText>,
     base: Mutex<SharedText>,
 }
 
 impl OracleNotes {
-    pub fn load(clients: watch::Receiver<OracleClient>, data_dir: &Path) -> Arc<Self> {
+    pub fn load(
+        clients: watch::Receiver<OracleClient>,
+        data_dir: &Path,
+        directory: &str,
+    ) -> Arc<Self> {
         let path = data_dir.join(NOTES_BASE_FILE);
         let stored = read_base(&path);
         Arc::new(Self {
             clients,
+            directory: directory.to_owned(),
             path,
             base: Mutex::new(stored.clone().unwrap_or_default()),
             stored,
@@ -96,7 +102,7 @@ impl OracleNotes {
             && local != latest.text
             && let Err(err) = agent.set_notes(latest.text.clone())
         {
-            tracing::warn!(error = %err, "cannot write the notes of the workspace");
+            tracing::warn!(error = %err, "cannot write the shared notes");
             return;
         }
         if take || self.stored.is_none() {
@@ -121,7 +127,7 @@ impl SharedNotes for OracleNotes {
     async fn latest(&self) -> Result<SharedText, String> {
         let notes = self
             .client()
-            .codespace_latest_notes()
+            .codespace_latest_notes(&self.directory)
             .await
             .map_err(|err| err.to_string())?;
         Ok(SharedText {
@@ -133,7 +139,7 @@ impl SharedNotes for OracleNotes {
     async fn save(&self, text: &str, base: u64) -> Result<Option<u64>, String> {
         let saved = self
             .client()
-            .save_codespace_notes(text, base)
+            .save_codespace_notes(&self.directory, text, base)
             .await
             .map_err(|err| err.to_string())?;
         Ok(saved.saved.then_some(saved.revision))

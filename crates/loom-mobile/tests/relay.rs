@@ -950,7 +950,7 @@ async fn a_phone_is_told_about_approvals_and_ended_turns() {
         PushNotice {
             host: "lab".into(),
             instance: "phone-test".into(),
-            workspace: "phone-test · main".into(),
+            workspace: "phone-test / main".into(),
             codespace: Some("phone-test".into()),
             session: session.id.clone(),
             title: notice.title.clone(),

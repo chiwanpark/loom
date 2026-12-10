@@ -7,9 +7,9 @@ use base64::engine::general_purpose::STANDARD;
 use bytes::Bytes;
 use loom_client::oracle_proto::{
     AgentAddress, ArchiveFile, Codespace, CodespaceConnection, CodespaceMetrics, CodespaceState,
-    Environment, ErrorCode, Event, Feature, HostCall, HostEnvironment, HostLimits, HostReport,
-    InstanceReport, OracleError, Repository, Role, SavedNotes, SessionSummary, SharedNotes,
-    WorkspaceDefaults, ssh_command,
+    Environment, EnvironmentDefaults, ErrorCode, Event, Feature, HostCall, HostEnvironment,
+    HostLimits, HostReport, Image, InstanceReport, OracleError, Role, SavedNotes, SessionSummary,
+    SharedNotes, ssh_command,
 };
 use loom_client::{
     ClientError, ClientIdentity, NewCodespace, OracleCalls, OracleClient, OracleEndpoint,
@@ -125,6 +125,22 @@ fn code(err: ClientError) -> ErrorCode {
     match err {
         ClientError::Oracle(err) => err.code,
         other => panic!("expected an oracle error, got {other:?}"),
+    }
+}
+
+fn on_host(host: &str) -> Environment {
+    Environment {
+        host: host.into(),
+        ..Default::default()
+    }
+}
+
+fn new_codespace(environment: &str, name: &str) -> NewCodespace {
+    NewCodespace {
+        environment: environment.into(),
+        name: name.into(),
+        preset: Some("dev".into()),
+        ..Default::default()
     }
 }
 
@@ -565,29 +581,19 @@ async fn hosts_make_codespaces_whose_agents_report_to_the_oracle() {
     assert_eq!(report.cpus, 4);
     assert_eq!(report.connection_types, vec!["relay".to_owned()]);
 
-    let repository = Repository {
-        url: "https://github.com/acme/server.git".into(),
-        provider: None,
-        directory: None,
-        base_branch: None,
-        branch: None,
-    };
     for (name, host_name) in [("Bad", "box"), ("acme", "nobox")] {
         assert!(
             laptop
-                .create_workspace(name, host_name, vec![repository.clone()])
+                .set_environment(name, on_host(host_name))
                 .await
                 .is_err()
         );
     }
-    let workspace = laptop
-        .create_workspace("acme", "box", vec![repository.clone()])
+    let environment = laptop
+        .set_environment("acme", on_host("box"))
         .await
         .unwrap();
-    assert_eq!(
-        workspace.repositories[0].directory.as_deref(),
-        Some("server")
-    );
+    assert_eq!(environment.environment.host, "box");
     assert_eq!(
         code(laptop.remove_host("box").await.unwrap_err()),
         ErrorCode::Conflict
@@ -595,9 +601,8 @@ async fn hosts_make_codespaces_whose_agents_report_to_the_oracle() {
     laptop.set_preset("dev", "{}").await.unwrap();
 
     let too_big = NewCodespace {
-        workspace: "acme".into(),
         cpus: Some(8),
-        ..Default::default()
+        ..new_codespace("acme", "main")
     };
     assert_eq!(
         code(laptop.create_codespace(too_big).await.unwrap_err()),
@@ -605,23 +610,22 @@ async fn hosts_make_codespaces_whose_agents_report_to_the_oracle() {
     );
     let created = laptop
         .create_codespace(NewCodespace {
-            workspace: "acme".into(),
-            preset: Some("dev".into()),
             client_version: Some("0.5.0".into()),
-            ..Default::default()
+            ..new_codespace("acme", "main")
         })
         .await
         .unwrap();
     assert_eq!(created.state, CodespaceState::Provisioning);
     assert_eq!((created.cpus, created.memory_mib), (2, 4096));
-    assert_eq!(created.branch, format!("loom/{}", created.id));
-    let again = NewCodespace {
-        workspace: "acme".into(),
-        preset: Some("dev".into()),
-        ..Default::default()
-    };
+    assert_eq!(created.name, "main");
+    assert_eq!(created.environment, "acme");
     assert_eq!(
-        code(laptop.create_codespace(again).await.unwrap_err()),
+        code(
+            laptop
+                .create_codespace(new_codespace("acme", "main"))
+                .await
+                .unwrap_err()
+        ),
         ErrorCode::Conflict
     );
 
@@ -656,8 +660,8 @@ async fn hosts_make_codespaces_whose_agents_report_to_the_oracle() {
     );
     let bundle = agent.bundle().await.unwrap();
     assert_eq!(bundle.codespace, created.id);
-    assert_eq!(bundle.branch, created.branch);
-    assert_eq!(bundle.repositories[0].url, repository.url);
+    assert_eq!(bundle.name, created.name);
+    assert_eq!(bundle.environment, "acme");
     assert_eq!(bundle.relay_url, oracle.url);
     assert_eq!(bundle.devices.len(), 1);
     assert_eq!(bundle.devices[0].label, "laptop");
@@ -745,7 +749,7 @@ async fn hosts_make_codespaces_whose_agents_report_to_the_oracle() {
         matches!(&call, HostCall::DeleteInstance { codespace, .. } if codespace == "orphan1"),
         "{call:?}"
     );
-    laptop.delete_workspace("acme").await.unwrap();
+    laptop.delete_environment("acme").await.unwrap();
     next_event(
         &mut events,
         |e| matches!(e, Event::CodespaceRemoved { id } if *id == created.id),
@@ -756,7 +760,7 @@ async fn hosts_make_codespaces_whose_agents_report_to_the_oracle() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn codespaces_use_the_branch_that_the_device_names() {
+async fn codespace_names_are_unique_among_the_open_codespaces_of_an_environment() {
     let oracle = start_oracle().await;
     let (laptop, _events) = oracle.device("laptop").await;
     let link = laptop.create_host_pairing(None).await.unwrap();
@@ -778,163 +782,41 @@ async fn codespaces_use_the_branch_that_the_device_names() {
     .await
     .unwrap();
     host.host_instances(Vec::new()).await.unwrap();
-    laptop
-        .create_workspace(
-            "acme",
-            "box",
-            vec![Repository {
-                url: "https://github.com/acme/server.git".into(),
-                provider: None,
-                directory: None,
-                base_branch: None,
-                branch: None,
-            }],
-        )
-        .await
-        .unwrap();
+    for name in ["acme", "beta"] {
+        laptop.set_environment(name, on_host("box")).await.unwrap();
+    }
     laptop.set_preset("dev", "{}").await.unwrap();
-    let new = |branch: Option<&str>| NewCodespace {
-        workspace: "acme".into(),
-        preset: Some("dev".into()),
+    let new = |environment: &str, name: &str| NewCodespace {
         cpus: Some(1),
         memory_mib: Some(512),
-        branch: branch.map(str::to_owned),
-        ..Default::default()
+        ..new_codespace(environment, name)
     };
 
-    for bad in ["", "feature..login", "-x", "a b", "topic/"] {
+    for bad in ["", "Login", "-x", "a b", "topic/", "1st"] {
         assert_eq!(
-            code(laptop.create_codespace(new(Some(bad))).await.unwrap_err()),
+            code(laptop.create_codespace(new("acme", bad)).await.unwrap_err()),
             ErrorCode::BadRequest,
             "{bad:?}"
         );
     }
-    let named = laptop
-        .create_codespace(new(Some("feature/login")))
-        .await
-        .unwrap();
-    assert_eq!(named.branch, "feature/login");
+    let named = laptop.create_codespace(new("acme", "login")).await.unwrap();
+    assert_eq!(named.title(), "acme / login");
     assert_eq!(
         code(
             laptop
-                .create_codespace(new(Some("feature/login")))
+                .create_codespace(new("acme", "login"))
                 .await
                 .unwrap_err()
         ),
         ErrorCode::Conflict
     );
-    let plain = laptop.create_codespace(new(None)).await.unwrap();
-    assert_eq!(plain.branch, format!("loom/{}", plain.id));
+    let other = laptop.create_codespace(new("beta", "login")).await.unwrap();
+    assert_eq!(other.title(), "beta / login");
     oracle.shutdown.cancel();
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn codespaces_clone_the_chosen_repositories_on_their_own_branches() {
-    let oracle = start_oracle().await;
-    let (laptop, _events) = oracle.device("laptop").await;
-    let link = laptop.create_host_pairing(None).await.unwrap();
-    let host_key = ClientIdentity::generate().unwrap();
-    let endpoint = pair_oracle(&link.link, &host_key, "box", None)
-        .await
-        .unwrap();
-    let (host, _host_events, _calls) =
-        OracleClient::connect_with_calls(&endpoint, &host_key, "test-host")
-            .await
-            .unwrap();
-    host.host_report(HostReport {
-        version: "test".into(),
-        driver: "process".into(),
-        cpus: 8,
-        memory_mib: 8192,
-        ..Default::default()
-    })
-    .await
-    .unwrap();
-    host.host_instances(Vec::new()).await.unwrap();
-    let repository = |name: &str| Repository {
-        url: format!("https://github.com/acme/{name}.git"),
-        provider: None,
-        directory: None,
-        base_branch: None,
-        branch: None,
-    };
-    laptop
-        .create_workspace("acme", "box", vec![repository("server"), repository("web")])
-        .await
-        .unwrap();
-    laptop.set_preset("dev", "{}").await.unwrap();
-    let new = |branches: &[(&str, &str)], skip: &[&str]| NewCodespace {
-        workspace: "acme".into(),
-        preset: Some("dev".into()),
-        cpus: Some(1),
-        memory_mib: Some(512),
-        branches: branches
-            .iter()
-            .map(|(d, b)| ((*d).to_owned(), (*b).to_owned()))
-            .collect(),
-        skip_repositories: skip.iter().map(|d| (*d).to_owned()).collect(),
-        ..Default::default()
-    };
-    let branches = |codespace: &Codespace| -> Vec<(String, String)> {
-        codespace
-            .repositories
-            .iter()
-            .map(|r| (r.directory.clone().unwrap(), r.branch.clone().unwrap()))
-            .collect()
-    };
-
-    for (branches, skip) in [
-        (&[("nope", "x")][..], &[][..]),
-        (&[("web", "a b")][..], &[][..]),
-        (&[][..], &["nope"][..]),
-        (&[][..], &["server", "web"][..]),
-    ] {
-        assert_eq!(
-            code(
-                laptop
-                    .create_codespace(new(branches, skip))
-                    .await
-                    .unwrap_err()
-            ),
-            ErrorCode::BadRequest,
-            "{branches:?} {skip:?}"
-        );
-    }
-    let mixed = laptop
-        .create_codespace(new(&[("web", "feature/web")], &[]))
-        .await
-        .unwrap();
-    let own = format!("loom/{}", mixed.id);
-    assert_eq!(mixed.branch, own);
-    assert_eq!(
-        branches(&mixed),
-        [("server".into(), own), ("web".into(), "feature/web".into())]
-    );
-    let web = laptop
-        .create_codespace(new(&[], &["server"]))
-        .await
-        .unwrap();
-    assert_eq!(web.repositories.len(), 1);
-    assert_eq!(web.repositories[0].directory.as_deref(), Some("web"));
-    let shared = laptop
-        .create_codespace(new(&[("server", "feature/web")], &["web"]))
-        .await
-        .unwrap();
-    assert_eq!(shared.branch, "feature/web");
-    assert_eq!(
-        code(
-            laptop
-                .create_codespace(new(&[("web", "feature/web")], &["server"]))
-                .await
-                .unwrap_err()
-        ),
-        ErrorCode::Conflict
-    );
-    oracle.shutdown.cancel();
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn codespaces_take_the_defaults_of_their_workspace() {
+async fn codespaces_take_the_defaults_of_their_environment() {
     let oracle = start_oracle().await;
     let (laptop, _events) = oracle.device("laptop").await;
     let link = laptop.create_host_pairing(None).await.unwrap();
@@ -958,59 +840,53 @@ async fn codespaces_take_the_defaults_of_their_workspace() {
     host.host_instances(Vec::new()).await.unwrap();
     laptop.set_preset("dev", "{}").await.unwrap();
     laptop.set_preset("other", "{}").await.unwrap();
-    let repository = Repository {
-        url: "https://github.com/acme/server.git".into(),
-        provider: None,
-        directory: None,
-        base_branch: None,
-        branch: None,
-    };
-    let defaults = WorkspaceDefaults {
+    let defaults = EnvironmentDefaults {
         preset: Some("dev".into()),
         cpus: Some(3),
         memory_mib: Some(2048),
     };
+    let with_defaults = |host: &str, defaults: EnvironmentDefaults| Environment {
+        defaults,
+        ..on_host(host)
+    };
     for (bad, expected) in [
         (
-            WorkspaceDefaults {
+            EnvironmentDefaults {
                 preset: Some("missing".into()),
-                ..WorkspaceDefaults::default()
+                ..EnvironmentDefaults::default()
             },
             ErrorCode::NotFound,
         ),
         (
-            WorkspaceDefaults {
+            EnvironmentDefaults {
                 cpus: Some(8),
-                ..WorkspaceDefaults::default()
+                ..EnvironmentDefaults::default()
             },
             ErrorCode::BadRequest,
         ),
         (
-            WorkspaceDefaults {
+            EnvironmentDefaults {
                 memory_mib: Some(128),
-                ..WorkspaceDefaults::default()
+                ..EnvironmentDefaults::default()
             },
             ErrorCode::BadRequest,
         ),
     ] {
         let err = laptop
-            .create_workspace_with("acme", "box", vec![repository.clone()], Vec::new(), bad)
+            .set_environment("acme", with_defaults("box", bad))
             .await
             .unwrap_err();
         assert_eq!(code(err), expected);
     }
-    let workspace = laptop
-        .create_workspace_with(
-            "acme",
-            "box",
-            vec![repository.clone()],
-            Vec::new(),
-            defaults.clone(),
-        )
+    let environment = laptop
+        .set_environment("acme", with_defaults("box", defaults.clone()))
         .await
         .unwrap();
-    assert_eq!(workspace.defaults, defaults);
-    assert_eq!(laptop.workspaces().await.unwrap()[0].defaults, defaults);
+    assert_eq!(environment.environment.defaults, defaults);
+    assert_eq!(
+        laptop.environments().await.unwrap()[0].environment.defaults,
+        defaults
+    );
     assert_eq!(
         code(laptop.delete_preset("dev").await.unwrap_err()),
         ErrorCode::Conflict
@@ -1018,8 +894,8 @@ async fn codespaces_take_the_defaults_of_their_workspace() {
 
     let taken = laptop
         .create_codespace(NewCodespace {
-            workspace: "acme".into(),
-            ..Default::default()
+            preset: None,
+            ..new_codespace("acme", "taken")
         })
         .await
         .unwrap();
@@ -1027,21 +903,15 @@ async fn codespaces_take_the_defaults_of_their_workspace() {
     assert_eq!((taken.cpus, taken.memory_mib), (3, 2048));
     let chosen = laptop
         .create_codespace(NewCodespace {
-            workspace: "acme".into(),
             preset: Some("other".into()),
             cpus: Some(1),
-            ..Default::default()
+            ..new_codespace("acme", "chosen")
         })
         .await
         .unwrap();
     assert_eq!(chosen.preset.as_deref(), Some("other"));
     assert_eq!((chosen.cpus, chosen.memory_mib), (1, 2048));
 
-    let kept = laptop
-        .update_workspace("acme", None, None, Some(Vec::new()))
-        .await
-        .unwrap();
-    assert_eq!(kept.defaults, defaults);
     let link = laptop.create_host_pairing(None).await.unwrap();
     let small_key = ClientIdentity::generate().unwrap();
     let endpoint = pair_oracle(&link.link, &small_key, "small", None)
@@ -1062,29 +932,33 @@ async fn codespaces_take_the_defaults_of_their_workspace() {
         .await
         .unwrap();
     let err = laptop
-        .update_workspace("acme", Some("small"), None, None)
+        .set_environment("beta", with_defaults("small", defaults.clone()))
         .await
         .unwrap_err();
     assert_eq!(code(err), ErrorCode::BadRequest);
+    let err = laptop
+        .set_environment(
+            "acme",
+            with_defaults("small", EnvironmentDefaults::default()),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(code(err), ErrorCode::Conflict);
     let cleared = laptop
-        .update_workspace_with("acme", None, None, None, Some(WorkspaceDefaults::default()))
+        .set_environment("acme", with_defaults("box", EnvironmentDefaults::default()))
         .await
         .unwrap();
-    assert!(cleared.defaults.is_empty());
+    assert!(cleared.environment.defaults.is_empty());
     let err = laptop
         .create_codespace(NewCodespace {
-            workspace: "acme".into(),
-            ..Default::default()
+            preset: None,
+            ..new_codespace("acme", "plain")
         })
         .await
         .unwrap_err();
     assert_eq!(code(err), ErrorCode::BadRequest);
     let plain = laptop
-        .create_codespace(NewCodespace {
-            workspace: "acme".into(),
-            preset: Some("dev".into()),
-            ..Default::default()
-        })
+        .create_codespace(new_codespace("acme", "plain"))
         .await
         .unwrap();
     assert_eq!(plain.preset.as_deref(), Some("dev"));
@@ -1141,26 +1015,12 @@ async fn codespaces_stop_when_idle_resume_and_expire() {
     assert_eq!(updated.limits, limits);
     laptop.set_preset("dev", "{}").await.unwrap();
     laptop
-        .create_workspace(
-            "acme",
-            "box",
-            vec![Repository {
-                url: "https://github.com/acme/server.git".into(),
-                provider: None,
-                directory: None,
-                base_branch: None,
-                branch: None,
-            }],
-        )
+        .set_environment("acme", on_host("box"))
         .await
         .unwrap();
 
     let created = laptop
-        .create_codespace(NewCodespace {
-            workspace: "acme".into(),
-            preset: Some("dev".into()),
-            ..Default::default()
-        })
+        .create_codespace(new_codespace("acme", "main"))
         .await
         .unwrap();
     let (call_id, call) = next_call(&mut calls).await;
@@ -1182,11 +1042,7 @@ async fn codespaces_stop_when_idle_resume_and_expire() {
     assert_eq!(
         code(
             laptop
-                .create_codespace(NewCodespace {
-                    workspace: "acme".into(),
-                    preset: Some("dev".into()),
-                    ..Default::default()
-                })
+                .create_codespace(new_codespace("acme", "other"))
                 .await
                 .unwrap_err()
         ),
@@ -1371,11 +1227,7 @@ async fn codespaces_stop_when_idle_resume_and_expire() {
     );
 
     let next = laptop
-        .create_codespace(NewCodespace {
-            workspace: "acme".into(),
-            preset: Some("dev".into()),
-            ..Default::default()
-        })
+        .create_codespace(new_codespace("acme", "next"))
         .await
         .unwrap();
     let (call_id, call) = next_call(&mut calls).await;
@@ -1397,7 +1249,7 @@ async fn codespaces_stop_when_idle_resume_and_expire() {
     let sessions = next_agent.archived_sessions().await.unwrap();
     assert_eq!(sessions.len(), 1, "{sessions:?}");
     assert_eq!(sessions[0].codespace, created.id);
-    assert_eq!(sessions[0].branch, closed.branch);
+    assert_eq!(sessions[0].name, closed.name);
     assert_eq!(sessions[0].id, "s1");
     assert_eq!(sessions[0].title.as_deref(), Some("Fix the parser"));
     assert_eq!(sessions[0].model.as_deref(), Some("openai/gpt-5"));
@@ -1683,27 +1535,15 @@ async fn devices_update_hosts_and_the_agents_of_codespaces() {
     assert_eq!(updating.await.unwrap().unwrap(), "9.0.0");
 
     laptop
-        .create_workspace(
-            "acme",
-            "box",
-            vec![Repository {
-                url: "https://github.com/acme/server.git".into(),
-                provider: None,
-                directory: None,
-                base_branch: None,
-                branch: None,
-            }],
-        )
+        .set_environment("acme", on_host("box"))
         .await
         .unwrap();
     laptop.set_preset("dev", "{}").await.unwrap();
     let created = laptop
         .create_codespace(NewCodespace {
-            workspace: "acme".into(),
-            preset: Some("dev".into()),
             cpus: Some(1),
             memory_mib: Some(512),
-            ..Default::default()
+            ..new_codespace("acme", "main")
         })
         .await
         .unwrap();
@@ -1877,27 +1717,14 @@ async fn codespaces_save_their_notes_before_they_stop_or_close() {
     .unwrap();
     host.host_instances(Vec::new()).await.unwrap();
     laptop
-        .create_workspace(
-            "acme",
-            "box",
-            vec![Repository {
-                url: "https://github.com/acme/server.git".into(),
-                provider: None,
-                directory: None,
-                base_branch: None,
-                branch: None,
-            }],
-        )
+        .set_environment("acme", on_host("box"))
         .await
         .unwrap();
-    laptop.set_workspace_notes("acme", "SHARED").await.unwrap();
+    const DIR: &str = "/workspaces/server";
+    laptop.set_notes("acme", DIR, "SHARED").await.unwrap();
     laptop.set_preset("dev", "").await.unwrap();
     let created = laptop
-        .create_codespace(NewCodespace {
-            workspace: "acme".into(),
-            preset: Some("dev".into()),
-            ..Default::default()
-        })
+        .create_codespace(new_codespace("acme", "main"))
         .await
         .unwrap();
     let (call_id, call) = next_call(&mut calls).await;
@@ -1935,32 +1762,48 @@ async fn codespaces_save_their_notes_before_they_stop_or_close() {
     wait_codespace(&laptop, &created.id, |c| c.state == CodespaceState::Ready).await;
 
     let bundle = agent.bundle().await.unwrap();
-    assert_eq!(bundle.notes.as_deref(), Some("SHARED"));
-    assert_eq!(bundle.notes_revision, Some(1));
-    laptop.set_workspace_notes("acme", "OTHER").await.unwrap();
     assert_eq!(
-        agent.save_codespace_notes("MINE", 1).await.unwrap(),
+        bundle.notes[DIR],
+        SharedNotes {
+            text: "SHARED".into(),
+            revision: 1
+        }
+    );
+    laptop.set_notes("acme", DIR, "OTHER").await.unwrap();
+    assert_eq!(
+        agent.save_codespace_notes(DIR, "MINE", 1).await.unwrap(),
         SavedNotes {
             saved: false,
             revision: 2
         }
     );
-    assert_eq!(laptop.workspace_notes("acme").await.unwrap().text, "OTHER");
+    assert_eq!(laptop.notes("acme", DIR).await.unwrap().text, "OTHER");
     assert_eq!(
-        agent.codespace_latest_notes().await.unwrap(),
+        agent.codespace_latest_notes(DIR).await.unwrap(),
         SharedNotes {
             text: "OTHER".into(),
             revision: 2
         }
     );
     assert_eq!(
-        agent.save_codespace_notes("MERGED", 2).await.unwrap(),
+        agent.save_codespace_notes(DIR, "MERGED", 2).await.unwrap(),
         SavedNotes {
             saved: true,
             revision: 3
         }
     );
-    assert_eq!(laptop.workspace_notes("acme").await.unwrap().text, "MERGED");
+    assert_eq!(laptop.notes("acme", DIR).await.unwrap().text, "MERGED");
+    assert_eq!(
+        agent
+            .save_codespace_notes("/workspaces/web", "WEB", 0)
+            .await
+            .unwrap(),
+        SavedNotes {
+            saved: true,
+            revision: 1
+        }
+    );
+    assert_eq!(laptop.notes("acme", DIR).await.unwrap().text, "MERGED");
 
     let stop = HostCall::StopInstance {
         codespace: created.id.clone(),
@@ -2003,7 +1846,7 @@ async fn codespaces_save_their_notes_before_they_stop_or_close() {
     )
     .await;
     assert_eq!(
-        agent.codespace_latest_notes().await.unwrap().text,
+        agent.codespace_latest_notes(DIR).await.unwrap().text,
         "MERGED",
         "the agent can still save its notes while the codespace closes"
     );
@@ -2029,7 +1872,7 @@ async fn codespaces_save_their_notes_before_they_stop_or_close() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn workspaces_combine_named_environments_and_host_settings_and_prebuild() {
+async fn environments_combine_their_image_and_host_settings_and_prebuild() {
     let oracle = start_oracle().await;
     let (laptop, mut events) = oracle.device("laptop").await;
     let link = laptop.create_host_pairing(None).await.unwrap();
@@ -2054,44 +1897,29 @@ async fn workspaces_combine_named_environments_and_host_settings_and_prebuild() 
         .await
         .unwrap();
 
-    let rust = Environment {
+    let rust = Image {
         base_image: Some("images:debian/13".into()),
         setup_script: Some("apt-get update".into()),
         variables: BTreeMap::from([("RUSTUP_HOME".into(), "/usr/local/rustup".into())]),
         features: Vec::new(),
     };
-    let saved = laptop.set_environment("rust", rust.clone()).await.unwrap();
-    assert_eq!(saved.environment, rust);
-    assert_eq!(laptop.environments().await.unwrap().len(), 1);
-
-    let repository = Repository {
-        url: "https://github.com/acme/server.git".into(),
-        provider: None,
-        directory: None,
-        base_branch: None,
-        branch: None,
+    let input = Environment {
+        image: rust.clone(),
+        startup_script: Some("git clone https://github.com/acme/server.git".into()),
+        ..on_host("box")
     };
-    let ws = laptop
-        .create_workspace_in(
-            "acme",
-            "box",
-            Some("rust"),
-            vec![repository],
-            Vec::new(),
-            WorkspaceDefaults::default(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(ws.environment.as_deref(), Some("rust"));
-
-    assert_eq!(
-        code(laptop.delete_environment("rust").await.unwrap_err()),
-        ErrorCode::Conflict
-    );
+    let saved = laptop.set_environment("rust", input.clone()).await.unwrap();
+    assert_eq!(saved.environment, input);
+    assert_eq!(laptop.environments().await.unwrap().len(), 1);
+    let same_image = Environment {
+        startup_script: None,
+        ..input.clone()
+    };
+    laptop.set_environment("other", same_image).await.unwrap();
 
     let prebuild = tokio::spawn({
         let laptop = laptop.clone();
-        async move { laptop.prebuild_environment("box", Some("rust")).await }
+        async move { laptop.prebuild_environment("rust").await }
     });
     let (call_id, call) = next_call(&mut calls).await;
     let HostCall::PrebuildImage(req) = call else {
@@ -2109,18 +1937,19 @@ async fn workspaces_combine_named_environments_and_host_settings_and_prebuild() 
     let result = prebuild.await.unwrap().unwrap();
     assert_eq!(result.hash, "abcd1234");
     assert!(result.built);
+    assert_eq!(
+        code(laptop.prebuild_environment("missing").await.unwrap_err()),
+        ErrorCode::NotFound
+    );
 
-    laptop
-        .update_workspace_in("acme", None, Some(None), None, None, None)
-        .await
-        .unwrap();
     laptop.delete_environment("rust").await.unwrap();
+    assert_eq!(laptop.environments().await.unwrap().len(), 1);
     let _ = events.try_recv();
     oracle.shutdown.cancel();
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn workspaces_without_an_environment_use_the_default_environment() {
+async fn one_environment_is_the_default_choice() {
     let oracle = start_oracle().await;
     let (laptop, mut events) = oracle.device("laptop").await;
     let link = laptop.create_host_pairing(None).await.unwrap();
@@ -2128,20 +1957,19 @@ async fn workspaces_without_an_environment_use_the_default_environment() {
     let endpoint = pair_oracle(&link.link, &host_key, "box", None)
         .await
         .unwrap();
-    let (host, _host_events, mut calls) =
+    let (host, _host_events, _calls) =
         OracleClient::connect_with_calls(&endpoint, &host_key, "test-host")
             .await
             .unwrap();
     host.host_report(HostReport::default()).await.unwrap();
     laptop.subscribe().await.unwrap();
 
-    let rust = Environment {
-        base_image: Some("images:debian/13".into()),
-        ..Environment::default()
-    };
-    laptop.set_environment("rust", rust.clone()).await.unwrap();
     laptop
-        .set_environment("plain", Environment::default())
+        .set_environment("rust", on_host("box"))
+        .await
+        .unwrap();
+    laptop
+        .set_environment("plain", on_host("box"))
         .await
         .unwrap();
     assert_eq!(
@@ -2165,49 +1993,6 @@ async fn workspaces_without_an_environment_use_the_default_environment() {
     })
     .await;
 
-    let repository = Repository {
-        url: "https://github.com/acme/server.git".into(),
-        provider: None,
-        directory: None,
-        base_branch: None,
-        branch: None,
-    };
-    let ws = laptop
-        .create_workspace_in(
-            "acme",
-            "box",
-            None,
-            vec![repository],
-            Vec::new(),
-            WorkspaceDefaults::default(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(ws.environment, None);
-
-    let prebuild = tokio::spawn({
-        let laptop = laptop.clone();
-        async move { laptop.prebuild_environment("box", None).await }
-    });
-    let (call_id, call) = next_call(&mut calls).await;
-    let HostCall::PrebuildImage(req) = call else {
-        panic!("expected prebuild call, got {call:?}");
-    };
-    assert_eq!(req.environment.environment, rust);
-    assert_eq!(req.keep_environments.len(), 1);
-    assert_eq!(req.keep_environments[0].environment, rust);
-    host.reply(
-        call_id,
-        Ok(serde_json::json!({"hash": "abcd1234", "built": true})),
-    )
-    .await
-    .unwrap();
-    prebuild.await.unwrap().unwrap();
-
-    assert_eq!(
-        code(laptop.delete_environment("rust").await.unwrap_err()),
-        ErrorCode::Conflict
-    );
     laptop.set_default_environment(Some("plain")).await.unwrap();
     next_event(&mut events, |e| {
         matches!(e, Event::EnvironmentChanged { environment } if environment.name == "rust" && !environment.default)
@@ -2234,10 +2019,14 @@ async fn environments_compose_features_into_the_image_setup() {
             .unwrap();
     host.host_report(HostReport::default()).await.unwrap();
 
-    let java = Environment {
+    let java_image = Image {
         setup_script: Some("echo project".into()),
         features: vec!["rust".into(), "btop".into()],
-        ..Environment::default()
+        ..Image::default()
+    };
+    let java = Environment {
+        image: java_image.clone(),
+        ..on_host("box")
     };
     assert_eq!(
         code(
@@ -2275,8 +2064,11 @@ async fn environments_compose_features_into_the_image_setup() {
         ErrorCode::Conflict
     );
     let duplicate = Environment {
-        features: vec!["rust".into(), "rust".into()],
-        ..Environment::default()
+        image: Image {
+            features: vec!["rust".into(), "rust".into()],
+            ..Image::default()
+        },
+        ..on_host("box")
     };
     assert_eq!(
         code(
@@ -2290,7 +2082,7 @@ async fn environments_compose_features_into_the_image_setup() {
 
     let prebuild = tokio::spawn({
         let laptop = laptop.clone();
-        async move { laptop.prebuild_environment("box", Some("java")).await }
+        async move { laptop.prebuild_environment("java").await }
     });
     let (call_id, call) = next_call(&mut calls).await;
     let HostCall::PrebuildImage(req) = call else {
@@ -2317,7 +2109,10 @@ async fn environments_compose_features_into_the_image_setup() {
         .set_environment(
             "java",
             Environment {
-                features: vec!["btop".into()],
+                image: Image {
+                    features: vec!["btop".into()],
+                    ..java_image
+                },
                 ..java
             },
         )

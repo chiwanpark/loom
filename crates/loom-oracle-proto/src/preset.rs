@@ -167,7 +167,7 @@ impl fmt::Debug for ModelCredentials {
 pub struct SecretInfo {
     pub name: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub workspaces: Vec<String>,
+    pub environments: Vec<String>,
     pub created_at: u64,
     pub updated_at: u64,
 }
@@ -246,11 +246,26 @@ pub struct PresetBundle {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WorkspaceNotes {
-    pub workspace: String,
+pub struct DirectoryNotes {
+    pub environment: String,
+    pub directory: String,
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotesList {
+    #[serde(default)]
+    pub notes: Vec<DirectoryNotes>,
+}
+
+pub fn valid_notes_directory(directory: &str) -> bool {
+    crate::valid_absolute_path(directory)
+        && (directory == crate::WORKSPACES_ROOT
+            || directory
+                .strip_prefix(crate::WORKSPACES_ROOT)
+                .is_some_and(|rest| rest.starts_with('/')))
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -284,7 +299,7 @@ pub struct SessionSummary {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CodespaceSession {
     pub codespace: String,
-    pub workspace: String,
+    pub environment: String,
     pub session: SessionSummary,
 }
 

@@ -6,12 +6,12 @@ use std::time::Duration;
 use bytes::Bytes;
 use loom_oracle_proto::{
     ArchivedSessions, ClientMessage, CodespaceConnections, CodespaceResult, Codespaces, Command,
-    DeviceResult, Devices, Empty, EnvironmentResult, Environments, ErrorCode, Event, FeatureResult,
-    Features, FirstMessageResult, GitCredentialResult, GitCredentials, GitProviderResult,
-    GitProviders, HostResult, Hosts, InvalidMessage, ModelAccountResult, ModelAccounts,
-    OracleError, PROTOCOL_VERSION, Pairings, PeerInfo, PresetResult, Presets, Request, Response,
-    Role, SecretResult, Secrets, ServerHello, ServerMessage, Sessions, SkillResult, Skills,
-    VolumeResult, Volumes, Workspaces, encode, parse_client_message,
+    DeviceResult, Devices, Empty, Environments, ErrorCode, Event, FeatureResult, Features,
+    FirstMessageResult, GitCredentialResult, GitCredentials, GitProviderResult, GitProviders,
+    HostResult, Hosts, InvalidMessage, ModelAccountResult, ModelAccounts, OracleError,
+    PROTOCOL_VERSION, Pairings, PeerInfo, PresetResult, Presets, Request, Response, Role,
+    SecretResult, Secrets, ServerHello, ServerMessage, Sessions, SkillResult, Skills, VolumeResult,
+    Volumes, encode, parse_client_message,
 };
 use loom_transport::{FrameReceiver, FrameStream};
 use serde::Serialize;
@@ -287,81 +287,28 @@ impl Session {
             return Err(Box::new(command));
         }
         Ok(match command {
-            Command::CreateWorkspace {
-                name,
-                host,
-                environment,
-                repositories,
-                volumes,
-                defaults,
-                access,
-            } => Box::pin(async move {
-                ok(oracle
-                    .create_workspace_with_access(
-                        &name,
-                        &host,
-                        environment.as_deref(),
-                        &repositories,
-                        &volumes,
-                        &defaults,
-                        &access,
-                        me,
-                    )
-                    .await?)
-            }),
-            Command::UpdateWorkspace {
-                name,
-                host,
-                environment,
-                repositories,
-                volumes,
-                defaults,
-                access,
-            } => Box::pin(async move {
-                let environment = environment.map(|e| {
-                    let trimmed = e.trim();
-                    (!trimmed.is_empty()).then_some(trimmed.to_owned())
-                });
-                ok(oracle
-                    .update_workspace_with_access(
-                        &name,
-                        host.as_deref(),
-                        environment.as_ref().map(|e| e.as_deref()),
-                        repositories.as_deref(),
-                        volumes.as_deref(),
-                        defaults.as_ref(),
-                        access.as_ref(),
-                        me,
-                    )
-                    .await?)
-            }),
-            Command::DeleteWorkspace { name } => Box::pin(async move {
-                oracle.delete_workspace(&name, me).await?;
+            Command::SetEnvironment { name, environment } => {
+                Box::pin(async move { ok(oracle.set_environment(&name, &environment, me).await?) })
+            }
+            Command::DeleteEnvironment { name } => Box::pin(async move {
+                oracle.delete_environment(&name, me).await?;
                 ok(Empty {})
             }),
             Command::CreateCodespace {
-                workspace,
+                environment,
+                name,
                 preset,
                 cpus,
                 memory_mib,
-                base_branch,
-                base_branches,
-                branch,
-                branches,
-                skip_repositories,
                 client_version,
                 first_message,
             } => Box::pin(async move {
                 let args = NewCodespaceArgs {
-                    workspace,
+                    environment,
+                    name,
                     preset,
                     cpus,
                     memory_mib,
-                    base_branch,
-                    base_branches,
-                    branch,
-                    branches,
-                    skip_repositories,
                     client_version,
                     first_message,
                 };
@@ -377,18 +324,6 @@ impl Session {
                     credential: oracle.check_git_credential(&name).await?,
                 })
             }),
-            Command::SearchRepositories { provider, query } => {
-                Box::pin(async move { ok(oracle.search_repositories(&provider, &query).await?) })
-            }
-            Command::ListBranches {
-                provider,
-                owner,
-                repository,
-            } => {
-                Box::pin(
-                    async move { ok(oracle.list_branches(&provider, &owner, &repository).await?) },
-                )
-            }
             Command::CreateVolume(input) => Box::pin(async move {
                 ok(VolumeResult {
                     volume: oracle.create_volume(&input, me).await?,
@@ -403,11 +338,9 @@ impl Session {
                     host: oracle.run_host_check(&name, docker, me).await?,
                 })
             }),
-            Command::PrebuildEnvironment { host, environment } => Box::pin(async move {
-                ok(oracle
-                    .prebuild_environment(&host, environment.as_deref(), me)
-                    .await?)
-            }),
+            Command::PrebuildEnvironment { name } => {
+                Box::pin(async move { ok(oracle.prebuild_environment(&name, me).await?) })
+            }
             Command::HostVolumes { name } => {
                 Box::pin(async move { ok(oracle.host_volumes(&name).await?) })
             }
@@ -504,10 +437,14 @@ impl Session {
                 ok(Empty {})
             }
             Command::GitCredential { url } => ok(self.oracle.git_token(me, &url)?),
-            Command::CodespaceNotes { text, base } => {
-                ok(self.oracle.codespace_notes(me, &text, base)?)
+            Command::CodespaceNotes {
+                directory,
+                text,
+                base,
+            } => ok(self.oracle.codespace_notes(me, &directory, &text, base)?),
+            Command::CodespaceLatestNotes { directory } => {
+                ok(self.oracle.codespace_latest_notes(me, &directory)?)
             }
-            Command::CodespaceLatestNotes => ok(self.oracle.codespace_latest_notes(me)?),
             Command::CodespaceNotesDone => {
                 self.oracle.codespace_notes_done(me)?;
                 ok(Empty {})
@@ -600,13 +537,6 @@ impl Session {
             Command::ListEnvironments => ok(Environments {
                 environments: oracle.environments()?,
             }),
-            Command::SetEnvironment { name, environment } => ok(EnvironmentResult {
-                environment: oracle.set_environment(&name, &environment, me)?,
-            }),
-            Command::DeleteEnvironment { name } => {
-                oracle.delete_environment(&name, me)?;
-                ok(Empty {})
-            }
             Command::SetDefaultEnvironment { name } => ok(Environments {
                 environments: oracle.set_default_environment(name.as_deref(), me)?,
             }),
@@ -622,9 +552,6 @@ impl Session {
             }
             Command::SetHostSsh { name, destination } => ok(HostResult {
                 host: oracle.set_host_ssh(&name, destination.as_deref(), me)?,
-            }),
-            Command::ListWorkspaces => ok(Workspaces {
-                workspaces: oracle.workspaces()?,
             }),
             Command::ListCodespaces => ok(Codespaces {
                 codespaces: oracle.codespaces()?,
@@ -728,10 +655,16 @@ impl Session {
                 oracle.delete_secret(&name, me)?;
                 ok(Empty {})
             }
-            Command::GetWorkspaceNotes { workspace } => ok(oracle.workspace_notes(&workspace)?),
-            Command::SetWorkspaceNotes { workspace, text } => {
-                ok(oracle.set_workspace_notes(&workspace, &text, me)?)
-            }
+            Command::ListNotes { environment } => ok(oracle.list_notes(&environment)?),
+            Command::GetNotes {
+                environment,
+                directory,
+            } => ok(oracle.notes(&environment, &directory)?),
+            Command::SetNotes {
+                environment,
+                directory,
+                text,
+            } => ok(oracle.set_notes(&environment, &directory, &text, me)?),
             Command::ListSessions { codespace } => ok(Sessions {
                 sessions: oracle.sessions(codespace.as_deref())?,
             }),

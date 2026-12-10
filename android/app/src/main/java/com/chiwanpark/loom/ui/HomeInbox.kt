@@ -72,7 +72,8 @@ fun InboxCard(entry: InboxEntry, showOracle: Boolean, age: (ULong) -> String, on
     val scheme = MaterialTheme.colorScheme
     val session = entry.session
     val waiting = entry.waiting
-    val place = listOfNotNull(entry.host.takeIf { showOracle }, session.workspace, session.branch).joinToString(" · ")
+    val codespace = "${session.environment} / ${session.name}"
+    val place = listOfNotNull(entry.host.takeIf { showOracle }, codespace).joinToString(" · ")
     val state = if (waiting) "Waiting for approval" else "Done ${age(session.updatedAt)}"
     Surface(
         onClick = onClick,

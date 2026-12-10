@@ -72,7 +72,7 @@ pub struct GitChanges {
 }
 
 impl GitChanges {
-    fn of(changes: proto::WorkspaceChanges, directories: &[String]) -> Self {
+    fn of(changes: proto::WorkspaceChanges) -> Self {
         Self {
             repository: changes.repository,
             branch: changes.branch,
@@ -80,8 +80,11 @@ impl GitChanges {
                 .files
                 .into_iter()
                 .map(|file| GitChange {
-                    repository: loom_view_model::codespaces::repository_of(&file.path, directories)
-                        .map(str::to_owned),
+                    repository: loom_view_model::codespaces::repository_of(
+                        &file.path,
+                        &changes.directories,
+                    )
+                    .map(str::to_owned),
                     path: file.path,
                     old_path: file.old_path,
                     kind: file.status.into(),
@@ -233,10 +236,9 @@ fn session_change(change: &changes::FileChange, workspace: Option<&str>) -> Sess
 impl AgentConnection {
     /// The uncommitted changes in git of the workspace.
     pub async fn git_changes(self: Arc<Self>) -> Result<GitChanges> {
-        let directories = self.shared.directories();
         with_client(&self.shared, move |client| async move {
             let changes = client.workspace_changes().await?;
-            Ok(GitChanges::of(changes, &directories))
+            Ok(GitChanges::of(changes))
         })
         .await
     }

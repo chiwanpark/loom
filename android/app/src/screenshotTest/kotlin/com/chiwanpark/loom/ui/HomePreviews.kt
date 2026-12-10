@@ -60,12 +60,12 @@ private val previewAge: (ULong) -> String = { then ->
 
 private fun codespace(id: String, branch: String, activity: CodespaceActivity?) = Codespace(
     id = id,
-    workspace = "loom",
+    environment = "loom",
+    name = branch,
     host = "devbox",
     preset = null,
     status = CodespaceStatus.READY,
     state = "Ready",
-    branch = branch,
     cpus = 4u,
     memory = "8 GiB",
     step = null,
@@ -75,7 +75,6 @@ private fun codespace(id: String, branch: String, activity: CodespaceActivity?) 
     detail = "1 session · 4 CPUs · 8 GiB",
     activity = activity,
     instance = "agent-$id",
-    repositories = emptyList(),
     createdAt = 0u,
     stoppable = true,
     stopAt = null,

@@ -1263,7 +1263,7 @@ impl Render for SessionView {
                                         .small()
                                         .icon(Icon::new(gpui_kit_assets::IconName::ArchiveRestore))
                                         .label("Resume")
-                                        .tooltip("Open an archived session of this workspace")
+                                        .tooltip("Open an archived session of this environment")
                                         .on_click(|_, window, cx| {
                                             window.dispatch_action(
                                                 Box::new(crate::ui::workspace::ResumeSession),

@@ -4,14 +4,29 @@ All notable changes to Loom are listed here, newest first. Versions follow [Sema
 
 ## Unreleased
 
+### Upgrade notes
+
+- **Update the oracle, the hosts, the agents, and the clients together.** The protocol version of the agents is now 26, and the commands and the events of the oracle changed. A component of this version does not work with a component of an earlier version.
+- **Workspaces become environments.** When the oracle starts, it changes each workspace to an environment with the same name. The environment gets the host, the volumes, the access, and the defaults of the workspace, and the image of the environment that the workspace used. The codespaces and the notes of the workspace move to the environment. When a workspace had two or more Git credentials for one Git provider, the environment keeps the first. Codespaces no longer clone repositories: to clone them in new codespaces, add `git clone` to the startup script of the environment. See [Upgrade from workspaces](doc/oracle.md#upgrade-from-workspaces).
+
+### Changes
+
+- **Workspaces are removed. A codespace is a launched environment.** Each environment now has a host, an image, a startup script, volumes, environment variables and secret files from secrets, Git credentials, and the default preset, CPUs, and memory. Edit all of them on the **Environments** page of the oracle settings in the desktop client. The **Workspaces** page, the **New workspace** screen of the Android app, and the repository search are removed. The oracle refuses a change of the host of an environment while the environment has open codespaces, or while a volume of the environment is not on the new host. See [Environments](doc/oracle.md#environments).
+- **Codespaces have names.** In **New codespace**, select the environment and type a name, for example `login`. The codespace shows as `<environment> / <name>`. Two open codespaces of an environment cannot have the same name. The repository and branch fields are removed. The default environment is the first choice in the dialog. See [New codespace](doc/desktop.md#new-codespace).
+- **Startup script.** An environment can have a startup script. The agent runs it with `bash` once, when the codespace is created, as the user `dev` in `/workspaces`, after the secrets, the secret files, and Git are ready. Use it to clone and prepare repositories. When the script fails, the codespace starts with a warning. See [Startup script](doc/host.md#startup-script).
+- **One Git credential for each Git provider.** The access of an environment has at most one Git credential for each Git provider. The codespace signs in `gh` and sets the Git identity for each provider.
+- **The working directory of a codespace is `/workspaces`.** The agent finds the Git repositories in `/workspaces` and in its subdirectories, two levels deep. The **Changes** panel shows the changes of each repository under its directory.
+- **Notes for each directory.** The notes of the oracle belong to a directory in `/workspaces` of an environment, for example `/workspaces/server`. The control service has the new `list_notes`, `get_notes`, and `set_notes` commands. See [Notes](doc/oracle.md#notes).
+- **The session archive belongs to the environment.** **Resume** lists the sessions of the closed codespaces of the same environment.
+- **Removed commands.** The control service no longer has the workspace commands, `search_repositories`, and `list_branches`. See [Control service](doc/oracle.md#control-service).
+
 ### New features
 
-- **Default environment.** On the **Environments** page of the desktop client, **Make default** makes an environment the default environment. Workspaces without an environment use it, and **Clear default** returns them to the default image. The environment selectors of the workspaces show the default environment, for example **Default (rust)**. The oracle has the new `set_default_environment` command. When you set or clear the default environment, the next codespaces of these workspaces use a different image. See [Control service](doc/oracle.md#control-service).
+- **Default environment.** On the **Environments** page of the desktop client, **Make default** makes an environment the first choice of the **New codespace** dialogs, and **Clear default** clears it. The oracle has the new `set_default_environment` command. See [Control service](doc/oracle.md#control-service).
 
 ### Fixes
 
 - **Changes of a SHA-256 repository without commits.** In a Git repository that uses SHA-256 object IDs and has no commits yet, the **Changes** panel showed an error. Now it shows the changes of the repository, as for a SHA-1 repository.
-- **Codespaces with an empty repository.** A codespace did not start when a repository of its workspace had no branches, for example a new empty repository on GitHub. The base branch did not exist, so the clone failed. Now the codespace clones the empty repository. For a repository of a Git provider, the codespace uses the base branch instead of `loom/<codespace>` or the branch that you gave, because on GitHub the first pushed branch becomes the default branch. The desktop client shows a notification and the Android app shows a warning on the progress screen when the branch changes. Until the first commit, the **Repositories** panel shows the branch without an error, and **Push** has nothing to push. Update the oracle and the agents together. See [Empty repositories](doc/oracle.md#empty-repositories).
 
 ## 0.13.0
 
