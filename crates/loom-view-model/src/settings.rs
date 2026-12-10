@@ -117,14 +117,22 @@ pub fn limits_line(limits: &HostLimits) -> String {
     match limits.idle_stop_secs {
         Some(0) => parts.push("no idle stop".to_owned()),
         Some(secs) => parts.push(format!("stop after {} idle", duration_text(secs))),
-        None => parts.push("idle stop of the oracle".to_owned()),
+        None => {}
     }
     match limits.retention_secs {
         Some(0) => parts.push("keep stopped codespaces".to_owned()),
         Some(secs) => parts.push(format!("delete after {} stopped", duration_text(secs))),
-        None => parts.push("retention of the oracle".to_owned()),
+        None => {}
     }
-    parts.join(" · ")
+    if parts.is_empty() {
+        return "Default limits".to_owned();
+    }
+    let text = parts.join(", ");
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => text,
+    }
 }
 
 pub fn audit_actor(entry: &AuditEntry) -> String {
@@ -504,8 +512,9 @@ mod tests {
         };
         assert_eq!(
             limits_line(&limits),
-            "at most 2 running · no idle stop · delete after 1h stopped"
+            "At most 2 running, no idle stop, delete after 1h stopped"
         );
+        assert_eq!(limits_line(&HostLimits::default()), "Default limits");
         assert_eq!(in_time(100, 100), "now");
         assert_eq!(in_time(0, 90), "in 2 min");
         assert_eq!(in_time(0, 2 * 86_400), "in 2 days");

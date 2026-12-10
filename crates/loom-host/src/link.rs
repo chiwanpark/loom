@@ -155,19 +155,21 @@ fn to_value(value: impl Serialize) -> Result<Value, OracleError> {
         .map_err(|err| OracleError::new(ErrorCode::Internal, err.to_string()))
 }
 
-async fn checks(driver: &dyn Driver, docker: bool) -> Vec<HostCheck> {
+async fn checks(driver: &dyn Driver, oracle: &str, docker: bool) -> Vec<HostCheck> {
     driver
-        .check(docker)
+        .check(Some(oracle), docker)
         .await
         .into_iter()
         .map(|item| HostCheck {
+            detail: item.detail(),
             name: item.name,
             status: match item.status {
                 CheckStatus::Ok => HostCheckStatus::Ok,
                 CheckStatus::Warning => HostCheckStatus::Warning,
                 CheckStatus::Failed => HostCheckStatus::Failed,
             },
-            detail: item.detail,
+            summary: Some(item.summary),
+            notes: item.notes,
         })
         .collect()
 }
@@ -185,7 +187,7 @@ impl Host {
             incus_version: report.incus_version,
             max_codespaces: self.config.rules.max_codespaces,
             connection_types: vec![CONNECTION_RELAY.to_owned()],
-            checks: checks(self.driver.as_ref(), false).await,
+            checks: checks(self.driver.as_ref(), &self.oracle.host_id, false).await,
         })
     }
 
@@ -415,7 +417,7 @@ impl Host {
             HostCall::Check { docker } => {
                 tracing::info!(docker, "checking the host for the oracle");
                 to_value(HostChecks {
-                    checks: checks(self.driver.as_ref(), docker).await,
+                    checks: checks(self.driver.as_ref(), &self.oracle.host_id, docker).await,
                 })
             }
             HostCall::VolumeUsage { volumes } => to_value(VolumeUsages {

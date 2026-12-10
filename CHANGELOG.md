@@ -21,6 +21,8 @@ All notable changes to Loom are listed here, newest first. Versions follow [Sema
 - **The Changes panel shows the working directory of the session.** On the desktop and in the Android app, the panel shows the uncommitted changes of the working directory of the session that shows.
 - **The session archive belongs to the environment.** **Resume** lists the sessions of the closed codespaces of the same environment.
 - **Removed commands.** The control service no longer has the workspace commands, `search_repositories`, and `list_branches`. See [Control service](doc/oracle.md#control-service).
+- **Simpler host cards.** On the **Hosts** page of the desktop client, each host card uses icons and short text. A collapsed card shows only the problems. The details show one row for each check, and the notes of a check show when you move the pointer over it. The settings of a host are buttons that open their forms, and the volumes have icon buttons. See [Oracle settings](doc/desktop.md#oracle-settings).
+- **Short host checks.** Each result of `loom-host check` has a short summary and notes. The `instances` check is now `codespaces`: it counts only the containers of Loom codespaces of this oracle, and the running ones. Other containers on the host are not counted. See [The codespace image](doc/host.md#the-codespace-image).
 
 ### New features
 

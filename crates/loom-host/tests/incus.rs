@@ -284,13 +284,30 @@ async fn codespaces_are_instances_of_a_built_image() {
     assert!(driver.delete(ORACLE, "c1").await.is_err());
     assert_eq!(driver.list(ORACLE).await.unwrap().len(), 3);
 
-    let items = driver.check(false).await;
+    let items = driver.check(Some(ORACLE), false).await;
     let failed: Vec<_> = items
         .iter()
         .filter(|item| item.status == CheckStatus::Failed)
         .map(|item| item.name.as_str())
         .collect();
     assert_eq!(failed, vec!["project"]);
+    let codespaces = |items: &[loom_host::CheckItem]| {
+        items
+            .iter()
+            .find(|item| item.name == "codespaces")
+            .cloned()
+            .unwrap()
+    };
+    let mine = codespaces(&items);
+    assert!(mine.summary.starts_with("3 codespaces"), "{mine:?}");
+    assert!(mine.notes.is_empty(), "{mine:?}");
+    let other = codespaces(&driver.check(Some("other"), false).await);
+    assert!(other.summary.starts_with("0 codespaces"), "{other:?}");
+    assert_eq!(
+        other.notes,
+        ["3 more codespaces belong to other oracles."],
+        "{other:?}"
+    );
     assert_eq!(driver.setup_project().await.unwrap(), SetupResult::Created);
     assert_eq!(
         driver.setup_project().await.unwrap(),
@@ -298,12 +315,12 @@ async fn codespaces_are_instances_of_a_built_image() {
     );
     assert!(
         driver
-            .check(false)
+            .check(Some(ORACLE), false)
             .await
             .iter()
             .all(|item| item.status == CheckStatus::Ok)
     );
-    let deep = driver.check(true).await;
+    let deep = driver.check(Some(ORACLE), true).await;
     let docker = deep.iter().find(|item| item.name == "docker").unwrap();
     assert_eq!(docker.status, CheckStatus::Ok, "{docker:?}");
     assert!(
@@ -363,16 +380,16 @@ async fn network_rules_go_to_the_network_interface() {
             .find(|item| item.name == "network")
             .unwrap()
     };
-    let item = network(driver.check(false).await);
+    let item = network(driver.check(Some(ORACLE), false).await);
     assert_eq!(item.status, CheckStatus::Failed, "{item:?}");
-    assert!(
-        item.detail.contains("loom-codespaces does not exist"),
+    assert_eq!(
+        item.summary, "The network ACL loom-codespaces does not exist",
         "{item:?}"
     );
     fake.state().acls = vec!["loom-codespaces".into(), "loom-extra".into()];
-    let item = network(driver.check(false).await);
+    let item = network(driver.check(Some(ORACLE), false).await);
     assert_eq!(item.status, CheckStatus::Ok, "{item:?}");
-    assert!(item.detail.contains("default egress reject"), "{item:?}");
+    assert!(item.detail().contains("default egress reject"), "{item:?}");
 }
 
 #[tokio::test]

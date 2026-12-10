@@ -508,7 +508,7 @@ impl Driver for ProcessDriver {
         Ok(())
     }
 
-    async fn check(&self, _deep: bool) -> Vec<CheckItem> {
+    async fn check(&self, _oracle: Option<&str>, _deep: bool) -> Vec<CheckItem> {
         let mut items = Vec::new();
         match std::fs::create_dir_all(&self.root) {
             Ok(()) => items.push(CheckItem::new(
@@ -516,17 +516,20 @@ impl Driver for ProcessDriver {
                 CheckStatus::Ok,
                 self.root.display().to_string(),
             )),
-            Err(err) => items.push(CheckItem::new(
-                "root",
-                CheckStatus::Failed,
-                format!("cannot make {}: {err}", self.root.display()),
-            )),
+            Err(err) => items.push(
+                CheckItem::new(
+                    "root",
+                    CheckStatus::Failed,
+                    format!("Cannot make {}", self.root.display()),
+                )
+                .note(format!("{err}.")),
+            ),
         }
-        items.push(CheckItem::new(
-            "isolation",
-            CheckStatus::Warning,
-            "the process driver runs agents as this user, without a container; use it for tests and development",
-        ));
+        items.push(
+            CheckItem::new("isolation", CheckStatus::Warning, "No isolation").note(
+                "The process driver runs agents as this user, without a container. Use it for tests and development.",
+            ),
+        );
         items
     }
 }

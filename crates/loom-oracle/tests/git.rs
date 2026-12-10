@@ -818,6 +818,8 @@ async fn hosts_keep_their_checks_and_ssh_destination() {
         name: name.into(),
         status,
         detail: format!("{name} detail"),
+        summary: Some(format!("{name} summary")),
+        notes: vec![format!("{name} note.")],
     };
     host.host_report(HostReport {
         version: "test".into(),
@@ -841,8 +843,8 @@ async fn hosts_keep_their_checks_and_ssh_destination() {
         host.reply(
             id,
             Ok(json!({"checks": [
-                {"name": "incus", "status": "ok", "detail": "incus detail"},
-                {"name": "docker", "status": "failed", "detail": "docker detail"},
+                {"name": "incus", "status": "ok", "detail": "incus detail", "summary": "incus summary", "notes": ["incus note."]},
+                {"name": "docker", "status": "failed", "detail": "docker detail", "summary": "docker summary", "notes": ["docker note."]},
             ]})),
         )
         .await
