@@ -8,6 +8,7 @@ mod form;
 mod git;
 mod hosts;
 mod models;
+mod parts;
 mod presets;
 mod qr;
 mod skills;

@@ -1,13 +1,16 @@
 use gpui::{
-    AnyElement, ClipboardItem, Context, InteractiveElement, IntoElement, ParentElement,
-    SharedString, Styled, Window, div, prelude::FluentBuilder,
+    AnyElement, ClipboardItem, Context, InteractiveElement, IntoElement, ParentElement, Styled,
+    Window, div, prelude::FluentBuilder,
 };
-use gpui_component::button::ButtonVariants;
 use gpui_component::{ActiveTheme, h_flex, v_flex};
+use gpui_kit_assets::IconName;
 use loom_client::oracle_proto::{Device, PairingLink, Role};
 use loom_view_model::settings::{age, until};
 
 use super::form::{self, Field};
+use super::parts::{
+    MenuEntry, badge, capitalize, dot, icon_button, list, list_row, menu_button, stat, stats, title,
+};
 use super::qr::qr_code;
 use super::{SettingsView, card, detail, empty, header, now_unix, small_button, subheader};
 use crate::ui::notify;
@@ -189,7 +192,7 @@ impl SettingsView {
             .into_any_element();
         let mut page = v_flex().gap_2().child(header(
             "Devices",
-            "The devices that are paired with this oracle. Each paired device can change all configuration, and it gets the notifications of the codespaces.",
+            "Devices that can use this oracle. Each device can change all settings and gets codespace notifications.",
             vec![add],
             cx,
         ));
@@ -198,94 +201,104 @@ impl SettingsView {
         }
         if config.devices.is_empty() {
             page = page.child(empty("No devices.", cx));
-        }
-        for (ix, device) in config.devices.iter().enumerate() {
-            let me = config.me == Some(device.id);
-            let mut marks = vec![format!("added {}", age(now, device.added_at))];
-            if device.connected {
-                marks.push("connected".to_owned());
-            } else if let Some(seen) = device.last_seen {
-                marks.push(format!("last seen {}", age(now, seen)));
-            }
-            if device.push {
-                marks.push("push notifications".to_owned());
-            }
-            let rename = device.clone();
-            let revoke = device.clone();
-            page = page.child(
-                card(cx)
-                    .child(
+        } else {
+            let mut rows = list(cx);
+            for (ix, device) in config.devices.iter().enumerate() {
+                let me = config.me == Some(device.id);
+                let (rename, revoke) = (device.clone(), device.clone());
+                let mut entries = vec![MenuEntry::new("Rename…", move |this, window, cx| {
+                    this.rename_device(&rename, window, cx)
+                })];
+                if !me {
+                    entries.push(MenuEntry::Separator);
+                    entries.push(MenuEntry::new("Revoke…", move |this, window, cx| {
+                        this.revoke_device(&revoke, window, cx)
+                    }));
+                }
+                let seen = if device.connected {
+                    None
+                } else {
+                    device.last_seen.map(|seen| {
+                        stat(
+                            format!("device-seen-{ix}"),
+                            IconName::Clock,
+                            format!("Seen {}", age(now, seen)),
+                            None,
+                            cx,
+                        )
+                    })
+                };
+                rows = rows.child(
+                    list_row(ix == 0, cx).child(
                         h_flex()
                             .gap_2()
-                            .child(div().flex_1().text_sm().child(device.label.clone()).when(
-                                me,
-                                |el| {
-                                    el.child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child("this device"),
-                                    )
-                                },
+                            .child(title(IconName::MonitorSmartphone, device.label.clone(), cx))
+                            .child(dot(
+                                format!("device-status-{ix}"),
+                                device.connected,
+                                ("Connected", "Offline"),
+                                cx,
                             ))
+                            .when(me, |el| el.child(badge(None, "This device", cx)))
+                            .child(div().flex_1())
                             .child(
-                                small_button(
-                                    SharedString::from(format!("rename-device-{ix}")),
-                                    "Rename…",
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, window, cx| {
-                                        this.rename_device(&rename, window, cx)
-                                    },
-                                )),
-                            )
-                            .when(!me, |el| {
-                                el.child(
-                                    small_button(
-                                        SharedString::from(format!("revoke-device-{ix}")),
-                                        "Revoke…",
-                                    )
-                                    .danger()
-                                    .on_click(cx.listener(
-                                        move |this, _, window, cx| {
-                                            this.revoke_device(&revoke, window, cx)
-                                        },
-                                    )),
-                                )
-                            }),
-                    )
-                    .child(detail(marks.join(" · "), cx)),
-            );
-        }
-        if !config.pairings.is_empty() {
-            page = page.child(subheader("Open pairing links", Vec::new()));
-            for (ix, pairing) in config.pairings.iter().enumerate() {
-                let id = pairing.id.clone();
-                page = page.child(
-                    card(cx).child(
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .child(format!("A link for a {}", pairing.role)),
-                                    )
-                                    .child(detail(
-                                        format!(
-                                            "made {}, {}",
-                                            age(now, pairing.created_at),
-                                            until(now, pairing.expires_at)
-                                        ),
+                                stats()
+                                    .when(device.push, |el| {
+                                        el.child(stat(
+                                            format!("device-push-{ix}"),
+                                            IconName::Bell,
+                                            "Push",
+                                            Some("Gets push notifications".to_owned()),
+                                            cx,
+                                        ))
+                                    })
+                                    .children(seen)
+                                    .child(stat(
+                                        format!("device-added-{ix}"),
+                                        IconName::Calendar,
+                                        format!("Added {}", age(now, device.added_at)),
+                                        None,
                                         cx,
                                     )),
                             )
+                            .child(menu_button(
+                                format!("device-menu-{ix}"),
+                                "Device actions",
+                                entries,
+                                cx,
+                            )),
+                    ),
+                );
+            }
+            page = page.child(rows);
+        }
+        if !config.pairings.is_empty() {
+            page = page.child(subheader("Open links", Vec::new()));
+            let mut rows = list(cx);
+            for (ix, pairing) in config.pairings.iter().enumerate() {
+                let id = pairing.id.clone();
+                let kind = match pairing.role {
+                    Role::Host => "Host link",
+                    _ => "Device link",
+                };
+                rows = rows.child(
+                    list_row(ix == 0, cx).child(
+                        h_flex()
+                            .gap_2()
+                            .child(title(IconName::Link, kind, cx))
+                            .child(div().flex_1())
+                            .child(stat(
+                                format!("pairing-expires-{ix}"),
+                                IconName::Hourglass,
+                                capitalize(&until(now, pairing.expires_at)),
+                                Some(format!("Made {}", age(now, pairing.created_at))),
+                                cx,
+                            ))
                             .child(
-                                small_button(
-                                    SharedString::from(format!("cancel-pairing-{ix}")),
-                                    "Cancel",
+                                icon_button(
+                                    format!("cancel-pairing-{ix}"),
+                                    IconName::Close,
+                                    "Cancel the link",
                                 )
                                 .on_click(cx.listener(
                                     move |this, _, window, cx| {
@@ -296,6 +309,7 @@ impl SettingsView {
                     ),
                 );
             }
+            page = page.child(rows);
         }
         page.into_any_element()
     }

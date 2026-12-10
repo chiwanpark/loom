@@ -5,14 +5,18 @@ use gpui::{
 use gpui_component::button::ButtonVariants;
 use gpui_component::checkbox::Checkbox;
 use gpui_component::{Disableable, Selectable, h_flex, v_flex};
+use gpui_kit_assets::IconName;
 use loom_client::oracle_proto::{PresetDetail, valid_name};
 use loom_client::{ImportedSkill, import_local_preset};
 use loom_config::AgentConfig;
-use loom_view_model::settings::{age, copy_name};
+use loom_view_model::settings::copy_name;
 
 use super::agent_form::AgentForm;
 use super::editor::TextFile;
 use super::form::{self, Field};
+use super::parts::{
+    MenuEntry, age_stat, icon_button, list, list_row, menu_button, plural, stat, stats, title,
+};
 use super::{SettingsView, card, danger, detail, empty, header, now_unix, small_button, warning};
 use crate::ui::notify;
 
@@ -642,7 +646,7 @@ impl SettingsView {
             .into_any_element();
         let mut page = v_flex().gap_2().child(header(
             "Presets",
-            "Agent configurations for codespaces: an agent.yaml file, an AGENTS.md file, and skills. You select a preset when you make a codespace.",
+            "Agent settings for codespaces: agent.yaml, AGENTS.md, and skills. You select a preset for each new codespace.",
             vec![import, add],
             cx,
         ));
@@ -650,80 +654,90 @@ impl SettingsView {
             page = page.child(draft);
         }
         if presets.is_empty() {
-            page = page.child(empty(
-                "No presets. Add a preset before you make a codespace.",
-                cx,
-            ));
+            return page
+                .child(empty(
+                    "No presets. Add a preset before you make a codespace.",
+                    cx,
+                ))
+                .into_any_element();
         }
+        let mut rows = list(cx);
         for (ix, preset) in presets.iter().enumerate() {
-            let mut facts = Vec::new();
-            if !preset.model_accounts.is_empty() {
-                facts.push(format!(
-                    "accounts {}",
-                    preset
-                        .model_accounts
-                        .iter()
-                        .map(|(p, a)| format!("{p}: {a}"))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ));
-            }
-            if !preset.skills.is_empty() {
-                facts.push(format!("skills {}", preset.skills.join(", ")));
-            }
-            facts.push(format!("changed {}", age(now, preset.updated_at)));
             let loading = self.is_busy(&format!("preset:{}", preset.name));
             let (edit, duplicate, delete) = (
                 preset.name.clone(),
                 preset.name.clone(),
                 preset.name.clone(),
             );
-            page = page.child(
-                card(cx)
+            let accounts = (!preset.model_accounts.is_empty()).then(|| {
+                stat(
+                    format!("preset-accounts-{ix}"),
+                    IconName::Bot,
+                    preset
+                        .model_accounts
+                        .values()
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    Some(
+                        preset
+                            .model_accounts
+                            .iter()
+                            .map(|(p, a)| format!("{p}: {a}"))
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                    ),
+                    cx,
+                )
+            });
+            let skills = (!preset.skills.is_empty()).then(|| {
+                stat(
+                    format!("preset-skills-{ix}"),
+                    IconName::WandSparkles,
+                    plural(preset.skills.len(), "skill", "skills"),
+                    Some(preset.skills.join("\n")),
+                    cx,
+                )
+            });
+            rows = rows.child(
+                list_row(ix == 0, cx)
                     .debug_selector(move || format!("settings-preset-{ix}"))
                     .child(
                         h_flex()
                             .gap_2()
-                            .child(div().flex_1().text_sm().child(preset.name.clone()))
+                            .child(title(IconName::SlidersHorizontal, preset.name.clone(), cx))
+                            .child(div().flex_1())
+                            .child(stats().children(accounts).children(skills).child(age_stat(
+                                format!("preset-changed-{ix}"),
+                                "Changed",
+                                now,
+                                preset.updated_at,
+                                cx,
+                            )))
                             .child(
-                                small_button(
-                                    SharedString::from(format!("edit-preset-{ix}")),
-                                    "Edit",
-                                )
-                                .loading(loading)
-                                .on_click(cx.listener(
-                                    move |this, _, window, cx| {
+                                icon_button(format!("edit-preset-{ix}"), IconName::Pencil, "Edit")
+                                    .loading(loading)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
                                         this.edit_preset(edit.clone(), window, cx)
-                                    },
-                                )),
+                                    })),
                             )
-                            .child(
-                                small_button(
-                                    SharedString::from(format!("duplicate-preset-{ix}")),
-                                    "Duplicate…",
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, window, cx| {
+                            .child(menu_button(
+                                format!("preset-menu-{ix}"),
+                                "Preset actions",
+                                vec![
+                                    MenuEntry::new("Duplicate…", move |this, window, cx| {
                                         this.duplicate_preset(duplicate.clone(), window, cx)
-                                    },
-                                )),
-                            )
-                            .child(
-                                small_button(
-                                    SharedString::from(format!("delete-preset-{ix}")),
-                                    "Delete…",
-                                )
-                                .danger()
-                                .on_click(cx.listener(
-                                    move |this, _, window, cx| {
+                                    }),
+                                    MenuEntry::Separator,
+                                    MenuEntry::new("Delete…", move |this, window, cx| {
                                         this.delete_preset(delete.clone(), window, cx)
-                                    },
-                                )),
-                            ),
-                    )
-                    .child(detail(facts.join(" · "), cx)),
+                                    }),
+                                ],
+                                cx,
+                            )),
+                    ),
             );
         }
-        page.into_any_element()
+        page.child(rows).into_any_element()
     }
 }

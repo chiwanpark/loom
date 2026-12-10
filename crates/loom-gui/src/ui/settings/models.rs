@@ -2,21 +2,26 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, AsyncWindowContext, ClipboardItem, Context, InteractiveElement, IntoElement,
-    ParentElement, PathPromptOptions, SharedString, Styled, Window, div, prelude::FluentBuilder,
+    ParentElement, PathPromptOptions, Styled, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::button::ButtonVariants;
 use gpui_component::{ActiveTheme, h_flex, v_flex};
+use gpui_kit_assets::IconName;
 use loom_client::BrowserCallback;
 use loom_client::oracle_proto::{
-    AccountKind, MAX_SECRET, ModelAccount, ModelLogin, ModelLoginInput, ModelLoginMethod,
-    ModelLoginPrompt,
+    AccountKind, HostCheckStatus, MAX_SECRET, ModelAccount, ModelLogin, ModelLoginInput,
+    ModelLoginMethod, ModelLoginPrompt,
 };
 use loom_client::proto::RedirectSpec;
 use loom_view_model::settings::{
-    DEVICE_CODE_PROVIDERS, SIGN_IN_PROVIDERS, age, parse_redirect, secret_uses,
+    DEVICE_CODE_PROVIDERS, SIGN_IN_PROVIDERS, parse_redirect, secret_uses,
 };
 
 use super::form::{self, Field};
+use super::parts::{
+    INDENT, MenuEntry, age_stat, badge, icon_button, list, list_row, menu_button, stat, stats,
+    status_line, title,
+};
 use super::{SettingsView, card, danger, detail, empty, header, now_unix, small_button};
 use crate::ui::notify;
 
@@ -419,7 +424,7 @@ impl SettingsView {
             .into_any_element();
         let mut page = v_flex().gap_2().child(header(
             "Models",
-            "The model accounts of the oracle. A preset gives the account of each provider in llm.accounts.",
+            "Model accounts for the agents. A preset selects the account for each provider.",
             vec![add],
             cx,
         ));
@@ -427,87 +432,114 @@ impl SettingsView {
             page = page.child(login);
         }
         if accounts.is_empty() {
-            page = page.child(empty("No model accounts.", cx));
+            return page
+                .child(empty("No model accounts.", cx))
+                .into_any_element();
         }
+        let mut rows = list(cx);
         for (ix, account) in accounts.iter().enumerate() {
-            let mut facts = vec![
-                account.provider.clone(),
-                match account.kind {
-                    AccountKind::SignIn => "sign-in".to_owned(),
-                    AccountKind::ApiKey => "API key".to_owned(),
-                    AccountKind::Unknown => "unknown kind".to_owned(),
-                },
-            ];
-            facts.extend(account.email.clone());
-            facts.extend(account.organization.clone());
-            facts.push(format!("changed {}", age(now, account.updated_at)));
-            facts.push(if account.presets.is_empty() {
-                "no presets".to_owned()
-            } else {
-                format!("presets {}", account.presets.join(", "))
-            });
             let sign_in = account.kind == AccountKind::SignIn;
             let device = DEVICE_CODE_PROVIDERS.contains(&account.provider.as_str());
             let (renew, key, delete) = (account.clone(), account.clone(), account.name.clone());
-            page = page.child(
-                card(cx)
+            let renew_button = if sign_in {
+                icon_button(format!("sign-in-{ix}"), IconName::LogIn, "Sign in again").on_click(
+                    cx.listener(move |this, _, window, cx| {
+                        this.sign_in(
+                            renew.name.clone(),
+                            renew.provider.clone(),
+                            device,
+                            window,
+                            cx,
+                        )
+                    }),
+                )
+            } else {
+                icon_button(
+                    format!("replace-key-{ix}"),
+                    IconName::KeyRound,
+                    "Replace the key",
+                )
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.replace_key(&key, window, cx)),
+                )
+            };
+            let (kind_icon, kind) = match account.kind {
+                AccountKind::SignIn => (IconName::LogIn, "Sign-in"),
+                AccountKind::ApiKey => (IconName::KeyRound, "API key"),
+                AccountKind::Unknown => (IconName::CircleQuestionMark, "Unknown"),
+            };
+            let who = account.email.clone().or(account.organization.clone());
+            rows = rows.child(
+                list_row(ix == 0, cx)
                     .debug_selector(move || format!("settings-account-{ix}"))
                     .child(
                         h_flex()
                             .gap_2()
-                            .child(div().flex_1().text_sm().child(account.name.clone()))
-                            .when(sign_in, |el| {
-                                el.child(
-                                    small_button(
-                                        SharedString::from(format!("sign-in-{ix}")),
-                                        "Sign in again",
-                                    )
-                                    .on_click(cx.listener(
-                                        move |this, _, window, cx| {
-                                            this.sign_in(
-                                                renew.name.clone(),
-                                                renew.provider.clone(),
-                                                device,
-                                                window,
-                                                cx,
-                                            )
-                                        },
-                                    )),
-                                )
-                            })
-                            .when(!sign_in, |el| {
-                                el.child(
-                                    small_button(
-                                        SharedString::from(format!("replace-key-{ix}")),
-                                        "Replace key…",
-                                    )
-                                    .on_click(cx.listener(
-                                        move |this, _, window, cx| {
-                                            this.replace_key(&key, window, cx)
-                                        },
-                                    )),
-                                )
-                            })
+                            .child(title(IconName::Bot, account.name.clone(), cx))
+                            .child(badge(None, account.provider.clone(), cx))
+                            .child(div().flex_1())
                             .child(
-                                small_button(
-                                    SharedString::from(format!("delete-account-{ix}")),
-                                    "Delete…",
-                                )
-                                .danger()
-                                .on_click(cx.listener(
-                                    move |this, _, window, cx| {
-                                        this.delete_account(delete.clone(), window, cx)
-                                    },
-                                )),
-                            ),
+                                stats()
+                                    .child(stat(
+                                        format!("account-kind-{ix}"),
+                                        kind_icon,
+                                        kind,
+                                        None,
+                                        cx,
+                                    ))
+                                    .when_some(who, |el, who| {
+                                        el.child(stat(
+                                            format!("account-who-{ix}"),
+                                            IconName::User,
+                                            who,
+                                            account
+                                                .organization
+                                                .clone()
+                                                .map(|o| format!("Organization {o}")),
+                                            cx,
+                                        ))
+                                    })
+                                    .child(stat(
+                                        format!("account-presets-{ix}"),
+                                        IconName::SlidersHorizontal,
+                                        if account.presets.is_empty() {
+                                            "Not used".to_owned()
+                                        } else {
+                                            account.presets.join(", ")
+                                        },
+                                        Some("Presets that use this account".to_owned()),
+                                        cx,
+                                    ))
+                                    .child(age_stat(
+                                        format!("account-changed-{ix}"),
+                                        "Changed",
+                                        now,
+                                        account.updated_at,
+                                        cx,
+                                    )),
+                            )
+                            .child(renew_button)
+                            .child(menu_button(
+                                format!("account-menu-{ix}"),
+                                "Account actions",
+                                vec![MenuEntry::new("Delete…", move |this, window, cx| {
+                                    this.delete_account(delete.clone(), window, cx)
+                                })],
+                                cx,
+                            )),
                     )
-                    .child(detail(facts.join(" · "), cx))
                     .when_some(account.error.clone(), |el, error| {
-                        el.child(danger(format!("{error}. Sign in again."), cx))
+                        el.child(div().pl(px(INDENT)).child(status_line(
+                            format!("account-error-{ix}"),
+                            HostCheckStatus::Failed,
+                            format!("{error}. Sign in again."),
+                            None,
+                            cx,
+                        )))
                     }),
             );
         }
-        page.into_any_element()
+        page.child(rows).into_any_element()
     }
 
     pub(super) fn edit_secret(
@@ -653,63 +685,78 @@ impl SettingsView {
         let add_file = small_button("add-secret-file", "Add from file…")
             .on_click(cx.listener(|this, _, window, cx| this.add_secret_from_file(window, cx)))
             .into_any_element();
-        let mut page = v_flex().gap_2().child(header(
+        let page = v_flex().gap_2().child(header(
             "Secrets",
-            "Values for codespaces, such as package registry tokens or configuration files. Select secrets for variables and files on the Environments page.",
+            "Values and files for codespaces, such as tokens. Select them on the Environments page.",
             vec![add_file, add],
             cx,
         ));
         if secrets.is_empty() {
-            page = page.child(empty("No secrets.", cx));
+            return page.child(empty("No secrets.", cx)).into_any_element();
         }
+        let mut rows = list(cx);
         for (ix, secret) in secrets.iter().enumerate() {
             let uses = secret_uses(&environments, &secret.name);
-            let used = if uses.is_empty() {
-                "no environments".to_owned()
-            } else {
+            let mut used: Vec<String> = uses.iter().map(|(e, _)| e.clone()).collect();
+            used.dedup();
+            let targets = (!uses.is_empty()).then(|| {
                 uses.iter()
                     .map(|(environment, target)| format!("{target} in {environment}"))
                     .collect::<Vec<_>>()
-                    .join(", ")
-            };
+                    .join("\n")
+            });
             let (replace, delete) = (secret.name.clone(), secret.name.clone());
-            page = page.child(
-                card(cx)
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(div().flex_1().text_sm().child(secret.name.clone()))
-                            .child(
-                                small_button(
-                                    SharedString::from(format!("replace-secret-{ix}")),
-                                    "Replace value…",
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, window, cx| {
-                                        this.edit_secret(Some(replace.clone()), window, cx)
+            rows = rows.child(
+                list_row(ix == 0, cx).child(
+                    h_flex()
+                        .gap_2()
+                        .child(title(IconName::KeyRound, secret.name.clone(), cx))
+                        .child(div().flex_1())
+                        .child(
+                            stats()
+                                .child(stat(
+                                    format!("secret-used-{ix}"),
+                                    IconName::Container,
+                                    if used.is_empty() {
+                                        "Not used".to_owned()
+                                    } else {
+                                        used.join(", ")
                                     },
+                                    targets,
+                                    cx,
+                                ))
+                                .child(age_stat(
+                                    format!("secret-changed-{ix}"),
+                                    "Changed",
+                                    now,
+                                    secret.updated_at,
+                                    cx,
                                 )),
+                        )
+                        .child(
+                            icon_button(
+                                format!("replace-secret-{ix}"),
+                                IconName::Pencil,
+                                "Replace the value",
                             )
-                            .child(
-                                small_button(
-                                    SharedString::from(format!("delete-secret-{ix}")),
-                                    "Delete…",
-                                )
-                                .danger()
-                                .on_click(cx.listener(
-                                    move |this, _, window, cx| {
-                                        this.delete_secret(delete.clone(), window, cx)
-                                    },
-                                )),
-                            ),
-                    )
-                    .child(detail(
-                        format!("changed {} · {used}", age(now, secret.updated_at)),
-                        cx,
-                    )),
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    this.edit_secret(Some(replace.clone()), window, cx)
+                                },
+                            )),
+                        )
+                        .child(menu_button(
+                            format!("secret-menu-{ix}"),
+                            "Secret actions",
+                            vec![MenuEntry::new("Delete…", move |this, window, cx| {
+                                this.delete_secret(delete.clone(), window, cx)
+                            })],
+                            cx,
+                        )),
+                ),
             );
         }
-        page.into_any_element()
+        page.child(rows).into_any_element()
     }
 }
 
