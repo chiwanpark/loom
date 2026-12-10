@@ -44,6 +44,12 @@ pub enum CoreError {
     ConfigRejected(String),
     #[error("this agent was started without a configuration file to reload")]
     NoConfigFile,
+    #[error("the working directory {0} of the session is missing; change it with /cd")]
+    DirectoryMissing(String),
+    #[error("{0}")]
+    BadDirectory(String),
+    #[error("{0}")]
+    Worktree(String),
     #[error(transparent)]
     Llm(#[from] loom_llm::LlmError),
     #[error(transparent)]

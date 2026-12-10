@@ -94,7 +94,7 @@ The app cannot make, change, or delete an environment. Use the **Environments** 
 
 The menu of a codespace row on the start screen has these items:
 
-- **New session** adds a session in the codespace.
+- **New session** adds a session in the codespace. Its working directory is the root of the codespace.
 - **Start progress** shows the steps of a codespace that starts or that failed.
 - **Stop codespace** stops the codespace. Its sessions and terminals end, and its files stay.
 - **Resume codespace** starts a stopped codespace again and shows the start progress. A tap on a stopped codespace also does this. A stopped codespace shows when the oracle deletes it.
@@ -116,8 +116,8 @@ Tap the title to open the session list. The list shows the oracle and the host o
 
 - Each session shows an icon for what it does, its status, and its model. Tap a session or a terminal to show it.
 - Press the archive button of a session to archive the session. An empty session is deleted instead.
-- Under **Agent**, tap **Notes** to show the notes of the agent. See [Notes](#notes).
-- Under **New**, start a new session or a new terminal, or resume a session.
+- Under **Agent**, tap **Notes** to show the notes. See [Notes](#notes).
+- Under **New**, start a new session or a new terminal, or resume a session. For a new session, the app asks for its [working directory](sessions.md#working-directory). The default is the root of the codespace.
 - A session that starts on a different client shows in the list too.
 
 If the codespace has no open session, the app starts a new session when you open the codespace.
@@ -127,8 +127,10 @@ The menu of the top bar has three groups:
 1. The items of the session or the terminal that shows.
    - For a terminal: **Paste**, **Copy the screen**, and **Close the terminal**.
    - For a session, use the [slash commands](sessions.md#slash-commands) instead, for example `/system-prompt`, `/compact`, `/clear`, `/rename`, and `/archive`.
-2. **Notes**, which shows the notes of the agent (see [Notes](#notes)), and the panels: **Changes**, **Files**, **Ports**, **Tasks**, and **Jobs**. See [Panels](#panels).
+2. **Notes**, which shows the notes (see [Notes](#notes)), and the panels: **Changes**, **Files**, **Ports**, **Tasks**, and **Jobs**. See [Panels](#panels).
 3. The items of the codespace. See [Codespace menu](#codespace-menu).
+
+When the working directory of the session is not the root, the top bar shows it below the title. To change it, run `/cd`.
 
 ### Resume a session
 
@@ -149,7 +151,7 @@ In a session, you can do these steps:
 - Stop a turn.
 - Run [slash commands](sessions.md#slash-commands). Type `/` in the prompt box to see them. For example, compact, clear, or continue the conversation, or rename the session.
 - Rewind the conversation to one of your messages. Long-press the message and choose **Rewind to here**. See [Rewind a conversation](sessions.md#rewind-a-conversation).
-- Edit the notes of the agent and the tasks of the session.
+- Edit the notes and the tasks of the session.
 
 When you scroll up, a button at the bottom of the conversation shows the number of new items. Press it to go to the newest item.
 
@@ -214,7 +216,7 @@ The panels show in a sheet at the bottom of the screen. The sheet covers the low
 
 ### Changes and files
 
-- **Changes** shows the changes in the workspace of the agent, as the Changes panel of the desktop client does.
+- **Changes** shows the changes in the working directory of the session, as the Changes panel of the desktop client does.
   - **Uncommitted** shows the uncommitted changes in git. A robot mark shows the files that the session also changed.
   - **This session** shows the files that the session changed with its tool calls.
   - A line below the buttons shows the number of files and the lines added and removed, for example **3 files +120 −34**.
@@ -244,9 +246,9 @@ Files and diffs have syntax highlights from the grammars of [bat](https://github
 
 ## Notes
 
-The notes of the agent show in a tab of the codespace on the full screen, in the place of a session or a terminal. All sessions of the agent share the notes. To show them, tap the title in the top bar and choose **Notes** under **Agent**, or choose **Notes** in the menu of the top bar. To go back to a session, choose it in the session list.
+The notes of the working directory of the session that you selected last show in a tab of the codespace on the full screen, in the place of a session or a terminal. All sessions in the directory share the notes. To show them, tap the title in the top bar and choose **Notes** under **Agent**, or choose **Notes** in the menu of the top bar. To go back to a session, choose it in the session list.
 
-The notes show in an editor with line numbers, in the font of the file viewer. The line above the editor shows the size of the notes and their maximum size, and whether you have unsaved changes.
+The notes show in an editor with line numbers, in the font of the file viewer. The line above the editor shows the directory, the size of the notes and their maximum size, and whether you have unsaved changes.
 
 The top bar has two buttons for the notes:
 

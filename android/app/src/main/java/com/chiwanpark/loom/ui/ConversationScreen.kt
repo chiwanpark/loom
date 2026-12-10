@@ -144,6 +144,8 @@ fun ConversationScreen(
     snackbar: SnackbarHostState,
     onShowJob: (ULong) -> Unit = {},
     onNewSession: () -> Unit = {},
+    onNewSessionIn: (String) -> Unit = {},
+    onChangeDirectory: () -> Unit = {},
     onResume: () -> Unit = {},
     onArchive: () -> Unit = {},
     onRename: () -> Unit = {},
@@ -236,7 +238,13 @@ fun ConversationScreen(
             is SlashInvocation.Rename -> invocation.title?.let { title ->
                 scope.attempt(snackbar) { connection().renameSession(session, title) }
             } ?: onRename()
-            SlashInvocation.New -> onNewSession()
+            is SlashInvocation.New -> invocation.directory?.let(onNewSessionIn) ?: onNewSession()
+            is SlashInvocation.Cd -> invocation.directory?.let { directory ->
+                scope.attempt(snackbar) {
+                    val moved = connection().setSessionDirectory(session, directory)
+                    snackbar.showSnackbar("The session works in ${moved.directory} now.")
+                }
+            } ?: onChangeDirectory()
             SlashInvocation.Resume -> onResume()
             SlashInvocation.Archive -> onArchive()
             SlashInvocation.Unarchive -> scope.attempt(snackbar) { connection().archiveSession(session, false) }
@@ -371,7 +379,7 @@ fun ConversationScreen(
             title = "Clear the conversation?",
             text = listOfNotNull(
                 warning,
-                "The agent forgets the conversation. The session's tasks and the agent's notes stay.",
+                "The agent forgets the conversation. The session's tasks and the notes stay.",
             ).joinToString(" "),
             confirm = "Clear",
             onConfirm = { scope.attempt(snackbar) { link.connection().clearSession(session) } },

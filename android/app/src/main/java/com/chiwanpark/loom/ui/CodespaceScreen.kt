@@ -77,6 +77,8 @@ fun CodespaceScreen(app: LoomApplication, loom: Loom, link: AgentLink, session: 
     var renaming by remember { mutableStateOf(false) }
     var resuming by remember { mutableStateOf(false) }
     var stopping by remember { mutableStateOf(false) }
+    var creating by remember { mutableStateOf(false) }
+    var changingDirectory by remember { mutableStateOf(false) }
     var closing by remember { mutableStateOf<Pair<OracleLink, Codespace>?>(null) }
     val notesState = rememberNotesState()
     val seen = remember { mutableSetOf<String>() }
@@ -112,9 +114,11 @@ fun CodespaceScreen(app: LoomApplication, loom: Loom, link: AgentLink, session: 
         if (app.navigator.current is Screen.Codespace) app.navigator.replace(screen)
     }
 
-    fun newSession() = scope.launch {
+    fun newSession() { creating = true }
+
+    fun newSessionIn(directory: String?) = scope.launch {
         try {
-            show(CodespaceTab.Session(link.awaitConnection().createSession(null).id))
+            show(CodespaceTab.Session(link.awaitConnection().createSession(null, directory).id))
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -168,7 +172,7 @@ fun CodespaceScreen(app: LoomApplication, loom: Loom, link: AgentLink, session: 
             Column {
                 LoomTopBar(
                     selected?.let { tabTitle(link, it) } ?: codespaceLabel,
-                    subtitle = codespaceLabel.takeIf { selected != null },
+                    subtitle = selected?.let { tabSubtitle(link, it, codespaceLabel) },
                     onBack = { app.navigator.pop() },
                     onTitle = { switching = true },
                     titleLabel = if (othersNeedYou) "Switch session; another session needs you" else "Switch session",
@@ -235,6 +239,8 @@ fun CodespaceScreen(app: LoomApplication, loom: Loom, link: AgentLink, session: 
                                 panel = CodespacePanel.JOBS
                             },
                             onNewSession = { newSession() },
+                            onNewSessionIn = { newSessionIn(it) },
+                            onChangeDirectory = { changingDirectory = true },
                             onResume = { resuming = true },
                             onArchive = { requestArchive(selected.id) },
                             onRename = { renaming = true },
@@ -253,7 +259,7 @@ fun CodespaceScreen(app: LoomApplication, loom: Loom, link: AgentLink, session: 
                             onClosed = { show(tabs.firstOrNull { it != selected }) },
                         )
                     }
-                    CodespaceTab.Notes -> NotesPanel(link, notesState, snackbar)
+                    CodespaceTab.Notes -> NotesPanel(link, notesState, link.sessionDirectory(panelSession), snackbar)
                     null -> CenteredMessage(
                         if (link.state == LinkState.Connected) {
                             "No open sessions. Tap the title above to start one."
@@ -316,6 +322,33 @@ fun CodespaceScreen(app: LoomApplication, loom: Loom, link: AgentLink, session: 
             onDismiss = { renaming = false },
         )
     }
+    if (creating) {
+        TextInputDialog(
+            title = "New session",
+            initial = link.workspace ?: "/workspaces",
+            label = "Directory",
+            confirm = "Create",
+            onConfirm = { directory -> newSessionIn(directory.trim().ifEmpty { null }) },
+            onDismiss = { creating = false },
+        )
+    }
+    if (changingDirectory && shownSession != null) {
+        TextInputDialog(
+            title = "Change the working directory",
+            initial = link.sessionDirectory(shownSession) ?: link.workspace.orEmpty(),
+            label = "Directory",
+            confirm = "Change",
+            onConfirm = { directory ->
+                val trimmed = directory.trim()
+                if (trimmed.isNotEmpty()) {
+                    scope.attempt(snackbar) {
+                        link.connection().setSessionDirectory(shownSession, trimmed)
+                    }
+                }
+            },
+            onDismiss = { changingDirectory = false },
+        )
+    }
     archiving?.let { id ->
         ConfirmDialog(
             title = "Archive the session?",
@@ -356,6 +389,13 @@ fun CodespaceScreen(app: LoomApplication, loom: Loom, link: AgentLink, session: 
 }
 
 private fun codespaceName(link: AgentLink): String = link.workspace?.substringAfterLast('/') ?: "Codespace"
+
+private fun tabSubtitle(link: AgentLink, tab: CodespaceTab, codespace: String): String {
+    val directory = (tab as? CodespaceTab.Session)?.let { link.sessionDirectory(it.id) }
+        ?.takeIf { it != link.workspace }
+    val relative = link.workspace?.let { root -> directory?.removePrefix("$root/") } ?: directory
+    return listOfNotNull(codespace, relative).joinToString(" · ")
+}
 
 private fun tabTitle(link: AgentLink, tab: CodespaceTab): String = when (tab) {
     is CodespaceTab.Session -> link.sessions.firstOrNull { it.id == tab.id }?.title ?: "Session"

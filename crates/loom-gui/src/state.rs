@@ -31,10 +31,13 @@ pub enum ConnectionEvent {
     LoginFinished(Result<String, ApiError>),
     Failed(String),
     SessionRemoved(SessionId),
-    /// The agent's notes changed; `version` is the hash of their new text.
+    /// The notes of `directory` changed; `version` is the hash of their new
+    /// text.
     NotesChanged {
+        directory: String,
         version: FileVersion,
     },
+    DirectoryChanged,
     /// A session's task list changed on the agent.
     TasksChanged {
         session: SessionId,
@@ -128,6 +131,8 @@ impl TelemetryState {
 
 pub struct AgentConnection {
     pub git: GitState,
+    pub git_directory: Option<String>,
+    focus: Option<SessionId>,
     pub usage: HashMap<String, UsageState>,
     pub telemetry: TelemetryState,
     pub host: HostEntry,
@@ -209,6 +214,8 @@ impl AgentConnection {
         let live_client = Arc::new(std::sync::Mutex::new(client.clone()));
         let mut this = Self {
             git: GitState::default(),
+            git_directory: None,
+            focus: None,
             usage: HashMap::new(),
             telemetry: TelemetryState::default(),
             host,
@@ -375,8 +382,8 @@ impl AgentConnection {
                 cx.emit(ConnectionEvent::SessionRemoved(id));
                 cx.notify();
             }
-            Notification::Notice(Notice::NotesChanged { version }) => {
-                cx.emit(ConnectionEvent::NotesChanged { version })
+            Notification::Notice(Notice::NotesChanged { directory, version }) => {
+                cx.emit(ConnectionEvent::NotesChanged { directory, version })
             }
             Notification::Notice(Notice::TasksChanged { session, tasks }) => {
                 cx.emit(ConnectionEvent::TasksChanged { session, tasks })
@@ -418,6 +425,7 @@ impl AgentConnection {
                 let _ = this.update(cx, |this, cx| {
                     this.sessions = sessions;
                     this.sessions_loaded = true;
+                    this.directory_moved(cx);
                     cx.emit(ConnectionEvent::SessionsLoaded);
                     cx.notify();
                 });
@@ -551,6 +559,7 @@ impl AgentConnection {
                 conv.info.policy_default = info.policy_default;
                 conv.info.comment_guard = info.comment_guard;
                 conv.info.archived = info.archived;
+                conv.info.directory = info.directory.clone();
                 if info.title.is_some() {
                     conv.info.title = info.title.clone();
                 }
@@ -569,6 +578,7 @@ impl AgentConnection {
                 existing.policy_default = info.policy_default;
                 existing.comment_guard = info.comment_guard;
                 existing.archived = info.archived;
+                existing.directory = info.directory;
                 if info.title.is_some() {
                     existing.title = info.title;
                 }
@@ -576,8 +586,63 @@ impl AgentConnection {
             None if !info.archived => self.sessions.insert(0, info),
             None => {}
         }
+        self.directory_moved(cx);
         cx.emit(ConnectionEvent::SessionChanged(id));
         cx.notify();
+    }
+
+    pub fn directory(&self) -> Option<String> {
+        let focus = self.focus.as_ref()?;
+        self.sessions
+            .iter()
+            .find(|s| &s.id == focus)
+            .map(|s| s.directory.clone())
+            .filter(|directory| !directory.is_empty())
+    }
+
+    pub fn focus_session(&mut self, session: Option<SessionId>, cx: &mut Context<Self>) {
+        if self.focus != session {
+            self.focus = session;
+            self.directory_moved(cx);
+        }
+    }
+
+    fn directory_moved(&mut self, cx: &mut Context<Self>) {
+        let directory = self.directory();
+        if directory == self.git_directory {
+            return;
+        }
+        self.git_directory = directory;
+        self.git = GitState {
+            revision: self.git.revision + 1,
+            ..GitState::default()
+        };
+        cx.emit(ConnectionEvent::DirectoryChanged);
+        self.refresh_changes(cx);
+        cx.notify();
+    }
+
+    pub fn set_session_directory(
+        &self,
+        session: SessionId,
+        directory: String,
+    ) -> impl Future<Output = Option<loom_client::Result<SessionInfo>>> + use<> {
+        let client = self.client.clone();
+        self.backend
+            .run(async move { client.set_session_directory(&session, &directory).await })
+    }
+
+    pub fn create_session(
+        &self,
+        directory: Option<String>,
+        worktree: Option<loom_client::proto::NewWorktree>,
+    ) -> impl Future<Output = Option<loom_client::Result<SessionInfo>>> + use<> {
+        let client = self.client.clone();
+        self.backend.run(async move {
+            client
+                .create_session_in(None, directory.as_deref(), worktree)
+                .await
+        })
     }
 
     pub fn list_archived_sessions(
@@ -688,13 +753,19 @@ impl AgentConnection {
         }
         self.git.loading = true;
         let client = self.client.clone();
+        let directory = self.git_directory.clone();
+        let asked = directory.clone();
         let task = self
             .backend
-            .run(async move { client.workspace_changes().await });
+            .run(async move { client.workspace_changes(asked.as_deref()).await });
         cx.spawn(async move |this, cx: &mut AsyncApp| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
                 this.git.loading = false;
+                if this.git_directory != directory {
+                    this.refresh_changes(cx);
+                    return;
+                }
                 match result {
                     Some(Ok(changes)) => {
                         let error = this.git.error.take();
@@ -802,6 +873,7 @@ impl AgentConnection {
 
     pub fn file_diff(
         &self,
+        directory: Option<String>,
         path: String,
         old_path: Option<String>,
         committed: bool,
@@ -809,7 +881,7 @@ impl AgentConnection {
         let client = self.client.clone();
         self.backend.run(async move {
             client
-                .file_diff(&path, old_path.as_deref(), committed)
+                .file_diff(directory.as_deref(), &path, old_path.as_deref(), committed)
                 .await
         })
     }
@@ -943,9 +1015,11 @@ impl AgentConnection {
 
     pub fn read_notes(
         &self,
+        directory: Option<String>,
     ) -> impl Future<Output = Option<loom_client::Result<NotesContent>>> + use<> {
         let client = self.client.clone();
-        self.backend.run(async move { client.notes().await })
+        self.backend
+            .run(async move { client.notes(directory.as_deref()).await })
     }
 
     pub fn read_tasks(
@@ -980,12 +1054,16 @@ impl AgentConnection {
 
     pub fn write_notes(
         &self,
+        directory: Option<String>,
         text: String,
         expected: FileVersion,
     ) -> impl Future<Output = Option<loom_client::Result<FileVersion>>> + use<> {
         let client = self.client.clone();
-        self.backend
-            .run(async move { client.write_notes(text, expected).await })
+        self.backend.run(async move {
+            client
+                .write_notes(directory.as_deref(), text, expected)
+                .await
+        })
     }
 
     /// Routes a terminal's output to its view. `attaching` marks a terminal

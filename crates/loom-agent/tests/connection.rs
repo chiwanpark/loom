@@ -939,7 +939,7 @@ async fn terminals_move_between_clients() {
 async fn workspace_changes_come_from_git() {
     let setup = setup(vec![]);
     let (client, _notes) = connect(&setup).await;
-    let plain = client.workspace_changes().await.unwrap();
+    let plain = client.workspace_changes(None).await.unwrap();
     assert!(!plain.repository);
 
     let workspace = &setup.info.workspace;
@@ -960,21 +960,24 @@ async fn workspace_changes_come_from_git() {
     git(&["commit", "-q", "-m", "init"]);
     std::fs::write(workspace.join("tracked.txt"), "b\n").unwrap();
 
-    let changes = client.workspace_changes().await.unwrap();
+    let changes = client.workspace_changes(None).await.unwrap();
     assert!(changes.repository);
     assert_eq!(changes.files.len(), 1);
     assert_eq!(changes.files[0].path, "tracked.txt");
     assert_eq!((changes.files[0].added, changes.files[0].removed), (1, 1));
     assert_eq!(changes.committed, None);
-    let diff = client.file_diff("tracked.txt", None, false).await.unwrap();
+    let diff = client
+        .file_diff(None, "tracked.txt", None, false)
+        .await
+        .unwrap();
     assert!(diff.diff.contains("-a\n+b\n"), "{}", diff.diff);
     let err = client
-        .file_diff("/etc/passwd", None, false)
+        .file_diff(None, "/etc/passwd", None, false)
         .await
         .unwrap_err();
     assert_eq!(err.api().unwrap().code, ErrorCode::BadRequest);
     let err = client
-        .file_diff("tracked.txt", None, true)
+        .file_diff(None, "tracked.txt", None, true)
         .await
         .unwrap_err();
     assert_eq!(err.api().unwrap().code, ErrorCode::NotFound);
@@ -984,7 +987,7 @@ async fn workspace_changes_come_from_git() {
     std::fs::write(workspace.join("added.txt"), "new\n").unwrap();
     git(&["add", "added.txt"]);
     git(&["commit", "-q", "-m", "Add a file"]);
-    let changes = client.workspace_changes().await.unwrap();
+    let changes = client.workspace_changes(None).await.unwrap();
     assert_eq!(changes.files.len(), 1);
     let committed = changes.committed.unwrap();
     assert_eq!(committed.base, "upstream");
@@ -997,7 +1000,10 @@ async fn workspace_changes_come_from_git() {
         committed.files[0].status,
         loom_client::proto::ChangeStatus::Added
     );
-    let diff = client.file_diff("added.txt", None, true).await.unwrap();
+    let diff = client
+        .file_diff(None, "added.txt", None, true)
+        .await
+        .unwrap();
     assert!(diff.diff.contains("+new\n"), "{}", diff.diff);
 }
 
@@ -1099,7 +1105,7 @@ async fn notes_changed(notes: &mut Notes) -> loom_client::proto::FileVersion {
             .await
             .expect("timed out waiting for a notes notice")
             .expect("connection closed");
-        if let Notification::Notice(Notice::NotesChanged { version }) = note {
+        if let Notification::Notice(Notice::NotesChanged { version, .. }) = note {
             return version;
         }
     }
@@ -1121,22 +1127,22 @@ async fn notes_are_read_and_written_through_the_client() {
     let (other, mut other_notes) = connect(&setup).await;
     let session = client.create_session(None).await.unwrap().id;
 
-    let empty = client.notes().await.unwrap();
+    let empty = client.notes(None).await.unwrap();
     assert_eq!(empty.text, "");
     assert_eq!(empty.max_bytes, 64 * 1024);
     let version = client
-        .write_notes("- plan".into(), empty.version)
+        .write_notes(None, "- plan".into(), empty.version)
         .await
         .unwrap();
     for notes in [&mut notes, &mut other_notes] {
         assert_eq!(notes_changed(notes).await, version);
     }
-    let read = other.notes().await.unwrap();
+    let read = other.notes(None).await.unwrap();
     assert_eq!((read.text.as_str(), read.version), ("- plan", version));
 
     // A client that read the notes before the write is out of date.
     let err = other
-        .write_notes("lost".into(), empty.version)
+        .write_notes(None, "lost".into(), empty.version)
         .await
         .unwrap_err();
     assert_eq!(err.api().unwrap().code, ErrorCode::Conflict);
@@ -1154,22 +1160,28 @@ async fn notes_are_read_and_written_through_the_client() {
             .any(|e| matches!(e, SessionEvent::ApprovalRequired { .. }))
     );
     let version = notes_changed(&mut other_notes).await;
-    let read = other.notes().await.unwrap();
+    let read = other.notes(None).await.unwrap();
     assert_eq!(read.text, "- plan\n- step done");
     assert_eq!(read.version, version);
 
     let err = client
-        .write_notes("x".repeat(64 * 1024 + 1), version)
+        .write_notes(None, "x".repeat(64 * 1024 + 1), version)
         .await
         .unwrap_err();
     assert_eq!(err.api().unwrap().code, ErrorCode::BadRequest);
 
     // The notes are the agent's: deleting the session keeps them.
     client.delete_session(&session).await.unwrap();
-    assert_eq!(client.notes().await.unwrap().text, "- plan\n- step done");
-    let cleared = client.write_notes(String::new(), version).await.unwrap();
+    assert_eq!(
+        client.notes(None).await.unwrap().text,
+        "- plan\n- step done"
+    );
+    let cleared = client
+        .write_notes(None, String::new(), version)
+        .await
+        .unwrap();
     assert_eq!(cleared, empty.version);
-    assert_eq!(client.notes().await.unwrap().text, "");
+    assert_eq!(client.notes(None).await.unwrap().text, "");
 }
 
 /// The next `TasksChanged` notice, skipping other notifications.

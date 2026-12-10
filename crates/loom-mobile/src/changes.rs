@@ -234,10 +234,10 @@ fn session_change(change: &changes::FileChange, workspace: Option<&str>) -> Sess
 
 #[uniffi::export]
 impl AgentConnection {
-    /// The uncommitted changes in git of the workspace.
-    pub async fn git_changes(self: Arc<Self>) -> Result<GitChanges> {
+    /// The uncommitted changes in git of `directory`, or of the workspace.
+    pub async fn git_changes(self: Arc<Self>, directory: Option<String>) -> Result<GitChanges> {
         with_client(&self.shared, move |client| async move {
-            let changes = client.workspace_changes().await?;
+            let changes = client.workspace_changes(directory.as_deref()).await?;
             Ok(GitChanges::of(changes))
         })
         .await
@@ -247,11 +247,14 @@ impl AgentConnection {
     /// renamed file came from.
     pub async fn git_diff(
         self: Arc<Self>,
+        directory: Option<String>,
         path: String,
         old_path: Option<String>,
     ) -> Result<DiffView> {
         with_client(&self.shared, move |client| async move {
-            let diff = client.file_diff(&path, old_path.as_deref(), false).await?;
+            let diff = client
+                .file_diff(directory.as_deref(), &path, old_path.as_deref(), false)
+                .await?;
             tokio::task::spawn_blocking(move || {
                 let mut view = DiffView::new(&diff.path, diff_lines(&diff.diff));
                 view.binary = diff.binary;

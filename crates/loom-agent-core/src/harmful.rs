@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use loom_config::HarmfulConfig;
@@ -13,7 +13,7 @@ pub const POSSIBLY_HARMFUL: &str = "this tool call may be harmful";
 fn analyzer(
     config: &HarmfulConfig,
     allowed: &[PathBuf],
-    root: &Path,
+    workspace: &Workspace,
     env: &CommandEnv,
 ) -> CommandAnalyzer {
     let vars: HashMap<String, String> = env
@@ -30,11 +30,12 @@ fn analyzer(
         .iter()
         .map(|path| path.to_string_lossy().into_owned())
         .collect();
-    CommandAnalyzer::new(root, home, &allowed, &config.deny_paths, vars)
+    CommandAnalyzer::new(workspace.root(), home, &allowed, &config.deny_paths, vars)
+        .in_dir(workspace.dir())
 }
 
-/// Whether a call may harm data outside the workspace, the root `.env`
-/// files, the `.git` directory, or the git history; `Err` gives the reason.
+/// Whether a call may harm data outside the workspace, the `.env` files or
+/// the `.git` directory of a repository, or the git history; `Err` gives the reason.
 /// Changes in `config.allow_paths` are not harmful.
 /// Changes by the file tools in `allowed_dirs` are not harmful either.
 pub(crate) fn check(
@@ -45,11 +46,12 @@ pub(crate) fn check(
     tool: &str,
     args: &Value,
 ) -> Result<(), String> {
-    let root = workspace.root().to_path_buf();
     let text = |name: &str| args.get(name).and_then(Value::as_str);
     if tool == "shell" {
         return match text("command") {
-            Some(command) => analyzer(config, &config.allow_paths, &root, env).analyze(command),
+            Some(command) => {
+                analyzer(config, &config.allow_paths, &workspace, env).analyze(command)
+            }
             None => Ok(()),
         };
     }
@@ -57,7 +59,7 @@ pub(crate) fn check(
         return Ok(());
     }
     let allowed: Vec<PathBuf> = allowed_dirs.iter().map(|dir| canonical_dir(dir)).collect();
-    let ctx = ToolContext::new(workspace).with_allowed(Arc::new(allowed.clone()));
+    let ctx = ToolContext::new(workspace.clone()).with_allowed(Arc::new(allowed.clone()));
     let paths: Vec<PathBuf> = if tool == "write" {
         text("path")
             .and_then(|path| ctx.resolve(path).ok())
@@ -72,7 +74,7 @@ pub(crate) fn check(
         return Ok(());
     }
     let allowed: Vec<PathBuf> = config.allow_paths.iter().cloned().chain(allowed).collect();
-    let analyzer = analyzer(config, &allowed, &root, env);
+    let analyzer = analyzer(config, &allowed, &workspace, env);
     paths
         .iter()
         .try_for_each(|path| analyzer.validate_path(&path.to_string_lossy()))

@@ -13,6 +13,7 @@ pub enum SlashCommand {
     CommentGuard,
     Rename,
     New,
+    Cd,
     Resume,
     Archive,
     Unarchive,
@@ -32,6 +33,7 @@ impl SlashCommand {
             slash::SlashCommand::CommentGuard => Self::CommentGuard,
             slash::SlashCommand::Rename => Self::Rename,
             slash::SlashCommand::New => Self::New,
+            slash::SlashCommand::Cd => Self::Cd,
             slash::SlashCommand::Resume => Self::Resume,
             slash::SlashCommand::Archive => Self::Archive,
             slash::SlashCommand::Unarchive => Self::Unarchive,
@@ -91,7 +93,8 @@ pub enum SlashInvocation {
     Policy { policy: Option<Policy> },
     CommentGuard { enabled: Option<bool> },
     Rename { title: Option<String> },
-    New,
+    New { directory: Option<String> },
+    Cd { directory: Option<String> },
     Resume,
     Archive,
     Unarchive,
@@ -114,7 +117,8 @@ impl SlashInvocation {
             },
             Invocation::CommentGuard(enabled) => Self::CommentGuard { enabled },
             Invocation::Rename(title) => Self::Rename { title },
-            Invocation::New => Self::New,
+            Invocation::New(directory) => Self::New { directory },
+            Invocation::Cd(directory) => Self::Cd { directory },
             Invocation::Resume => Self::Resume,
             Invocation::Archive => Self::Archive,
             Invocation::Unarchive => Self::Unarchive,
@@ -191,6 +195,15 @@ mod tests {
             parse_slash("/compact".into(), busy),
             SlashParse::Command {
                 invocation: SlashInvocation::Compact { focus: None },
+                unavailable: Some(slash::BUSY.into()),
+            }
+        );
+        assert_eq!(
+            parse_slash("/cd app".into(), busy),
+            SlashParse::Command {
+                invocation: SlashInvocation::Cd {
+                    directory: Some("app".into())
+                },
                 unavailable: Some(slash::BUSY.into()),
             }
         );

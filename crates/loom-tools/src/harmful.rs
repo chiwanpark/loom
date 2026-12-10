@@ -756,6 +756,7 @@ fn check_git(command: &Parsed) -> Check {
 
 pub struct CommandAnalyzer {
     root: PathBuf,
+    cwd: PathBuf,
     home: PathBuf,
     allowed: Vec<PathBuf>,
     denied: Vec<PathBuf>,
@@ -772,15 +773,25 @@ impl CommandAnalyzer {
     ) -> Self {
         let mut analyzer = Self {
             root: PathBuf::new(),
+            cwd: PathBuf::new(),
             home,
             allowed: Vec::new(),
             denied: Vec::new(),
             env,
         };
         analyzer.root = analyzer.resolve_symlinks(&root.to_string_lossy(), root);
+        analyzer.cwd = analyzer.root.clone();
         analyzer.allowed = analyzer.configured_roots(allow_paths);
         analyzer.denied = analyzer.configured_roots(deny_paths);
         analyzer
+    }
+
+    pub fn in_dir(mut self, cwd: &Path) -> Self {
+        let cwd = self.resolve_symlinks(&cwd.to_string_lossy(), &self.root);
+        if cwd.starts_with(&self.root) {
+            self.cwd = cwd;
+        }
+        self
     }
 
     fn configured_roots(&self, paths: &[String]) -> Vec<PathBuf> {
@@ -907,7 +918,20 @@ impl CommandAnalyzer {
     }
 
     fn protected_name(&self, path: &Path, token: &Token) -> Option<&'static str> {
-        let relative = path.strip_prefix(&self.root).ok()?.to_string_lossy();
+        if !path.starts_with(&self.root) {
+            return None;
+        }
+        path.ancestors()
+            .skip(1)
+            .take_while(|base| base.starts_with(&self.root))
+            .filter(|base| {
+                *base == self.root || std::fs::symlink_metadata(base.join(".git")).is_ok()
+            })
+            .find_map(|base| Self::protected_in(path, base, token))
+    }
+
+    fn protected_in(path: &Path, base: &Path, token: &Token) -> Option<&'static str> {
+        let relative = path.strip_prefix(base).ok()?.to_string_lossy();
         let relative = relative.as_ref();
         let is_env = relative == ".env"
             || relative
@@ -1328,7 +1352,7 @@ impl CommandAnalyzer {
 
     pub fn analyze(&self, command: &str) -> Check {
         let segments = split_command_chain(command);
-        let mut directories = vec![self.root.clone()];
+        let mut directories = vec![self.cwd.clone()];
         let mut variables = Scope::new();
         let mut depth = 0;
         for segment in &segments {
@@ -1408,7 +1432,7 @@ impl CommandAnalyzer {
         self.check_target(
             "file operation",
             &Token::plain(path.to_owned()),
-            &self.root,
+            &self.cwd,
             PathPolicy::Write,
         )
     }

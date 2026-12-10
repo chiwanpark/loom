@@ -3,6 +3,7 @@ pub mod archive;
 mod compaction;
 pub mod connection;
 pub mod convert;
+pub mod directories;
 pub mod environment;
 mod error;
 pub mod events;

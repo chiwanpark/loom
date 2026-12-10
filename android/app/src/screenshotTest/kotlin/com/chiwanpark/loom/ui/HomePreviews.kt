@@ -32,7 +32,7 @@ import com.chiwanpark.loom.ui.components.ChoiceChips
 import com.chiwanpark.loom.ui.components.SheetHandle
 
 private fun summary(id: String, title: String, status: SessionStatus, model: String = "anthropic/claude-opus-4-5") =
-    SessionSummary(id, title, model, Reasoning.HIGH, status, false, 0u)
+    SessionSummary(id, title, model, Reasoning.HIGH, status, false, 0u, "/workspaces")
 
 private fun codespaceSession(
     id: String,

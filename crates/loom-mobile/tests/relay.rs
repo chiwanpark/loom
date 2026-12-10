@@ -404,7 +404,7 @@ async fn a_phone_pairs_prompts_approves_and_catches_up() {
     let mut app = App::default();
 
     // A prompt streams its answer.
-    let session = conn.clone().create_session(None).await.unwrap();
+    let session = conn.clone().create_session(None, None).await.unwrap();
     assert_eq!(session.status, SessionStatus::Idle);
     conn.clone().open_session(session.id.clone()).await.unwrap();
     app.until(&conn, "the opened session", |app| app.last.is_some())
@@ -530,16 +530,16 @@ async fn a_phone_pairs_prompts_approves_and_catches_up() {
     assert_eq!(tasks[0].text, "ship it");
     app.until(&conn, "the task notice", |app| app.tasks.is_some())
         .await;
-    let notes = conn.clone().notes().await.unwrap();
+    let notes = conn.clone().notes(None).await.unwrap();
     let version = conn
         .clone()
-        .write_notes("remember".into(), notes.version.clone())
+        .write_notes(None, "remember".into(), notes.version.clone())
         .await
         .unwrap();
     assert_ne!(version, notes.version);
     let stale = conn
         .clone()
-        .write_notes("again".into(), notes.version)
+        .write_notes(None, "again".into(), notes.version)
         .await
         .unwrap_err();
     assert!(matches!(stale, LoomError::Api { .. }), "{stale:?}");
@@ -930,7 +930,7 @@ async fn a_phone_is_told_about_approvals_and_ended_turns() {
 
     // A tool call that waits for approval is a notification.
     let mut app = App::default();
-    let session = conn.clone().create_session(None).await.unwrap();
+    let session = conn.clone().create_session(None, None).await.unwrap();
     conn.clone().open_session(session.id.clone()).await.unwrap();
     conn.clone()
         .send_prompt(
@@ -1153,7 +1153,7 @@ async fn a_phone_sees_uncommitted_changes_and_what_a_session_changed() {
     let mut app = App::default();
 
     // The session overwrites src/lib.rs.
-    let session = conn.clone().create_session(None).await.unwrap();
+    let session = conn.clone().create_session(None, None).await.unwrap();
     conn.clone().open_session(session.id.clone()).await.unwrap();
     conn.clone()
         .send_prompt(
@@ -1177,7 +1177,7 @@ async fn a_phone_sees_uncommitted_changes_and_what_a_session_changed() {
     })
     .await;
 
-    let changes = conn.clone().git_changes().await.unwrap();
+    let changes = conn.clone().git_changes(None).await.unwrap();
     assert!(changes.repository);
     assert_eq!(changes.branch.as_deref(), Some("main"));
     let files: Vec<_> = changes
@@ -1198,7 +1198,7 @@ async fn a_phone_sees_uncommitted_changes_and_what_a_session_changed() {
 
     let diff = conn
         .clone()
-        .git_diff("src/lib.rs".into(), None)
+        .git_diff(None, "src/lib.rs".into(), None)
         .await
         .unwrap();
     assert_eq!((diff.added, diff.removed), (1, 1));
@@ -1217,7 +1217,11 @@ async fn a_phone_sees_uncommitted_changes_and_what_a_session_changed() {
             (DiffKind::Note, "\\ No newline at end of file")
         ]
     );
-    let untracked = conn.clone().git_diff("new.py".into(), None).await.unwrap();
+    let untracked = conn
+        .clone()
+        .git_diff(None, "new.py".into(), None)
+        .await
+        .unwrap();
     assert_eq!(untracked.added, 1);
     assert!(
         untracked.rows.iter().any(|r| r.kind == DiffKind::Added

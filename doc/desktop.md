@@ -27,14 +27,14 @@ To open the **About Loom** dialog, click the information button at the right of 
 | --- | --- |
 | `ctrl-shift-p` | Command palette |
 | `ctrl-,` | Client settings |
-| `ctrl-n` | New session |
+| `ctrl-n` | New session, in a dialog with the working directory |
 | `ctrl-alt-n` | New codespace |
 | `ctrl-p` | Find a session |
 | `ctrl-alt-o` | Find an agent |
 | `ctrl-shift-m` | Select the model |
 | `` ctrl-` `` | New terminal |
 | `ctrl-b` | Show or hide the Codespaces panel |
-| `ctrl-shift-b` / `ctrl-shift-n` / `ctrl-shift-t` | Codespaces panel / Notes tab of the agent / tasks of the session |
+| `ctrl-shift-b` / `ctrl-shift-n` / `ctrl-shift-t` | Codespaces panel / Notes tab / tasks of the session |
 | `enter` / `ctrl-enter` during a turn | Queue the message for the next turn / steer the running turn with it |
 | `/` at the start of the message box | Show the [slash commands](sessions.md#slash-commands). `up` / `down` select a command, `enter` runs it, `tab` adds an argument, and `escape` closes the list. |
 | `alt-left` / `alt-right` (or `ctrl-left` / `ctrl-right`) in the message box | Move the cursor to the previous / next word. Add `shift` to select. |
@@ -97,7 +97,9 @@ The status bar shows the model, the reasoning effort, the policy action, and the
 
 After the first response, the status bar also shows the context and the tokens that the session used. The context shows the tokens after the last response and the context window of the model, for example **48K / 1M**. Before the agent tells the context window, it shows only the tokens.
 
-The **+** button of a pane opens a menu with **New session**, **New terminal**, and **Notes**. The context menu of a session tab has **Rename…**, **System prompt**, and **Archive**.
+The **+** button of a pane opens a menu with **New session…**, **New terminal**, and **Notes**. The context menu of a session tab has **Rename…**, **System prompt**, and **Archive**.
+
+**New session…** opens a dialog. **Directory** is the [working directory](sessions.md#working-directory) of the session. The default is the root of the codespace. If you type a branch in **Worktree branch**, the session works in a new git worktree of the repository in the directory. See [Worktree sessions](sessions.md#worktree-sessions).
 
 Closing the tab of a session archives the session on the agent, and all clients close its tab. An empty session is deleted instead. To open an archived session again, see [Resume a session](#resume-a-session).
 
@@ -155,7 +157,7 @@ A progress view shows the steps of the start. When the codespace is ready, click
 
 The **…** button of a codespace opens its menu:
 
-- **New session** adds a session in the codespace.
+- **New session…** adds a session in the codespace, in the same dialog as above.
 - **Show start progress** opens the progress view of a codespace that starts or that failed.
 - **Update agent…** updates the agent of a running codespace to the version of the client. It is available when the agent has an earlier version. The agent restarts, its terminals end, and its sessions stay. The oracle refuses the update while a session works on a turn. See [Oracle, hosts, and agents](install.md#oracle-hosts-and-agents).
 - **Stop codespace…** stops the codespace. Its sessions and terminals end, and its files stay.
@@ -261,7 +263,7 @@ Uploads work over all connections, also through a relay. The Android app cannot 
 
 ## Changes panel
 
-The **Changes** panel shows the uncommitted changes in git. It also shows the commits that the base branch does not have, and the files that these commits change.
+The **Changes** panel shows the uncommitted changes in git of the [working directory](sessions.md#working-directory) of the session that shows. Without a session, it shows the changes of the workspace. It also shows the commits that the base branch does not have, and the files that these commits change. When the working directory is not the root, the top of the panel shows its name next to the branch.
 
 The base is the upstream branch of the current branch, for example `origin/main`. If there is no upstream branch, the panel shows no commits.
 

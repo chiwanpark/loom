@@ -17,10 +17,10 @@ pub struct SharedText {
 
 #[async_trait]
 pub trait SharedNotes: Send + Sync {
-    fn base(&self) -> SharedText;
-    fn set_base(&self, base: SharedText);
-    async fn latest(&self) -> Result<SharedText, String>;
-    async fn save(&self, text: &str, base: u64) -> Result<Option<u64>, String>;
+    fn base(&self, directory: &str) -> SharedText;
+    fn set_base(&self, directory: &str, base: SharedText);
+    async fn latest(&self, directory: &str) -> Result<SharedText, String>;
+    async fn save(&self, directory: &str, text: &str, base: u64) -> Result<Option<u64>, String>;
 }
 
 pub(crate) struct NotesSync {
@@ -43,12 +43,13 @@ pub(crate) async fn sync(
     mut cleanup: Option<CleanupInput>,
 ) -> Result<SyncOutcome, String> {
     let _held = sync.lock.lock().await;
-    let mut base = sync.shared.base();
+    let directory = notes.directory();
+    let mut base = sync.shared.base(directory);
     for _ in 0..MAX_TRIES {
         if cleanup.is_none() && notes.text() == base.text {
             return Ok(SyncOutcome::Unchanged);
         }
-        let latest = sync.shared.latest().await?;
+        let latest = sync.shared.latest(directory).await?;
         let merge = (latest.revision != base.revision && latest.text != base.text).then(|| Merge {
             base: &base.text,
             latest: &latest.text,
@@ -68,12 +69,13 @@ pub(crate) async fn sync(
         cleanup = None;
         let text = notes.text();
         if text == latest.text {
-            sync.shared.set_base(latest);
+            sync.shared.set_base(directory, latest);
             return Ok(SyncOutcome::Unchanged);
         }
-        match sync.shared.save(&text, latest.revision).await? {
+        match sync.shared.save(directory, &text, latest.revision).await? {
             Some(revision) => {
-                sync.shared.set_base(SharedText { text, revision });
+                sync.shared
+                    .set_base(directory, SharedText { text, revision });
                 return Ok(SyncOutcome::Saved);
             }
             None => base = latest,

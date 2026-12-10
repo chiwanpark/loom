@@ -246,8 +246,8 @@ pub enum CommentGuardMode {
     Block,
 }
 
-/// The notes: the knowledge about the workspace that the agent's sessions
-/// share, which the agent and the user both read and edit.
+/// The notes: the knowledge about each directory of the workspace that the
+/// sessions in it share, which the agent and the user both read and edit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct NotesToolConfig {

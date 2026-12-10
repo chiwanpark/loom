@@ -16,6 +16,7 @@ struct Shared {
     oracle: SharedText,
     refusals: usize,
     saves: Vec<(String, u64)>,
+    directories: Vec<String>,
 }
 
 #[derive(Default)]
@@ -31,6 +32,7 @@ impl FakeShared {
             oracle,
             refusals,
             saves: Vec::new(),
+            directories: Vec::new(),
         })))
     }
 
@@ -41,20 +43,21 @@ impl FakeShared {
 
 #[async_trait]
 impl SharedNotes for FakeShared {
-    fn base(&self) -> SharedText {
+    fn base(&self, _directory: &str) -> SharedText {
         self.lock().base.clone()
     }
 
-    fn set_base(&self, base: SharedText) {
+    fn set_base(&self, _directory: &str, base: SharedText) {
         self.lock().base = base;
     }
 
-    async fn latest(&self) -> Result<SharedText, String> {
+    async fn latest(&self, _directory: &str) -> Result<SharedText, String> {
         Ok(self.lock().oracle.clone())
     }
 
-    async fn save(&self, text: &str, base: u64) -> Result<Option<u64>, String> {
+    async fn save(&self, directory: &str, text: &str, base: u64) -> Result<Option<u64>, String> {
         let mut shared = self.lock();
+        shared.directories.push(directory.to_owned());
         shared.saves.push((text.to_owned(), base));
         if shared.refusals > 0 {
             shared.refusals -= 1;
@@ -133,6 +136,10 @@ async fn archiving_a_session_cleans_up_merges_and_saves_the_shared_notes() {
     .expect("the notes were not saved");
     assert_eq!(h.agent.notes(), merged);
     let state = shared.lock();
+    assert_eq!(
+        state.directories,
+        [h.agent.workspace_root().display().to_string()]
+    );
     assert_eq!(state.saves, vec![(merged.to_owned(), 2)]);
     assert_eq!(
         state.base,

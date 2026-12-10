@@ -43,10 +43,10 @@ When the policy allows a `shell`, `edit`, or `write` call, the agent first exami
 
 These calls can be harmful:
 
-- `rm`, `rmdir`, `unlink`, `shred`, `mv`, `cp`, `chmod`, `chown`, `chgrp`, `tee`, `touch`, `truncate`, `dd`, and `ln` on a path outside the workspace.
+- `rm`, `rmdir`, `unlink`, `shred`, `mv`, `cp`, `chmod`, `chown`, `chgrp`, `tee`, `touch`, `truncate`, `dd`, and `ln` on a path outside the workspace. In a codespace, the workspace is all of `/workspaces`, also when the working directory of the session is a subdirectory.
 - Output redirects (`>` and `>>`) to a path outside the workspace.
 - `find -delete`, `find -exec rm`, `xargs rm`, and `rsync --delete` on a path outside the workspace.
-- Changes to the `.env` files and to the `.git` directory at the root of the workspace. Changes to `.env.example` are not harmful.
+- Changes to the `.env` files and to the `.git` directory at the root of the workspace, and at the root of each git repository in the workspace, for example `/workspaces/app/.git`. Changes to `.env.example` are not harmful.
 - Destructive git commands: `git checkout --`, `git restore`, `git reset --hard`, `git reset --merge`, `git push --force`, `git clean -f`, `git branch -D`, `git stash drop`, and `git stash clear`. `git restore --staged` is not harmful.
 - `edit` and `write` calls on a protected path or a denied path.
 
@@ -74,7 +74,7 @@ The paths in `deny_paths` can be absolute, start with `~`, or be relative to the
 ### How the check works
 
 - The check examines each command in `&&`, `||`, `;`, `|`, and newline chains.
-- It follows `cd`, the variables that the command set before, and the environment of commands.
+- It starts in the [working directory](sessions.md#working-directory) of the session. It follows `cd`, the variables that the command set before, and the environment of commands.
 - It resolves symbolic links. This also applies to files that do not exist yet.
 - It does not examine heredoc bodies, quoted text, and shell comments.
 - If it cannot find the path of a target, such as `$(...)`, the call can be harmful.

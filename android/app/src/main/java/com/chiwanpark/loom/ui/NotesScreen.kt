@@ -61,12 +61,14 @@ class NotesState(
     version: String = "",
     maxBytes: Long = 0,
     changedOnAgent: Boolean = false,
+    directory: String = "",
 ) {
     var text by mutableStateOf(text)
     var saved by mutableStateOf(saved)
     var version by mutableStateOf(version)
     var maxBytes by mutableLongStateOf(maxBytes)
     var changedOnAgent by mutableStateOf(changedOnAgent)
+    var directory by mutableStateOf(directory)
     var saving by mutableStateOf(false)
     var reload by mutableIntStateOf(0)
     var takeTheirs = false
@@ -84,9 +86,16 @@ class NotesState(
 
     companion object {
         val Saver = listSaver<NotesState, Any?>(
-            save = { listOf(it.text, it.saved, it.version, it.maxBytes, it.changedOnAgent) },
+            save = { listOf(it.text, it.saved, it.version, it.maxBytes, it.changedOnAgent, it.directory) },
             restore = {
-                NotesState(it[0] as String?, it[1] as String, it[2] as String, it[3] as Long, it[4] as Boolean)
+                NotesState(
+                    it[0] as String?,
+                    it[1] as String,
+                    it[2] as String,
+                    it[3] as Long,
+                    it[4] as Boolean,
+                    it[5] as String,
+                )
             },
         )
     }
@@ -117,7 +126,8 @@ fun NotesActions(link: AgentLink, state: NotesState, snackbar: SnackbarHostState
             state.saving = true
             scope.attempt(snackbar) {
                 try {
-                    state.version = link.connection().writeNotes(toSave, state.version)
+                    val directory = state.directory.ifEmpty { null }
+                    state.version = link.connection().writeNotes(directory, toSave, state.version)
                     state.saved = toSave
                     state.changedOnAgent = false
                 } finally {
@@ -138,24 +148,32 @@ fun NotesActions(link: AgentLink, state: NotesState, snackbar: SnackbarHostState
 }
 
 /**
- * The agent's notes: the workspace knowledge its sessions share, in an editor
- * with line numbers like the file viewer. The user can edit them too; `state`
- * keeps an unsaved edit while another tab shows.
+ * The notes of `directory`, or of the workspace: the knowledge that the
+ * sessions in it share, in an editor with line numbers like the file viewer.
+ * The user can edit them too; `state` keeps an unsaved edit while another tab
+ * shows, and the notes do not follow `directory` until it is saved.
  */
 @Composable
-fun NotesPanel(link: AgentLink, state: NotesState, snackbar: SnackbarHostState) {
+fun NotesPanel(link: AgentLink, state: NotesState, directory: String?, snackbar: SnackbarHostState) {
     val connected = link.state == LinkState.Connected
 
-    LaunchedEffect(link, connected, state.reload) {
+    LaunchedEffect(link, connected, state.reload, directory, state.dirty) {
         if (!connected) return@LaunchedEffect
         try {
-            val notes = link.connection().notes()
-            state.maxBytes = notes.maxBytes.toLong()
             val draft = state.text
-            if (state.takeTheirs || draft == null || draft == state.saved) {
+            val asked = if (draft != null && draft != state.saved && state.directory.isNotEmpty()) {
+                state.directory
+            } else {
+                directory
+            }
+            val notes = link.connection().notes(asked)
+            state.maxBytes = notes.maxBytes.toLong()
+            val moved = notes.directory != state.directory
+            if (state.takeTheirs || draft == null || draft == state.saved || moved) {
                 state.text = notes.text
                 state.saved = notes.text
                 state.version = notes.version
+                state.directory = notes.directory
                 state.changedOnAgent = false
             } else if (notes.version != state.version) {
                 state.changedOnAgent = true
@@ -167,8 +185,8 @@ fun NotesPanel(link: AgentLink, state: NotesState, snackbar: SnackbarHostState) 
         }
     }
     LaunchedEffect(link) {
-        link.notesChanged.collect { changed ->
-            if (changed == state.version) return@collect
+        link.notesChanged.collect { (changedDirectory, changed) ->
+            if (changedDirectory != state.directory || changed == state.version) return@collect
             // Unsaved edits stay; the user picks between them and the agent's.
             if (state.text == state.saved) state.reload++ else state.changedOnAgent = true
         }
@@ -186,6 +204,7 @@ internal fun NotesContent(state: NotesState) {
     }
     Column(Modifier.fillMaxSize()) {
         val status = buildList {
+            if (state.directory.isNotEmpty()) add(state.directory)
             add(
                 if (state.maxBytes > 0) {
                     "${formatSize(state.size.toULong())} of ${formatSize(state.maxBytes.toULong())}"
@@ -247,7 +266,7 @@ private fun NotesEditor(text: String, onChange: (String) -> Unit, modifier: Modi
                     Box {
                         if (text.isEmpty()) {
                             Text(
-                                "No notes yet. All sessions of this agent share them.",
+                                "No notes yet. All sessions in this directory share them.",
                                 style = style,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

@@ -423,7 +423,7 @@ impl Tool for SkillTool {
         let args: SkillArgs = serde_json::from_value(args)
             .map_err(|err| ToolError::InvalidArguments(err.to_string()))?;
         let sources = self.sources.clone();
-        let workspace = ctx.workspace.root().to_path_buf();
+        let workspace = ctx.workspace.dir().to_path_buf();
         let max_bytes = self.max_bytes;
         let name = args.name.trim().to_owned();
         tokio::task::spawn_blocking(move || {

@@ -49,6 +49,7 @@ pub struct SystemPrompt {
 pub struct PromptInputs<'a> {
     pub system_agents_md: &'a Path,
     pub workspace_root: &'a Path,
+    pub working_dir: &'a Path,
     pub repository_dirs: &'a [PathBuf],
     pub max_bytes: usize,
     pub tools: &'a [ToolSpec],
@@ -66,19 +67,34 @@ pub struct PromptInputs<'a> {
 pub async fn build_system_prompt(inputs: &PromptInputs<'_>) -> SystemPrompt {
     let mut sections = vec![BUILTIN_INSTRUCTIONS.to_owned()];
     let mut warnings = Vec::new();
-    let workspace_md = inputs.workspace_root.join(AGENTS_MD);
-    let mut files = vec![
-        (
-            "System-wide instructions".to_owned(),
-            inputs.system_agents_md.to_path_buf(),
-        ),
-        ("Workspace instructions".to_owned(), workspace_md),
-    ];
+    let mut files = vec![(
+        "System-wide instructions".to_owned(),
+        inputs.system_agents_md.to_path_buf(),
+    )];
+    let mut directories: Vec<&Path> = inputs
+        .working_dir
+        .ancestors()
+        .take_while(|dir| dir.starts_with(inputs.workspace_root))
+        .collect();
+    if directories.is_empty() {
+        directories.push(inputs.working_dir);
+    }
+    directories.reverse();
+    files.extend(directories.into_iter().map(|dir| {
+        let label = if dir == inputs.workspace_root {
+            "Workspace instructions"
+        } else {
+            "Directory instructions"
+        };
+        (label.to_owned(), dir.join(AGENTS_MD))
+    }));
     files.extend(
         inputs
             .repository_dirs
             .iter()
-            .filter(|dir| dir.as_path() != inputs.workspace_root)
+            .filter(|dir| {
+                dir.starts_with(inputs.working_dir) && dir.as_path() != inputs.working_dir
+            })
             .map(|dir| ("Repository instructions".to_owned(), dir.join(AGENTS_MD))),
     );
     for (label, path) in files {
@@ -136,7 +152,11 @@ pub async fn build_system_prompt(inputs: &PromptInputs<'_>) -> SystemPrompt {
             sections.push(section);
         }
     }
-    sections.push(runtime_section(inputs.workspace_root, inputs.allowed_dirs));
+    sections.push(runtime_section(
+        inputs.workspace_root,
+        inputs.working_dir,
+        inputs.allowed_dirs,
+    ));
     SystemPrompt {
         text: sections.join("\n\n"),
         warnings,
@@ -209,7 +229,7 @@ async fn read_capped(path: &PathBuf, max_bytes: usize) -> std::io::Result<Option
     Ok(Some((text, truncated)))
 }
 
-fn runtime_section(workspace_root: &Path, allowed_dirs: &[PathBuf]) -> String {
+fn runtime_section(workspace_root: &Path, working_dir: &Path, allowed_dirs: &[PathBuf]) -> String {
     let allowed = if allowed_dirs.is_empty() {
         String::new()
     } else {
@@ -222,8 +242,16 @@ fn runtime_section(workspace_root: &Path, allowed_dirs: &[PathBuf]) -> String {
             dirs.join(", ")
         )
     };
+    let working = if working_dir == workspace_root {
+        String::new()
+    } else {
+        format!(
+            "\n- Working directory: {}. Commands start in it, and relative paths are relative to it.",
+            working_dir.display()
+        )
+    };
     format!(
-        "# Environment\n\n- Date: {}\n- Workspace: {}{allowed}\n- OS: {}",
+        "# Environment\n\n- Date: {}\n- Workspace: {}{working}{allowed}\n- OS: {}",
         today(),
         workspace_root.display(),
         os_description(),
@@ -300,6 +328,7 @@ mod tests {
                 build_system_prompt(&PromptInputs {
                     system_agents_md: &missing,
                     workspace_root: &dir,
+                    working_dir: &dir,
                     repository_dirs: &[],
                     max_bytes: 1024,
                     tools: &tools,
@@ -335,6 +364,7 @@ mod tests {
                 build_system_prompt(&PromptInputs {
                     system_agents_md: &missing,
                     workspace_root: &dir,
+                    working_dir: &dir,
                     repository_dirs: &[],
                     max_bytes: 1024,
                     tools: &tools,
@@ -419,6 +449,7 @@ mod tests {
         let prompt = build_system_prompt(&PromptInputs {
             system_agents_md: &system,
             workspace_root: &workspace,
+            working_dir: &workspace,
             repository_dirs: &repositories,
             max_bytes: 1024,
             tools: &tools,
@@ -459,6 +490,7 @@ mod tests {
         let inputs = |skills| PromptInputs {
             system_agents_md: &system,
             workspace_root: &workspace,
+            working_dir: &workspace,
             repository_dirs: &[],
             max_bytes: 1024,
             tools: &tools,
@@ -471,6 +503,26 @@ mod tests {
         assert!(!without.text.contains("# Skills"));
         assert!(without.warnings.is_empty());
         assert!(!without.text.contains("Allowed directories"));
+        assert!(!without.text.contains("Working directory"));
+
+        let in_api = build_system_prompt(&PromptInputs {
+            working_dir: &api,
+            repository_dirs: &repositories,
+            ..inputs(None)
+        })
+        .await;
+        let ws = in_api.text.find("WORKSPACE RULE").unwrap();
+        let repository = in_api.text.find("REPOSITORY RULE").unwrap();
+        assert!(ws < repository);
+        assert!(in_api.text.contains(&format!(
+            "# Directory instructions ({})",
+            api.join("AGENTS.md").display()
+        )));
+        assert!(
+            in_api
+                .text
+                .contains(&format!("- Working directory: {}.", api.display()))
+        );
     }
 
     #[tokio::test]
@@ -481,6 +533,7 @@ mod tests {
         let prompt = build_system_prompt(&PromptInputs {
             system_agents_md: &dir.path().join("missing.md"),
             workspace_root: dir.path(),
+            working_dir: dir.path(),
             repository_dirs: &[],
             max_bytes: 7,
             tools: &tools,

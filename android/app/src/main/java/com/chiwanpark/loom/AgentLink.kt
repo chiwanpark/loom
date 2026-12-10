@@ -242,15 +242,18 @@ class AgentLink(
 
     private val noticeFlow = MutableSharedFlow<AppNotice>(extraBufferCapacity = 16)
     private val tasksFlow = MutableSharedFlow<Pair<String, List<TaskItem>>>(extraBufferCapacity = 16)
-    private val notesFlow = MutableSharedFlow<String>(extraBufferCapacity = 16)
+    private val notesFlow = MutableSharedFlow<Pair<String, String>>(extraBufferCapacity = 16)
 
     val notices: SharedFlow<AppNotice> get() = noticeFlow
 
     /** Task lists as the agent or another client changed them, by session. */
     val tasksChanged: SharedFlow<Pair<String, List<TaskItem>>> get() = tasksFlow
 
-    /** The versions of the agent's notes as they change. */
-    val notesChanged: SharedFlow<String> get() = notesFlow
+    /** The directories and the new versions of their notes as they change. */
+    val notesChanged: SharedFlow<Pair<String, String>> get() = notesFlow
+
+    fun sessionDirectory(session: String?): String? =
+        session?.let { id -> sessions.firstOrNull { it.id == id } }?.directory?.ifEmpty { null }
 
     fun start() {
         if (job?.isActive == true) return
@@ -497,7 +500,7 @@ class AgentLink(
                     is AgentUpdate.Sessions -> sessions = update.sessions
                     is AgentUpdate.Conversation ->
                         conversations[update.update.session]?.apply(update.update)
-                    is AgentUpdate.NotesChanged -> notesFlow.tryEmit(update.version)
+                    is AgentUpdate.NotesChanged -> notesFlow.tryEmit(update.directory to update.version)
                     is AgentUpdate.TasksChanged -> tasksFlow.tryEmit(update.session to update.tasks)
                     is AgentUpdate.Terminals -> agentTerminals = update.terminals
                     is AgentUpdate.Jobs -> jobs = update.jobs

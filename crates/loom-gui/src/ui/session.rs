@@ -393,8 +393,19 @@ impl SessionView {
                 let title = self.title(cx);
                 open_rename(connection, session, title, window, cx);
             }
-            Invocation::New => {
+            Invocation::New(None) => {
                 window.dispatch_action(Box::new(crate::ui::workspace::NewSession), cx)
+            }
+            Invocation::New(Some(directory)) => window.dispatch_action(
+                Box::new(crate::ui::workspace::NewSessionIn { directory }),
+                cx,
+            ),
+            Invocation::Cd(Some(directory)) => {
+                change_directory(connection, session, directory, window, cx)
+            }
+            Invocation::Cd(None) => {
+                let current = self.conversation.read(cx).info.directory.clone();
+                open_change_directory(connection, session, current, window, cx);
             }
             Invocation::Resume => {
                 window.dispatch_action(Box::new(crate::ui::workspace::ResumeSession), cx)
@@ -807,6 +818,63 @@ pub fn open_rename(
         window,
         cx,
     );
+}
+
+fn open_change_directory(
+    connection: Entity<AgentConnection>,
+    session: SessionId,
+    current: String,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    dialogs::open_form(
+        "Change the working directory",
+        Some(
+            "The session works in this directory from its next turn. Give an absolute path, or a \
+             path relative to the workspace."
+                .into(),
+        ),
+        vec![dialogs::FormField::new("Directory", "/workspaces").value(current)],
+        "Change",
+        move |values, window, cx| {
+            let directory = values.into_iter().next().unwrap_or_default();
+            if !directory.is_empty() {
+                change_directory(connection.clone(), session.clone(), directory, window, cx);
+            }
+        },
+        window,
+        cx,
+    );
+}
+
+fn change_directory(
+    connection: Entity<AgentConnection>,
+    session: SessionId,
+    directory: String,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let task = connection
+        .read(cx)
+        .set_session_directory(session, directory);
+    window
+        .spawn(cx, async move |cx: &mut AsyncWindowContext| {
+            let result = task.await;
+            let _ = cx.update(|window, cx| match result {
+                Some(Ok(info)) => {
+                    let directory = info.directory.clone();
+                    connection.update(cx, |conn, cx| conn.update_session_info(info, cx));
+                    notify::info(window, cx, format!("The session works in {directory} now."));
+                }
+                Some(Err(err)) => notify::error(
+                    window,
+                    cx,
+                    format!("Could not change the working directory: {err}"),
+                ),
+                None => {}
+            });
+        })
+        .detach();
 }
 
 type ApplySetting<T> = fn(&mut AgentConnection, SessionId, T, &mut Context<AgentConnection>);

@@ -6,18 +6,19 @@ use std::time::Duration;
 use loom_config::{AgentConfig, Dirs};
 use loom_llm::{Auth, CredentialStore, HttpClient, LlmProvider, ModelRef, http_client};
 use loom_proto::{
-    ArchivedLocation, ArchivedSessionInfo, ConfigReload, FileVersion, SessionEvent, SessionId,
-    SessionInfo, Task,
+    ArchivedLocation, ArchivedSessionInfo, ConfigReload, FileVersion, NewWorktree, SessionEvent,
+    SessionId, SessionInfo, Task,
 };
 use loom_tools::Workspace;
 use loom_tools::jobs::Jobs;
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
+use crate::directories;
 use crate::environment::{EnvSnapshot, Environment};
 use crate::error::{CoreError, Result};
 use crate::metrics::Metrics;
-use crate::notes::{AgentNotes, merge_session_notes};
+use crate::notes::{NotesBook, merge_session_notes};
 use crate::notes_cleanup;
 use crate::observer::{Observers, SessionObserver};
 use crate::runtime::{Runtime, RuntimeCell};
@@ -40,6 +41,7 @@ pub enum AgentNotice {
     SessionUpdated(Box<SessionInfo>),
     SessionRemoved(SessionId),
     NotesChanged {
+        directory: String,
         version: FileVersion,
     },
     TasksChanged {
@@ -69,6 +71,7 @@ pub struct AgentOptions {
     pub config_loader: Option<ConfigLoader>,
     pub repository_dirs: Vec<PathBuf>,
     pub shared_notes: Option<Arc<dyn SharedNotes>>,
+    pub legacy_notes_directory: Option<PathBuf>,
 }
 
 pub type ConfigLoader = Arc<
@@ -97,6 +100,7 @@ impl AgentOptions {
             config_loader: None,
             repository_dirs: Vec::new(),
             shared_notes: None,
+            legacy_notes_directory: None,
         }
     }
 }
@@ -113,7 +117,7 @@ struct Inner {
     sessions: Mutex<BTreeMap<SessionId, Session>>,
     notices: broadcast::Sender<AgentNotice>,
     store: Option<EventStore>,
-    notes: Arc<AgentNotes>,
+    notes: Arc<NotesBook>,
     notes_sync: Option<Arc<NotesSync>>,
     metrics: Arc<Metrics>,
     observer: Arc<dyn SessionObserver>,
@@ -244,27 +248,39 @@ impl Agent {
         };
         let jobs = open_jobs(options.persist, &data, workspace.root())?;
         let runtime = RuntimeCell::new(runtime);
-        let notes = match stored.notes {
-            Some(notes) => notes,
-            None => {
-                // A store from before the agent's notes: they start from the
-                // sessions' own notes.
-                let titled: Vec<(String, &str)> = stored
-                    .sessions
-                    .iter()
-                    .map(|session| (session_title(session), session.notes.as_str()))
-                    .collect();
-                let merged = merge_session_notes(
-                    titled.iter().map(|(title, notes)| (title.as_str(), *notes)),
-                );
-                if let Some(store) = &store {
-                    store.save_agent_notes(&merged);
+        let mut texts = stored.directory_notes;
+        if texts.is_empty() {
+            // A store from before the notes of each directory: they start
+            // from the agent's notes, or from the sessions' own notes.
+            let legacy = match stored.notes {
+                Some(notes) => notes,
+                None => {
+                    let titled: Vec<(String, &str)> = stored
+                        .sessions
+                        .iter()
+                        .map(|session| (session_title(session), session.notes.as_str()))
+                        .collect();
+                    merge_session_notes(
+                        titled.iter().map(|(title, notes)| (title.as_str(), *notes)),
+                    )
                 }
-                merged
+            };
+            if !legacy.is_empty() {
+                let directory = options
+                    .legacy_notes_directory
+                    .as_deref()
+                    .filter(|dir| dir.starts_with(workspace.root()))
+                    .unwrap_or(workspace.root())
+                    .display()
+                    .to_string();
+                if let Some(store) = &store {
+                    store.save_directory_notes(&directory, &legacy);
+                }
+                texts.insert(directory, legacy);
             }
-        };
-        let notes = Arc::new(AgentNotes::new(
-            notes,
+        }
+        let notes = Arc::new(NotesBook::new(
+            texts,
             store.clone(),
             Some(notices.clone()),
             runtime.clone(),
@@ -458,13 +474,74 @@ impl Agent {
     }
 
     pub fn create_session(&self, model: Option<&str>) -> Result<Session> {
+        self.create_session_at(model, self.workspace_root().to_path_buf())
+    }
+
+    pub async fn create_session_in(
+        &self,
+        model: Option<&str>,
+        directory: Option<&str>,
+        worktree: Option<NewWorktree>,
+    ) -> Result<Session> {
+        let root = self.workspace_root();
+        let directory = directories::resolve(root, directory.unwrap_or_default())?;
+        let directory = match worktree {
+            Some(worktree) => {
+                directories::add_worktree(
+                    root,
+                    &directory,
+                    &worktree.branch,
+                    worktree.base.as_deref(),
+                )
+                .await?
+            }
+            None => self
+                .inner
+                .workspace
+                .with_dir(&directory)
+                .map_err(|err| CoreError::BadDirectory(err.to_string()))?
+                .dir()
+                .to_path_buf(),
+        };
+        self.create_session_at(model, directory)
+    }
+
+    fn create_session_at(&self, model: Option<&str>, directory: PathBuf) -> Result<Session> {
         let runtime = self.inner.runtime.current();
         let model = new_session_model(&runtime, model)?;
-        let session = Session::new(self.session_params(model));
+        let session = Session::new(self.session_params(model), directory);
         self.insert(session.clone());
         self.inner.observer.session_created(session.id());
         self.notify(AgentNotice::SessionUpdated(Box::new(session.info())));
         Ok(session)
+    }
+
+    pub fn set_session_directory(&self, id: &SessionId, directory: &str) -> Result<SessionInfo> {
+        let session = self.session(id)?;
+        let directory = directories::resolve(self.workspace_root(), directory)?;
+        session.set_directory(&directory)?;
+        let info = session.info();
+        self.notify(AgentNotice::SessionUpdated(Box::new(info.clone())));
+        Ok(info)
+    }
+
+    fn remove_unused_worktree(&self, directory: PathBuf) {
+        let root = self.workspace_root().to_path_buf();
+        if !directories::is_worktree(&root, &directory)
+            || self.sessions().iter().any(|s| s.directory() == directory)
+        {
+            return;
+        }
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        handle.spawn(async move {
+            match directories::remove_worktree(&root, &directory).await {
+                Ok(true) => tracing::info!(directory = %directory.display(), "removed the worktree of a deleted session"),
+                Ok(false) => tracing::info!(directory = %directory.display(), "kept the worktree of a deleted session: it has changes"),
+                Err(err) => tracing::warn!(error = %err, "cannot remove the worktree of a deleted session"),
+            }
+        });
     }
 
     pub fn delete_session(&self, id: &SessionId) -> Result<()> {
@@ -482,6 +559,7 @@ impl Agent {
             store.delete_session(id);
         }
         self.notify(AgentNotice::SessionRemoved(id.clone()));
+        self.remove_unused_worktree(session.directory());
         Ok(())
     }
 
@@ -513,15 +591,11 @@ impl Agent {
         let Some(input) = session.take_notes_cleanup() else {
             return;
         };
+        let notes = session.notes();
         let Some(sync) = self.inner.notes_sync.clone() else {
-            handle.spawn(notes_cleanup::run(
-                self.inner.notes.clone(),
-                self.inner.runtime.clone(),
-                input,
-            ));
+            handle.spawn(notes_cleanup::run(notes, self.inner.runtime.clone(), input));
             return;
         };
-        let notes = self.inner.notes.clone();
         let runtime = self.inner.runtime.clone();
         handle.spawn(async move {
             let model = Some(input.model.clone());
@@ -544,10 +618,21 @@ impl Agent {
                 let runtime = self.inner.runtime.current();
                 new_session_model(&runtime, None).ok().flatten()
             });
-        let result =
-            shared_notes::sync(sync, &self.inner.notes, &self.inner.runtime, model, None).await;
-        log_sync(&result);
-        result
+        let mut outcome = SyncOutcome::Unchanged;
+        for notes in self.inner.notes.all() {
+            let result =
+                shared_notes::sync(sync, &notes, &self.inner.runtime, model.clone(), None).await;
+            log_sync(&result);
+            match result? {
+                SyncOutcome::Unchanged => {}
+                SyncOutcome::Saved if outcome == SyncOutcome::Unchanged => {
+                    outcome = SyncOutcome::Saved
+                }
+                SyncOutcome::Saved => {}
+                SyncOutcome::Refused => outcome = SyncOutcome::Refused,
+            }
+        }
+        Ok(outcome)
     }
 
     pub fn archived_sessions(&self) -> Vec<ArchivedSessionInfo> {
@@ -582,6 +667,11 @@ impl Agent {
             stored.id = SessionId(uuid::Uuid::new_v4().to_string());
         }
         stored.state.archived = false;
+        if let Some(directory) = &stored.state.directory
+            && (!directory.starts_with(self.workspace_root()) || !directory.is_dir())
+        {
+            stored.state.directory = None;
+        }
         if let Some(store) = &self.inner.store {
             store.save_session(&stored.id, stored.created_at, &stored.state);
             for event in &stored.events {
@@ -605,28 +695,62 @@ impl Agent {
         Ok(info)
     }
 
-    /// The agent's notes, which its sessions share.
+    /// The directory whose notes the sessions in `directory`, absolute or
+    /// relative to the workspace, share: a worktree shares the notes of its
+    /// repository.
+    pub fn notes_directory(&self, directory: Option<&str>) -> Result<String> {
+        let root = self.workspace_root();
+        let directory = directories::resolve(root, directory.unwrap_or_default())?;
+        Ok(directories::notes_key(root, &directory))
+    }
+
     pub fn notes(&self) -> String {
-        self.inner.notes.text()
+        self.inner
+            .notes
+            .get(&self.workspace_root().display().to_string())
+            .text()
+    }
+
+    pub fn set_notes(&self, text: String) -> Result<()> {
+        self.set_notes_in(None, text)
+    }
+
+    pub fn notes_in(&self, directory: Option<&str>) -> Result<String> {
+        Ok(self
+            .inner
+            .notes
+            .get(&self.notes_directory(directory)?)
+            .text())
     }
 
     /// The notes with their version and size limit, for clients.
-    pub fn notes_content(&self) -> loom_proto::NotesContent {
-        self.inner.notes.content()
+    pub fn notes_content(&self, directory: Option<&str>) -> Result<loom_proto::NotesContent> {
+        Ok(self
+            .inner
+            .notes
+            .get(&self.notes_directory(directory)?)
+            .content())
     }
 
     /// Replaces the notes for the user, so a session's agent has to read
     /// them again before replacing all of them. Refused when the text is
     /// over `tools.notes.max_bytes`.
-    pub fn set_notes(&self, text: String) -> Result<()> {
-        self.inner.notes.set(text, None).map(drop)
+    pub fn set_notes_in(&self, directory: Option<&str>, text: String) -> Result<()> {
+        let directory = self.notes_directory(directory)?;
+        self.inner.notes.get(&directory).set(text, None).map(drop)
     }
 
     /// Like [`Agent::set_notes`], but fails with [`CoreError::NotesChanged`]
     /// unless the notes still have the `expected` version; returns the new
     /// version.
-    pub fn write_notes(&self, text: String, expected: FileVersion) -> Result<FileVersion> {
-        self.inner.notes.set(text, Some(expected))
+    pub fn write_notes(
+        &self,
+        directory: Option<&str>,
+        text: String,
+        expected: FileVersion,
+    ) -> Result<FileVersion> {
+        let directory = self.notes_directory(directory)?;
+        self.inner.notes.get(&directory).set(text, Some(expected))
     }
 
     pub fn session(&self, id: &SessionId) -> Result<Session> {

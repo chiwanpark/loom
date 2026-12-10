@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc as std_mpsc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -40,9 +40,15 @@ CREATE TABLE IF NOT EXISTS notes (
     text TEXT NOT NULL,
     updated_at INTEGER NOT NULL
 );
--- The agent's notes, which its sessions share: one row once written.
+-- The agent's notes from before the notes of each directory; only read.
 CREATE TABLE IF NOT EXISTS agent_notes (
     id INTEGER PRIMARY KEY CHECK (id = 1),
+    text TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+-- The notes of each directory, which the sessions in it share.
+CREATE TABLE IF NOT EXISTS directory_notes (
+    directory TEXT PRIMARY KEY,
     text TEXT NOT NULL,
     updated_at INTEGER NOT NULL
 );
@@ -86,6 +92,8 @@ pub struct SessionState {
     pub comment_guard: bool,
     #[serde(default)]
     pub wrote_notes: bool,
+    #[serde(default)]
+    pub directory: Option<PathBuf>,
 }
 
 /// The model and reasoning effort a request was sent with.
@@ -113,13 +121,17 @@ pub struct StoredSession {
 #[derive(Debug, Clone, Default)]
 pub struct Stored {
     pub sessions: Vec<StoredSession>,
-    /// The agent's notes; `None` when they were never written, as in a store
-    /// from before the agent had notes of its own.
+    /// The agent's notes from before the notes of each directory; `None`
+    /// when they were never written.
     pub notes: Option<String>,
+    pub directory_notes: BTreeMap<String, String>,
 }
 
 enum Op {
-    AgentNotes(String),
+    DirectoryNotes {
+        directory: String,
+        text: String,
+    },
     Event {
         session: SessionId,
         seq: u64,
@@ -224,6 +236,12 @@ impl EventStore {
                 row.get::<_, String>(0)
             })
             .optional()?;
+        let directory_notes = conn
+            .prepare("SELECT directory, text FROM directory_notes")?
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<BTreeMap<String, String>>>()?;
         let (tx, rx) = std_mpsc::channel();
         let thread_path = path.to_path_buf();
         std::thread::Builder::new()
@@ -238,7 +256,11 @@ impl EventStore {
                 tx,
                 path: path.to_path_buf(),
             },
-            Stored { sessions, notes },
+            Stored {
+                sessions,
+                notes,
+                directory_notes,
+            },
         ))
     }
 
@@ -301,9 +323,12 @@ impl EventStore {
         });
     }
 
-    /// Replaces the agent's notes.
-    pub fn save_agent_notes(&self, text: &str) {
-        let _ = self.tx.send(Op::AgentNotes(text.to_owned()));
+    /// Replaces the notes of a directory.
+    pub fn save_directory_notes(&self, directory: &str, text: &str) {
+        let _ = self.tx.send(Op::DirectoryNotes {
+            directory: directory.to_owned(),
+            text: text.to_owned(),
+        });
     }
 
     /// Replaces the session's task list.
@@ -413,11 +438,11 @@ fn apply(
             if deleted.contains(&session) => {}
         #[cfg(test)]
         Op::Notes { session, .. } if deleted.contains(&session) => {}
-        Op::AgentNotes(text) => {
+        Op::DirectoryNotes { directory, text } => {
             conn.execute(
-                "INSERT INTO agent_notes (id, text, updated_at) VALUES (1, ?1, ?2)
-                 ON CONFLICT(id) DO UPDATE SET text = excluded.text, updated_at = excluded.updated_at",
-                params![text, now_unix() as i64],
+                "INSERT INTO directory_notes (directory, text, updated_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(directory) DO UPDATE SET text = excluded.text, updated_at = excluded.updated_at",
+                params![directory, text, now_unix() as i64],
             )?;
         }
         Op::Event { session, seq, data } => {

@@ -41,7 +41,7 @@ The prebuilt binaries of the oracle, `loom-host`, and the agent are on the [rele
 4. In the oracle settings of the client, add a model account, a preset, and an environment on the host. In the startup script of the environment, clone your repositories.
 5. Click **+** in the header of the Codespaces panel, select the environment, and type a name to start a codespace with a first message.
 
-Loom no longer has local agents, agents over SSH, `loom-relay`, or sessions in a git worktree. Each session runs in a codespace.
+Loom no longer has local agents, agents over SSH, or `loom-relay`. Each session runs in a codespace. A session can work in a git worktree in the codespace. See [Worktree sessions](doc/sessions.md#worktree-sessions).
 
 ## Documentation
 

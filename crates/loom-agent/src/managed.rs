@@ -6,7 +6,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
-use loom_agent_core::{SharedNotes, SharedText};
+use loom_agent_core::SharedNotes;
+use loom_client::oracle_proto::SharedNotes as OracleText;
 use loom_client::oracle_proto::{
     AgentAddress, Bootstrap, Bundle, DeviceKey, Event, GitSetup, PresetBundle, WORKSPACES_ROOT,
 };
@@ -23,7 +24,7 @@ use crate::codespace_agent::{
     report_activity, report_sessions, start_first_message, write_preset,
 };
 use crate::codespace_git::{GitPaths, apply, serve_credentials};
-use crate::codespace_notes::{OracleNotes, save_for_oracle};
+use crate::codespace_notes::{OracleNotes, local_directory, save_for_oracle};
 use crate::codespace_repos::{CodespaceRepositories, repository_paths};
 use crate::codespace_setup::{
     STARTUP_TIMEOUT, SetupProgress, StartupContext, plan_startup, run_startup,
@@ -214,7 +215,7 @@ struct Link {
     preset: Option<String>,
     environment: String,
     agent_setup: PresetBundle,
-    shared: Option<(Arc<OracleNotes>, SharedText)>,
+    shared: Option<(Arc<OracleNotes>, BTreeMap<String, OracleText>)>,
     codespace: String,
     wake: Arc<Notify>,
 }
@@ -290,7 +291,7 @@ impl Link {
         self.address.instance = Some(started.instance.0.clone());
         let agent = started.agent.clone();
         if let Some((shared, latest)) = self.shared.take() {
-            shared.start(&agent, latest);
+            shared.start(&agent, &latest);
         }
         if let Some(mut relay) = started.relay
             && relay
@@ -367,7 +368,7 @@ impl SetupProgress for OracleProgress<'_> {
     }
 }
 
-fn notes_directory(root: &Path, repositories: &[PathBuf]) -> String {
+fn legacy_notes_directory(root: &Path, repositories: &[PathBuf]) -> String {
     let [one] = repositories else {
         return WORKSPACES_ROOT.to_owned();
     };
@@ -497,19 +498,18 @@ pub async fn serve_managed(options: ManagedOptions) -> anyhow::Result<i32> {
     );
     let (setup, setup_watch) = watch::channel(bundle.git.clone());
     let repository_dirs = repository_paths(&root);
-    let notes_directory = notes_directory(&root, &repository_dirs);
-    let latest = bundle
-        .notes
-        .get(&notes_directory)
-        .map(|notes| SharedText {
-            text: notes.text.clone(),
-            revision: notes.revision,
-        })
-        .unwrap_or_default();
+    let legacy_notes = legacy_notes_directory(&root, &repository_dirs);
+    let canonical_root = root.canonicalize().unwrap_or_else(|_| root.clone());
     let shared = Some((
-        OracleNotes::load(client_watch.clone(), &data_dir, &notes_directory),
-        latest,
+        OracleNotes::load(
+            client_watch.clone(),
+            &canonical_root,
+            &data_dir,
+            &legacy_notes,
+        ),
+        bundle.notes.clone(),
     ));
+    let legacy_notes_directory = local_directory(&canonical_root, &legacy_notes);
     let repositories =
         CodespaceRepositories::new(root.clone(), setup_watch, client_watch, &git.dir)?;
     let (ready, started) = oneshot::channel();
@@ -543,6 +543,7 @@ pub async fn serve_managed(options: ManagedOptions) -> anyhow::Result<i32> {
         config_loader: Some(loader),
         repository_dirs,
         shared_notes,
+        legacy_notes_directory,
     })
     .await;
     task.abort();
@@ -629,19 +630,22 @@ mod tests {
     #[test]
     fn the_notes_belong_to_the_only_repository_or_to_the_workspaces() {
         let root = Path::new("/tmp/root");
-        assert_eq!(notes_directory(root, &[]), "/workspaces");
+        assert_eq!(legacy_notes_directory(root, &[]), "/workspaces");
         assert_eq!(
-            notes_directory(root, &[root.join("server")]),
+            legacy_notes_directory(root, &[root.join("server")]),
             "/workspaces/server"
         );
         assert_eq!(
-            notes_directory(root, &[root.join("acme/lib")]),
+            legacy_notes_directory(root, &[root.join("acme/lib")]),
             "/workspaces/acme/lib"
         );
         assert_eq!(
-            notes_directory(root, &[root.join("a"), root.join("b")]),
+            legacy_notes_directory(root, &[root.join("a"), root.join("b")]),
             "/workspaces"
         );
-        assert_eq!(notes_directory(root, &[root.to_path_buf()]), "/workspaces");
+        assert_eq!(
+            legacy_notes_directory(root, &[root.to_path_buf()]),
+            "/workspaces"
+        );
     }
 }

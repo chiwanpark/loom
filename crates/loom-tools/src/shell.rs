@@ -122,7 +122,7 @@ impl ShellTool {
             command: command.to_string(),
             program,
             args,
-            cwd: ctx.workspace.root().to_path_buf(),
+            cwd: ctx.workspace.dir().to_path_buf(),
             env: ctx.env.as_ref().map(|env| env.vars.clone()),
             redactor: ctx
                 .env
@@ -325,7 +325,7 @@ impl Tool for ShellTool {
         }
         let mut child = command
             .args(&argv)
-            .current_dir(ctx.workspace.root())
+            .current_dir(ctx.workspace.dir())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -444,7 +444,7 @@ impl ShellTool {
                 .into_iter()
                 .map(|a| a.to_string_lossy().into_owned())
                 .collect(),
-            cwd: ctx.workspace.root().to_path_buf(),
+            cwd: ctx.workspace.dir().to_path_buf(),
             clear_env: ctx.env.is_some(),
             env,
             cols: PTY_COLS,
