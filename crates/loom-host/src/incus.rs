@@ -204,6 +204,19 @@ fn incus_error(err: IncusError) -> anyhow::Error {
     anyhow::anyhow!("{}", err.message())
 }
 
+fn sentence(text: &str) -> String {
+    let text = text.trim();
+    let mut chars = text.chars();
+    let mut out: String = match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => return String::new(),
+    };
+    if !out.ends_with(['.', '!', '?']) {
+        out.push('.');
+    }
+    out
+}
+
 pub fn stdio_exec() -> Exec {
     Exec {
         command: vec![AGENT_PATH.into(), "stdio".into(), "--managed".into()],
@@ -686,26 +699,26 @@ impl IncusDriver {
                 .collect();
             if !missing.is_empty() {
                 let fix = if self.incus.is_local() {
-                    "run `loom-host setup`"
+                    "Run `loom-host setup`."
                 } else {
-                    "`loom-host setup` shows the command for the Incus administrator"
+                    "`loom-host setup` shows the command for the Incus administrator."
                 };
-                problems.push(format!("the project lacks {}; {fix}", missing.join(", ")));
+                problems.push(format!("The project lacks {}. {fix}", missing.join(", ")));
             }
             if config.get("features.storage.volumes").map(String::as_str) != Some("true") {
-                problems.push("set features.storage.volumes=true for this project".to_owned());
+                problems.push("Set features.storage.volumes=true for this project.".to_owned());
             }
         }
         if let Some(user) = self.rules.host_user {
             if self.incus.is_local() {
                 for (file, id) in [("/etc/subuid", user.uid), ("/etc/subgid", user.gid)] {
                     if !subordinate_entry(file, id) {
-                        problems.push(format!("add root:{id}:1 to {file}, then restart Incus"));
+                        problems.push(format!("Add root:{id}:1 to {file}, then restart Incus."));
                     }
                 }
             } else {
                 notes.push(format!(
-                    "cannot check the Incus host; it needs root:{}:1 in /etc/subuid and root:{}:1 in /etc/subgid",
+                    "Cannot check the Incus host. It needs root:{}:1 in /etc/subuid and root:{}:1 in /etc/subgid.",
                     user.uid, user.gid
                 ));
             }
@@ -715,19 +728,19 @@ impl IncusDriver {
                 if let Err(err) =
                     crate::volumes::host_directory(&self.rules, &directory.to_string_lossy())
                 {
-                    problems.push(err);
+                    problems.push(sentence(&err));
                 }
             }
         } else if !self.rules.directories.is_empty() {
             notes.push(
-                "cannot see the host directories; Incus allows only the paths in restricted.devices.disk.paths".to_owned(),
+                "Cannot see the host directories. Incus allows only the paths in restricted.devices.disk.paths.".to_owned(),
             );
         }
         if !self.rules.directories.is_empty() && self.rules.host_user.is_none() {
-            problems.push("set rules.host_user to mount host directories".to_owned());
+            problems.push("Set rules.host_user to mount host directories.".to_owned());
         }
         if !initial_owner {
-            notes.push("Incus does not advertise storage_initial_owner; update Incus to use custom volumes".to_owned());
+            notes.push("Incus does not advertise storage_initial_owner. Update Incus to use custom volumes.".to_owned());
         }
         match pool.map(|pool| pool.driver.as_str()) {
             Some("dir") => {
@@ -735,32 +748,29 @@ impl IncusDriver {
                     .filter(|_| self.incus.is_local())
                     .and_then(local_project_quotas);
                 notes.push(match quotas {
-                    Some(true) => "project quotas detected on the dir pool filesystem",
-                    Some(false) => "no project quotas detected on the dir pool filesystem; size limits may not apply",
-                    None => "cannot check project quotas of the dir pool; size limits require project quotas",
+                    Some(true) => "The file system of the dir pool has project quotas.",
+                    Some(false) => "The file system of the dir pool has no project quotas. Size limits may not apply.",
+                    None => "Cannot check project quotas of the dir pool. Size limits need project quotas.",
                 }.to_owned());
             }
             Some("zfs" | "btrfs" | "lvm") => {
-                notes.push("the pool supports volume size limits".to_owned())
+                notes.push("The pool supports volume size limits.".to_owned())
             }
             None => {}
-            Some(other) => notes.push(format!("the {other} pool may not limit sizes")),
+            Some(other) => notes.push(format!("The {other} pool may not limit sizes.")),
         }
         if problems.is_empty() {
-            let mut detail = if self.rules.directories.is_empty() {
-                "Incus volumes".to_owned()
+            let summary = if self.rules.directories.is_empty() {
+                "Incus volumes"
             } else {
-                format!(
-                    "Incus volumes and host directories ({} roots)",
-                    self.rules.directories.len()
-                )
+                "Incus volumes and host directories"
             };
-            for note in notes {
-                detail.push_str(&format!("; {note}"));
-            }
-            CheckItem::new("volumes", CheckStatus::Ok, detail)
+            CheckItem::new("volumes", CheckStatus::Ok, summary).notes(notes)
         } else {
-            CheckItem::new("volumes", CheckStatus::Failed, problems.join("; "))
+            let first = problems.remove(0);
+            CheckItem::new("volumes", CheckStatus::Failed, first.trim_end_matches('.'))
+                .notes(problems)
+                .notes(notes)
         }
     }
 
@@ -772,25 +782,38 @@ impl IncusDriver {
                 return CheckItem::new(
                     "network",
                     CheckStatus::Failed,
-                    format!("{}: {}", self.network, err.message()),
-                );
+                    format!("Cannot read the network {}", self.network),
+                )
+                .note(format!("Incus: {}", sentence(&err.message())));
             }
         };
-        let mut detail = format!("{} ({})", network.name, network.kind);
+        let mut summary = format!("{} ({})", network.name, network.kind);
         if rules.isolate && network.kind != "bridge" {
             return CheckItem::new(
                 "network",
                 CheckStatus::Failed,
-                format!(
-                    "{detail}: the isolation of codespaces needs a bridge network; set rules.network.isolate: false"
-                ),
-            );
+                "The isolation of codespaces needs a bridge network",
+            )
+            .note(format!(
+                "{summary} is not a bridge. Set rules.network.isolate: false."
+            ));
         }
-        detail.push_str(if rules.isolate {
-            "; codespaces cannot reach each other or use other addresses"
+        let mut notes = vec![if rules.isolate {
+            "Codespaces cannot reach each other or use other addresses.".to_owned()
         } else {
-            "; codespaces are not isolated from each other"
-        });
+            "Codespaces are not isolated from each other.".to_owned()
+        }];
+        if rules.isolate {
+            summary.push_str(", isolated");
+        }
+        if !rules.acls.is_empty() {
+            notes.push(format!(
+                "ACLs {}: default egress {}, ingress {}.",
+                rules.acls.join(", "),
+                rules.default_egress.as_str(),
+                rules.default_ingress.as_str()
+            ));
+        }
         let mut status = CheckStatus::Ok;
         let mut problems = Vec::new();
         for acl in &rules.acls {
@@ -798,31 +821,26 @@ impl IncusDriver {
                 Ok(Some(_)) => {}
                 Ok(None) => {
                     status = CheckStatus::Failed;
-                    problems.push(format!("the network ACL {acl} does not exist"));
+                    problems.push(format!("The network ACL {acl} does not exist"));
                 }
                 Err(err) => {
                     if status == CheckStatus::Ok {
                         status = CheckStatus::Warning;
                     }
-                    problems.push(format!(
-                        "cannot read the network ACL {acl}: {}",
-                        err.message()
-                    ));
+                    problems.push(format!("Cannot read the network ACL {acl}"));
+                    notes.push(format!("Incus: {}", sentence(&err.message())));
                 }
             }
         }
-        if !rules.acls.is_empty() {
-            detail.push_str(&format!(
-                "; ACLs {} (default egress {}, ingress {})",
-                rules.acls.join(", "),
-                rules.default_egress.as_str(),
-                rules.default_ingress.as_str()
-            ));
+        if !problems.is_empty() {
+            let first = problems.remove(0);
+            notes.insert(0, format!("{summary}."));
+            for problem in problems.into_iter().rev() {
+                notes.insert(0, format!("{problem}."));
+            }
+            summary = first;
         }
-        for problem in problems {
-            detail.push_str(&format!("; {problem}"));
-        }
-        CheckItem::new("network", status, detail)
+        CheckItem::new("network", status, summary).notes(notes)
     }
 
     async fn check_docker(&self, items: &mut Vec<CheckItem>) {
@@ -838,16 +856,18 @@ impl IncusDriver {
                 })
                 .max(),
             Err(err) => {
-                items.push(CheckItem::new("docker", CheckStatus::Failed, err.message()));
+                items.push(
+                    CheckItem::new("docker", CheckStatus::Failed, "Cannot list the images")
+                        .note(format!("Incus: {}", sentence(&err.message()))),
+                );
                 return;
             }
         };
         let Some((_, alias)) = image else {
-            items.push(CheckItem::new(
-                "docker",
-                CheckStatus::Warning,
-                "there is no codespace image yet; the first codespace builds it",
-            ));
+            items.push(
+                CheckItem::new("docker", CheckStatus::Warning, "No codespace image yet")
+                    .note("The first codespace builds it."),
+            );
             return;
         };
         let mut bytes = [0u8; 4];
@@ -896,16 +916,19 @@ impl IncusDriver {
             tracing::warn!(error = %format!("{err:#}"), "cannot delete the check instance");
         }
         match result {
-            Ok(detail) => items.push(CheckItem::new(
-                "docker",
-                CheckStatus::Ok,
-                format!("{detail} in {alias}"),
-            )),
-            Err(err) => items.push(CheckItem::new(
-                "docker",
-                CheckStatus::Failed,
-                format!("{err:#}"),
-            )),
+            Ok(detail) => items.push(
+                CheckItem::new("docker", CheckStatus::Ok, format!("Docker {detail}"))
+                    .note(format!("Image {alias}.")),
+            ),
+            Err(err) => items.push(
+                CheckItem::new(
+                    "docker",
+                    CheckStatus::Failed,
+                    "Docker does not work in the codespace image",
+                )
+                .note(sentence(&format!("{err:#}")))
+                .note(format!("Image {alias}.")),
+            ),
         }
     }
 }
@@ -1279,37 +1302,44 @@ impl Driver for IncusDriver {
         Ok(())
     }
 
-    async fn check(&self, deep: bool) -> Vec<CheckItem> {
+    async fn check(&self, oracle: Option<&str>, deep: bool) -> Vec<CheckItem> {
         let mut items = Vec::new();
         let target = self.incus.target();
         let server = match self.incus.server().await {
             Ok(server) if server.auth == "trusted" => {
-                items.push(CheckItem::new(
-                    "incus",
-                    CheckStatus::Ok,
-                    format!(
-                        "{target}: Incus {} on {} {}",
-                        server.environment.server_version,
-                        server.environment.kernel_architecture,
-                        server.environment.kernel_version
-                    ),
-                ));
+                items.push(
+                    CheckItem::new(
+                        "incus",
+                        CheckStatus::Ok,
+                        format!("Incus {} at {target}", server.environment.server_version),
+                    )
+                    .note(format!(
+                        "Kernel {} on {}.",
+                        server.environment.kernel_version, server.environment.kernel_architecture
+                    )),
+                );
                 server
             }
             Ok(_) => {
-                items.push(CheckItem::new(
-                    "incus",
-                    CheckStatus::Failed,
-                    format!("{target} does not trust this client; run `loom-host trust <token>`"),
-                ));
+                items.push(
+                    CheckItem::new(
+                        "incus",
+                        CheckStatus::Failed,
+                        format!("{target} does not trust this host"),
+                    )
+                    .note("Run `loom-host trust <token>`."),
+                );
                 return items;
             }
             Err(err) => {
-                items.push(CheckItem::new(
-                    "incus",
-                    CheckStatus::Failed,
-                    err.to_string(),
-                ));
+                items.push(
+                    CheckItem::new(
+                        "incus",
+                        CheckStatus::Failed,
+                        format!("Cannot reach {target}"),
+                    )
+                    .note(sentence(&err.to_string())),
+                );
                 return items;
             }
         };
@@ -1324,50 +1354,69 @@ impl Driver for IncusDriver {
                     .get("restricted.containers.nesting")
                     .map(String::as_str);
                 if restricted && nesting != Some("allow") {
-                    items.push(CheckItem::new(
-                        "project",
-                        CheckStatus::Failed,
-                        format!("set restricted.containers.nesting=allow on the project {project}"),
-                    ));
+                    items.push(
+                        CheckItem::new(
+                            "project",
+                            CheckStatus::Failed,
+                            format!("The project {project} does not allow nesting"),
+                        )
+                        .note(format!(
+                            "Set restricted.containers.nesting=allow on the project {project}."
+                        )),
+                    );
                 } else {
-                    let mut detail = project.clone();
+                    let mut summary = project.clone();
                     if let Some(limit) = info.config.get("limits.instances") {
-                        detail.push_str(&format!(", at most {limit} instances"));
+                        summary.push_str(&format!(", at most {limit} instances"));
                     }
-                    items.push(CheckItem::new("project", CheckStatus::Ok, detail));
+                    items.push(CheckItem::new("project", CheckStatus::Ok, summary));
                 }
             }
-            Err(err) if err.is_not_found() && self.incus.is_local() => items.push(CheckItem::new(
-                "project",
-                CheckStatus::Failed,
-                format!("there is no project {project}; run `loom-host setup`"),
-            )),
-            Err(err) => items.push(CheckItem::new(
-                "project",
-                CheckStatus::Failed,
-                format!("cannot read the project {project}: {}", err.message()),
-            )),
+            Err(err) if err.is_not_found() && self.incus.is_local() => items.push(
+                CheckItem::new(
+                    "project",
+                    CheckStatus::Failed,
+                    format!("There is no project {project}"),
+                )
+                .note("Run `loom-host setup`."),
+            ),
+            Err(err) => items.push(
+                CheckItem::new(
+                    "project",
+                    CheckStatus::Failed,
+                    format!("Cannot read the project {project}"),
+                )
+                .note(format!("Incus: {}", sentence(&err.message()))),
+            ),
         }
         let mut storage_pool = None;
         match self.incus.storage_pool(&self.pool).await {
             Ok(pool) => {
-                let note = match pool.driver.as_str() {
-                    "zfs" | "btrfs" => ", new instances are clones of the image",
-                    "dir" => ", new instances are full copies of the image; keep the image small",
-                    _ => "",
-                };
-                items.push(CheckItem::new(
+                let mut item = CheckItem::new(
                     "pool",
                     CheckStatus::Ok,
-                    format!("{} ({}){note}", pool.name, pool.driver),
-                ));
+                    format!("{} ({})", pool.name, pool.driver),
+                );
+                match pool.driver.as_str() {
+                    "zfs" | "btrfs" => item = item.note("New codespaces are clones of the image."),
+                    "dir" => {
+                        item = item.note(
+                            "New codespaces are full copies of the image. Keep the image small.",
+                        )
+                    }
+                    _ => {}
+                }
+                items.push(item);
                 storage_pool = Some(pool);
             }
-            Err(err) => items.push(CheckItem::new(
-                "pool",
-                CheckStatus::Failed,
-                format!("{}: {}", self.pool, err.message()),
-            )),
+            Err(err) => items.push(
+                CheckItem::new(
+                    "pool",
+                    CheckStatus::Failed,
+                    format!("Cannot read the pool {}", self.pool),
+                )
+                .note(format!("Incus: {}", sentence(&err.message()))),
+            ),
         }
         items.push(
             self.check_volumes(
@@ -1382,24 +1431,44 @@ impl Driver for IncusDriver {
         items.push(self.check_network().await);
         match self.incus.instances().await {
             Ok(instances) => {
-                let codespaces = instances
+                let loom: Vec<_> = instances
                     .iter()
                     .filter(|i| i.config.contains_key(KEY_CODESPACE))
-                    .count();
-                items.push(CheckItem::new(
-                    "instances",
+                    .collect();
+                let (mine, others): (Vec<_>, Vec<_>) = loom.into_iter().partition(|i| {
+                    oracle.is_none_or(|oracle| {
+                        i.config.get(KEY_ORACLE).map(String::as_str) == Some(oracle)
+                    })
+                });
+                let running = mine.iter().filter(|i| i.running()).count();
+                let mut item = CheckItem::new(
+                    "codespaces",
                     CheckStatus::Ok,
                     format!(
-                        "{} instances, {codespaces} of them codespaces",
-                        instances.len()
+                        "{} {}, {running} running",
+                        mine.len(),
+                        if mine.len() == 1 {
+                            "codespace"
+                        } else {
+                            "codespaces"
+                        }
                     ),
-                ));
+                );
+                match others.len() {
+                    0 => {}
+                    1 => item = item.note("1 more codespace belongs to another oracle."),
+                    n => item = item.note(format!("{n} more codespaces belong to other oracles.")),
+                }
+                items.push(item);
             }
-            Err(err) => items.push(CheckItem::new(
-                "instances",
-                CheckStatus::Failed,
-                err.message(),
-            )),
+            Err(err) => items.push(
+                CheckItem::new(
+                    "codespaces",
+                    CheckStatus::Failed,
+                    "Cannot list the instances",
+                )
+                .note(format!("Incus: {}", sentence(&err.message()))),
+            ),
         }
         if deep {
             self.check_docker(&mut items).await;
@@ -1430,6 +1499,17 @@ mod tests {
             Some(false)
         );
         assert_eq!(project_quotas(Path::new("/srv/pool"), ""), None);
+    }
+
+    #[test]
+    fn notes_are_sentences() {
+        assert_eq!(
+            sentence("user does not have permission"),
+            "User does not have permission."
+        );
+        assert_eq!(sentence(" Done. "), "Done.");
+        assert_eq!(sentence("why?"), "Why?");
+        assert_eq!(sentence(""), "");
     }
 
     #[test]

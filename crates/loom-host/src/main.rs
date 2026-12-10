@@ -275,8 +275,12 @@ async fn wait_until_ready(path: &Path, dirs: &Dirs) -> bool {
 async fn check(config: HostConfig, dirs: Dirs, docker: bool) -> anyhow::Result<ExitCode> {
     let data_dir = config.data_dir(&dirs);
     let mut failed = false;
+    let mut oracle_id = None;
     match JoinedOracle::load(&data_dir) {
-        Ok(oracle) => println!("ok\toracle\t{} as {}", oracle.url, oracle.name),
+        Ok(oracle) => {
+            println!("ok\toracle\t{} as {}", oracle.url, oracle.name);
+            oracle_id = Some(oracle.host_id);
+        }
         Err(err) => {
             failed = true;
             println!("failed\toracle\t{err:#}");
@@ -305,7 +309,7 @@ async fn check(config: HostConfig, dirs: Dirs, docker: bool) -> anyhow::Result<E
             println!("failed\treport\t{err:#}");
         }
     }
-    for item in driver.check(docker).await {
+    for item in driver.check(oracle_id.as_deref(), docker).await {
         let status = match item.status {
             CheckStatus::Ok => "ok",
             CheckStatus::Warning => "warning",
@@ -314,7 +318,7 @@ async fn check(config: HostConfig, dirs: Dirs, docker: bool) -> anyhow::Result<E
                 "failed"
             }
         };
-        println!("{status}\t{}\t{}", item.name, item.detail);
+        println!("{status}\t{}\t{}", item.name, item.detail());
     }
     Ok(if failed {
         ExitCode::FAILURE

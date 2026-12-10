@@ -33,15 +33,35 @@ pub enum CheckStatus {
 pub struct CheckItem {
     pub name: String,
     pub status: CheckStatus,
-    pub detail: String,
+    pub summary: String,
+    pub notes: Vec<String>,
 }
 
 impl CheckItem {
-    pub fn new(name: &str, status: CheckStatus, detail: impl Into<String>) -> Self {
+    pub fn new(name: &str, status: CheckStatus, summary: impl Into<String>) -> Self {
         Self {
             name: name.to_owned(),
             status,
-            detail: detail.into(),
+            summary: summary.into(),
+            notes: Vec::new(),
+        }
+    }
+
+    pub fn note(mut self, note: impl Into<String>) -> Self {
+        self.notes.push(note.into());
+        self
+    }
+
+    pub fn notes(mut self, notes: impl IntoIterator<Item = String>) -> Self {
+        self.notes.extend(notes);
+        self
+    }
+
+    pub fn detail(&self) -> String {
+        if self.notes.is_empty() {
+            self.summary.clone()
+        } else {
+            format!("{}. {}", self.summary, self.notes.join(" "))
         }
     }
 }
@@ -104,7 +124,7 @@ pub trait Driver: Send + Sync {
 
     async fn list(&self, oracle: &str) -> anyhow::Result<Vec<InstanceReport>>;
 
-    async fn check(&self, deep: bool) -> Vec<CheckItem>;
+    async fn check(&self, oracle: Option<&str>, deep: bool) -> Vec<CheckItem>;
 
     fn local(&self) -> bool {
         true
@@ -183,5 +203,19 @@ mod tests {
     fn the_machine_has_cpus_and_memory() {
         assert!(cpus() >= 1);
         assert!(memory_mib() > 0);
+    }
+
+    #[test]
+    fn the_detail_of_a_check_has_the_summary_and_the_notes() {
+        let item = CheckItem::new("pool", CheckStatus::Ok, "fast (zfs)");
+        assert_eq!(item.detail(), "fast (zfs)");
+        let item = item
+            .note("New codespaces are clones.")
+            .note("Size limits work.");
+        assert_eq!(item.notes.len(), 2);
+        assert_eq!(
+            item.detail(),
+            "fast (zfs). New codespaces are clones. Size limits work."
+        );
     }
 }

@@ -61,6 +61,7 @@ gpui_kit_assets::icon_assets!(
         Server,
         ShieldCheck,
         SlidersHorizontal,
+        Tag,
         TextWrap,
         Trash,
         Undo2,

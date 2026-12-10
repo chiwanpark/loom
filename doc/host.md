@@ -123,6 +123,8 @@ Define environments and their images on the **Environments** page of the oracle 
 
 When `loom-host serve` connects, it sends the results of `loom-host check` without the Docker test to the oracle. The oracle can run the check again, with or without the Docker test. The desktop client shows the results on the **Hosts** page.
 
+Each result has a short summary and notes. `loom-host check` shows the summary and then the notes on one line. The `codespaces` check counts only the containers of Loom codespaces of the oracle that the host joined. It does not count other containers on the host. It shows the number of Loom codespaces of other oracles in a note.
+
 ### Features
 
 A feature is a setup script and environment variables that many environments can use, for example the installation of zsh, btop, Rust, Java, or Python. Define features on the **Environments** page of the oracle settings, below the environments. Then select the features of each environment in **Edit…** of the environment, one name on each line.
