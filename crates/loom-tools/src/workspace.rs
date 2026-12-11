@@ -68,12 +68,6 @@ impl Workspace {
     }
 
     pub fn resolve(&self, input: &str) -> Result<PathBuf> {
-        self.resolve_in(input, &[])
-    }
-
-    /// Like [`Workspace::resolve`], but also accepts paths in `extra`, the
-    /// canonical paths of directories outside the workspace.
-    pub fn resolve_in(&self, input: &str, extra: &[PathBuf]) -> Result<PathBuf> {
         if input.trim().is_empty() {
             return Err(ToolError::InvalidArguments("path must not be empty".into()));
         }
@@ -83,13 +77,7 @@ impl Workspace {
         } else {
             self.dir.join(expanded)
         };
-        let normalized = normalize_lexically(&joined);
-        let resolved = resolve_existing_prefix(&normalized);
-        if resolved.starts_with(&self.root) || extra.iter().any(|dir| resolved.starts_with(dir)) {
-            Ok(resolved)
-        } else {
-            Err(ToolError::OutsideWorkspace(normalized))
-        }
+        Ok(resolve_existing_prefix(&normalize_lexically(&joined)))
     }
 
     pub fn display_path(&self, path: &Path) -> String {
@@ -101,7 +89,7 @@ impl Workspace {
     }
 }
 
-/// The canonical form of `dir`, an absolute path, for [`Workspace::resolve_in`].
+/// The canonical form of `dir`, an absolute path, to compare with [`Workspace::resolve`].
 /// The parts of the path that do not exist yet are kept as they are.
 pub fn canonical_dir(dir: &Path) -> PathBuf {
     resolve_existing_prefix(&normalize_lexically(dir))
@@ -304,29 +292,33 @@ mod tests {
     }
 
     #[test]
-    fn rejects_paths_outside_workspace() {
+    fn resolves_paths_outside_workspace() {
         let dir = tempfile::tempdir().unwrap();
         let workspace = Workspace::new(dir.path()).unwrap();
-        assert!(matches!(
-            workspace.resolve("../escape.txt"),
-            Err(ToolError::OutsideWorkspace(_))
-        ));
-        assert!(matches!(
-            workspace.resolve("/etc/passwd"),
-            Err(ToolError::OutsideWorkspace(_))
-        ));
+        let parent = workspace.root().parent().unwrap();
+        assert_eq!(
+            workspace.resolve("../escape.txt").unwrap(),
+            parent.join("escape.txt")
+        );
+        assert_eq!(
+            workspace.resolve("/etc/passwd").unwrap(),
+            Path::new("/etc/passwd").canonicalize().unwrap()
+        );
+        assert!(workspace.resolve(" ").is_err());
     }
 
     #[test]
-    fn rejects_symlinks_pointing_outside_workspace() {
+    fn resolves_symlinks_pointing_outside_workspace() {
         let outside = tempfile::tempdir().unwrap();
         let dir = tempfile::tempdir().unwrap();
         std::os::unix::fs::symlink(outside.path(), dir.path().join("link")).unwrap();
         let workspace = Workspace::new(dir.path()).unwrap();
-        assert!(matches!(
-            workspace.resolve("link/file.txt"),
-            Err(ToolError::OutsideWorkspace(_))
-        ));
+        let resolved = workspace.resolve("link/file.txt").unwrap();
+        assert_eq!(
+            resolved,
+            outside.path().canonicalize().unwrap().join("file.txt")
+        );
+        assert!(!resolved.starts_with(workspace.root()));
     }
 
     #[test]
@@ -341,30 +333,19 @@ mod tests {
     }
 
     #[test]
-    fn accepts_paths_in_extra_directories() {
+    fn canonical_dirs_match_resolved_paths() {
         let outside = tempfile::tempdir().unwrap();
         std::fs::create_dir(outside.path().join("allowed")).unwrap();
         std::os::unix::fs::symlink(outside.path(), outside.path().join("link")).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let workspace = Workspace::new(dir.path()).unwrap();
-        let extra = [canonical_dir(&outside.path().join("link/allowed/./"))];
+        let allowed_dir = canonical_dir(&outside.path().join("link/allowed/./"));
         let allowed = outside.path().join("allowed/new/file.txt");
-        assert_eq!(
-            workspace
-                .resolve_in(allowed.to_str().unwrap(), &extra)
-                .unwrap(),
-            outside
-                .path()
-                .canonicalize()
-                .unwrap()
-                .join("allowed/new/file.txt")
-        );
+        let resolved = workspace.resolve(allowed.to_str().unwrap()).unwrap();
+        assert!(resolved.starts_with(&allowed_dir));
         let escape = outside.path().join("allowed/../secret.txt");
-        assert!(matches!(
-            workspace.resolve_in(escape.to_str().unwrap(), &extra),
-            Err(ToolError::OutsideWorkspace(_))
-        ));
-        assert!(workspace.resolve(allowed.to_str().unwrap()).is_err());
+        let escaped = workspace.resolve(escape.to_str().unwrap()).unwrap();
+        assert!(!escaped.starts_with(&allowed_dir));
     }
 
     #[tokio::test]
@@ -378,8 +359,15 @@ mod tests {
         let resolved = app.resolve("src/main.rs").unwrap();
         assert_eq!(resolved, workspace.root().join("app/src/main.rs"));
         assert_eq!(app.display_path(&resolved), "src/main.rs");
-        assert!(app.resolve("../other.txt").is_ok());
-        assert!(app.resolve("../../escape.txt").is_err());
+        assert_eq!(
+            app.resolve("../other.txt").unwrap(),
+            workspace.root().join("other.txt")
+        );
+        assert!(
+            !app.resolve("../../escape.txt")
+                .unwrap()
+                .starts_with(workspace.root())
+        );
         assert!(workspace.with_dir("..").is_err());
         assert!(workspace.with_dir("missing").is_err());
         let absolute = workspace.with_dir(workspace.root().join("app")).unwrap();

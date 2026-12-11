@@ -43,7 +43,7 @@ impl Tool for ReadTool {
         ToolSpec {
             name: "read".into(),
             description: format!(
-                "Read a text file or an image (PNG, JPEG, GIF, or WebP) in the workspace or in the directory of a skill. Text output is limited to {} lines or {} (whichever is reached first). Use offset and limit to page through large text files. Images larger than {max}x{max} pixels are resized to fit.",
+                "Read a text file or an image (PNG, JPEG, GIF, or WebP). Text output is limited to {} lines or {} (whichever is reached first). Use offset and limit to page through large text files. Images larger than {max}x{max} pixels are resized to fit.",
                 self.limits.max_lines,
                 format_size(self.limits.max_bytes as u64),
                 max = image_file::MAX_DIMENSION,
@@ -78,7 +78,7 @@ impl Tool for ReadTool {
     async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolOutput> {
         let args: ReadArgs = parse_args(args)?;
         ctx.ensure_not_cancelled()?;
-        let path = ctx.resolve_readable(&args.path)?;
+        let path = ctx.resolve(&args.path)?;
         let display = ctx.workspace.display_path(&path);
         let _guard = ctx.lock_file(&path, FileAccess::Read).await;
 
@@ -437,46 +437,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reads_in_readable_directories_outside_the_workspace() {
+    async fn reads_files_outside_the_workspace() {
         let outside = tempfile::tempdir().unwrap();
-        let skill = outside.path().canonicalize().unwrap().join("skill");
-        std::fs::create_dir_all(&skill).unwrap();
-        std::fs::write(skill.join("REFERENCE.md"), "ref\n").unwrap();
-        std::fs::write(outside.path().join("secret.txt"), "secret\n").unwrap();
+        let path = outside.path().canonicalize().unwrap().join("a.txt");
+        std::fs::write(&path, "a\n").unwrap();
         let (_dir, ctx) = context();
-        let tool = ReadTool::default();
-        let read = |ctx: ToolContext, path: std::path::PathBuf| {
-            let tool = &tool;
-            async move {
-                tool.call(&ctx, json!({"path": path.to_str().unwrap()}))
-                    .await
-            }
-        };
-        let reference = skill.join("REFERENCE.md");
-        assert!(matches!(
-            read(ctx.clone(), reference.clone()).await,
-            Err(ToolError::OutsideWorkspace(_))
-        ));
-        let ctx = ctx.with_readable(Arc::new(vec![skill.clone()]));
-        assert_eq!(read(ctx.clone(), reference).await.unwrap().content, "ref\n");
-        assert!(matches!(
-            read(ctx, skill.join("../secret.txt")).await,
-            Err(ToolError::OutsideWorkspace(_))
-        ));
-    }
-
-    #[tokio::test]
-    async fn reads_in_allowed_directories_outside_the_workspace() {
-        let outside = tempfile::tempdir().unwrap();
-        let allowed = outside.path().canonicalize().unwrap();
-        std::fs::write(allowed.join("a.txt"), "a\n").unwrap();
-        let (_dir, ctx) = context();
-        let ctx = ctx.with_allowed(Arc::new(vec![allowed.clone()]));
         let output = ReadTool::default()
-            .call(&ctx, json!({"path": allowed.join("a.txt")}))
+            .call(&ctx, json!({"path": path}))
             .await
             .unwrap();
         assert_eq!(output.content, "a\n");
+        assert!(
+            matches!(output.details, ToolDetails::Read { path: ref read, .. } if *read == path)
+        );
     }
 
     #[tokio::test]

@@ -42,6 +42,11 @@ impl Runtime {
                 "instructions.system_prompt is removed; the agent ignores it and uses the built-in instructions. Put more instructions in AGENTS.md"
             );
         }
+        if config.legacy_allowed_dirs {
+            tracing::warn!(
+                "tools.allowed_dirs is removed; the agent ignores it, and the read, edit, and write tools follow the policy outside the workspace. Put the directories in policy.harmful.allow_paths to make calls there not harmful"
+            );
+        }
         let mut providers = ProviderSet::from_config(&config.llm, auth)?;
         for provider in overrides {
             providers.insert(provider.clone());

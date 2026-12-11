@@ -58,9 +58,6 @@ pub struct PromptInputs<'a> {
     /// The environment of commands, whose variable names the prompt lists
     /// and whose problems it reports.
     pub environment: Option<&'a EnvSnapshot>,
-    /// The directories outside the workspace that the file tools may read
-    /// and change.
-    pub allowed_dirs: &'a [PathBuf],
     pub comment_guard: bool,
 }
 
@@ -152,11 +149,7 @@ pub async fn build_system_prompt(inputs: &PromptInputs<'_>) -> SystemPrompt {
             sections.push(section);
         }
     }
-    sections.push(runtime_section(
-        inputs.workspace_root,
-        inputs.working_dir,
-        inputs.allowed_dirs,
-    ));
+    sections.push(runtime_section(inputs.workspace_root, inputs.working_dir));
     SystemPrompt {
         text: sections.join("\n\n"),
         warnings,
@@ -229,19 +222,7 @@ async fn read_capped(path: &PathBuf, max_bytes: usize) -> std::io::Result<Option
     Ok(Some((text, truncated)))
 }
 
-fn runtime_section(workspace_root: &Path, working_dir: &Path, allowed_dirs: &[PathBuf]) -> String {
-    let allowed = if allowed_dirs.is_empty() {
-        String::new()
-    } else {
-        let dirs: Vec<String> = allowed_dirs
-            .iter()
-            .map(|dir| format!("`{}`", dir.display()))
-            .collect();
-        format!(
-            "\n- Allowed directories: {}. The read, edit, and write tools can also read and change files in these directories outside the workspace.",
-            dirs.join(", ")
-        )
-    };
+fn runtime_section(workspace_root: &Path, working_dir: &Path) -> String {
     let working = if working_dir == workspace_root {
         String::new()
     } else {
@@ -251,7 +232,7 @@ fn runtime_section(workspace_root: &Path, working_dir: &Path, allowed_dirs: &[Pa
         )
     };
     format!(
-        "# Environment\n\n- Date: {}\n- Workspace: {}{working}{allowed}\n- OS: {}",
+        "# Environment\n\n- Date: {}\n- Workspace: {}{working}\n- OS: {}",
         today(),
         workspace_root.display(),
         os_description(),
@@ -334,7 +315,6 @@ mod tests {
                     tools: &tools,
                     skills: None,
                     environment: None,
-                    allowed_dirs: &[],
                     comment_guard: false,
                 })
                 .await
@@ -370,7 +350,6 @@ mod tests {
                     tools: &tools,
                     skills: None,
                     environment: None,
-                    allowed_dirs: &[],
                     comment_guard,
                 })
                 .await
@@ -455,7 +434,6 @@ mod tests {
             tools: &tools,
             skills: Some(&catalog),
             environment: Some(&environment),
-            allowed_dirs: &[PathBuf::from("/srv/notes"), PathBuf::from("/tmp/x")],
             comment_guard: false,
         })
         .await;
@@ -481,7 +459,6 @@ mod tests {
         assert!(text.contains("`[REDACTED:<PATH>]`"));
         assert!(text.contains("\n- pdf: PDF files."));
         assert!(!text.contains("- Tools:"));
-        assert!(text.contains("\n- Allowed directories: `/srv/notes`, `/tmp/x`. "));
         let mut warnings = catalog.warnings.clone();
         warnings.extend(environment.warnings.clone());
         assert_eq!(prompt.warnings, warnings);
@@ -496,13 +473,11 @@ mod tests {
             tools: &tools,
             skills,
             environment: None,
-            allowed_dirs: &[],
             comment_guard: false,
         };
         let without = build_system_prompt(&inputs(Some(&empty))).await;
         assert!(!without.text.contains("# Skills"));
         assert!(without.warnings.is_empty());
-        assert!(!without.text.contains("Allowed directories"));
         assert!(!without.text.contains("Working directory"));
 
         let in_api = build_system_prompt(&PromptInputs {
@@ -539,7 +514,6 @@ mod tests {
             tools: &tools,
             skills: None,
             environment: None,
-            allowed_dirs: &[],
             comment_guard: false,
         })
         .await;

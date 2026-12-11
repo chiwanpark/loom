@@ -295,6 +295,25 @@ fn validates_file_paths() {
 }
 
 #[test]
+fn validates_read_paths() {
+    let f = Fixture::new();
+    assert!(f.analyzer.validate_read(&f.outside("read.txt")).is_err());
+    assert!(f.analyzer.validate_read("./escape/file.txt").is_err());
+    assert!(f.analyzer.validate_read("~/.ssh/id_ed25519").is_err());
+    assert!(f.analyzer.validate_read(".env").is_ok());
+    assert!(f.analyzer.validate_read(".git/config").is_ok());
+    assert!(f.analyzer.validate_read("./nested/file.txt").is_ok());
+    assert!(f.analyzer.validate_read("/tmp/loom-file").is_ok());
+    let allowed = Fixture::with_paths(&["../outside"], &[]);
+    assert!(
+        allowed
+            .analyzer
+            .validate_read(&allowed.outside("read.txt"))
+            .is_ok()
+    );
+}
+
+#[test]
 fn recognizes_wrappers_and_absolute_programs() {
     let f = Fixture::new();
     f.blocked(&format!("sudo -u root /bin/rm {}", f.outside("wrapped")));

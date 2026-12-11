@@ -61,7 +61,7 @@ impl Tool for WriteTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "write".into(),
-            description: "Write a file in the workspace. Creates the file and its parent directories if needed, and replaces the whole file if it exists. Prefer the edit tool for changing part of an existing file.".into(),
+            description: "Write a file. Creates the file and its parent directories if needed, and replaces the whole file if it exists. Prefer the edit tool for changing part of an existing file.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -225,31 +225,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rejects_paths_outside_workspace() {
-        let (_dir, ctx) = context();
-        let result = WriteTool::default()
-            .call(&ctx, json!({"path": "../escape.txt", "content": "x"}))
-            .await;
-        assert!(matches!(result, Err(ToolError::OutsideWorkspace(_))));
-    }
-
-    #[tokio::test]
-    async fn writes_in_allowed_directories_outside_workspace() {
+    async fn writes_files_outside_workspace() {
         let outside = tempfile::tempdir().unwrap();
-        let allowed = outside.path().canonicalize().unwrap().join("allowed");
+        let target = outside.path().canonicalize().unwrap().join("pod");
         let (_dir, ctx) = context();
-        let ctx = ctx.with_allowed(Arc::new(vec![allowed.clone()]));
-        let path = allowed.join("sub/new.txt");
-        WriteTool::default()
+        let path = target.join("sub/train.sh");
+        let output = WriteTool::default()
             .call(&ctx, json!({"path": path, "content": "x"}))
             .await
             .unwrap();
+        assert_eq!(output.content, format!("Created {} (1B).", path.display()));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "x");
-        let escape = allowed.join("../escape.txt");
-        let result = WriteTool::default()
-            .call(&ctx, json!({"path": escape, "content": "x"}))
-            .await;
-        assert!(matches!(result, Err(ToolError::OutsideWorkspace(_))));
     }
 
     fn guarded(mode: CommentGuardMode) -> WriteTool {

@@ -1436,4 +1436,21 @@ impl CommandAnalyzer {
             PathPolicy::Write,
         )
     }
+
+    pub fn validate_read(&self, path: &str) -> Check {
+        if path.is_empty() {
+            return Ok(());
+        }
+        let lexical = normalize(&self.cwd.join(self.expand_home(path)));
+        let resolved = self.resolve_symlinks(path, &self.cwd);
+        if self.is_inside(&resolved)
+            || self.matches_allowed(&[lexical, resolved.clone()])
+            || self.is_allowed_outside(&resolved, PathPolicy::Write)
+        {
+            return Ok(());
+        }
+        Err(format!(
+            "Command \"file read\" targets a path outside the working directory: {path}"
+        ))
+    }
 }

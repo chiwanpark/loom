@@ -24,6 +24,7 @@ pub const WORKSPACE_ACCESS_SECTIONS: &[&str] = &[
 ];
 
 const REMOVED_SYSTEM_PROMPT: &str = "instructions.system_prompt";
+const REMOVED_ALLOWED_DIRS: &str = "tools.allowed_dirs";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ManagedSettings {
@@ -129,7 +130,7 @@ pub fn strip_managed_sections(text: &str) -> Result<(String, Vec<&'static str>),
         .iter()
         .chain(ORACLE_SECTIONS)
         .chain(WORKSPACE_ACCESS_SECTIONS)
-        .chain([&REMOVED_SYSTEM_PROMPT])
+        .chain([&REMOVED_SYSTEM_PROMPT, &REMOVED_ALLOWED_DIRS])
         .copied()
         .filter(|key| remove_key(&mut document, key))
         .collect();
@@ -168,7 +169,8 @@ fn parse_agent_yaml(text: &str, origin: &str) -> Result<AgentConfig, ConfigError
         serde_saphyr::from_str(text).map_err(|err| parse_error(err.to_string()))?;
     let sandbox = migrate_sandbox(&mut document);
     let system_prompt = remove_key(&mut document, REMOVED_SYSTEM_PROMPT);
-    if !sandbox && !system_prompt {
+    let allowed_dirs = remove_key(&mut document, REMOVED_ALLOWED_DIRS);
+    if !sandbox && !system_prompt && !allowed_dirs {
         return parse_yaml(text, origin);
     }
     let yaml = serde_saphyr::to_string(&document).map_err(|err| parse_error(err.to_string()))?;
@@ -176,6 +178,7 @@ fn parse_agent_yaml(text: &str, origin: &str) -> Result<AgentConfig, ConfigError
         serde_saphyr::from_str(&yaml).map_err(|err| parse_error(err.to_string()))?;
     config.legacy_sandbox = sandbox;
     config.legacy_system_prompt = system_prompt;
+    config.legacy_allowed_dirs = allowed_dirs;
     Ok(config)
 }
 
@@ -401,10 +404,6 @@ mod tests {
             Some(Duration::from_secs(600))
         );
         assert_eq!(config.tools.read.max_bytes, ByteSize::kib(50));
-        assert_eq!(
-            config.tools.allowed_dirs,
-            [PathBuf::from("/home/u/notes"), PathBuf::from("/srv/shared")]
-        );
         assert_eq!(config.policy.rules.len(), 3);
         assert_eq!(config.policy.rules[1].command_prefix.len(), 4);
         assert_eq!(config.llm.providers.0.len(), 3);
@@ -497,6 +496,28 @@ mod tests {
         assert_eq!(
             document,
             serde_json::json!({"instructions": {"max_bytes": "8KiB"}})
+        );
+    }
+
+    #[test]
+    fn ignores_the_removed_allowed_dirs() {
+        let text = "tools:\n  allowed_dirs: [~/notes]\n  read:\n    max_lines: 10\n";
+        let config = parse(text).unwrap();
+        assert!(config.legacy_allowed_dirs && !config.legacy_system_prompt);
+        assert_eq!(config.tools.read.max_lines, 10);
+        let config = parse("tools:\n  allowed_dirs: [relative]\n").unwrap();
+        assert!(config.legacy_allowed_dirs);
+        let config =
+            AgentConfig::parse_preset("tools:\n  allowed_dirs: [/x]\n", "p", &dirs()).unwrap();
+        assert!(config.legacy_allowed_dirs);
+        assert!(!parse("").unwrap().legacy_allowed_dirs);
+
+        let (yaml, removed) = strip_managed_sections(text).unwrap();
+        assert_eq!(removed, [REMOVED_ALLOWED_DIRS]);
+        let document: Value = serde_saphyr::from_str(&yaml).unwrap();
+        assert_eq!(
+            document,
+            serde_json::json!({"tools": {"read": {"max_lines": 10}}})
         );
     }
 
@@ -627,10 +648,6 @@ mod tests {
                 "tools.comment_guard.allow_patterns[0]",
             ),
             ("allowed_roots:\n- relative/path\n", "allowed_roots[0]"),
-            (
-                "tools:\n  allowed_dirs:\n  - /tmp\n  - relative\n",
-                "tools.allowed_dirs[1]",
-            ),
             (
                 "telemetry:\n  endpoint: localhost:4318\n",
                 "telemetry.endpoint",
