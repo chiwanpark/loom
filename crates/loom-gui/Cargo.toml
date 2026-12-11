@@ -47,3 +47,5 @@ rusqlite = { version = "0.41.1", features = ["bundled"] }
 tempfile = "3.27.0"
 tokio-util = "0.7.20"
 gpui = { package = "gpui-pre", version = "=0.3.12", default-features = false, features = ["font-kit", "wayland", "test-support"] }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", default-features = false, features = ["font-kit", "wayland", "runtime_shaders", "test-support"] }
+gpui_wgpu = { package = "gpui-pre-wgpu", version = "=0.3.12", default-features = false, features = ["test-support"] }
