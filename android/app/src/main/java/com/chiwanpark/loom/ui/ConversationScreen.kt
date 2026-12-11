@@ -193,15 +193,16 @@ fun ConversationScreen(
             if (!stillThere) app.scope.launch { link.closeSession(session) }
         }
     }
-    // Its notification has been seen.
-    LaunchedEffect(link.host, session) {
-        app.push.clear(link.host, session)
-    }
-    // A completed session on screen has been seen, so the agent makes it idle.
+    // Its notification has been seen, also when the app comes back on screen with it.
     val foreground by app.foreground.collectAsState()
+    LaunchedEffect(link.host, session, foreground) {
+        if (foreground) app.push.clear(link.host, session)
+    }
+    // A session on screen has been seen: the agent makes it idle when it is completed,
+    // and takes down its notifications on the other devices.
     val completed = conversation.status == SessionStatus.COMPLETED
     LaunchedEffect(link, session, connected, foreground, completed) {
-        if (connected && foreground && completed) {
+        if (connected && foreground) {
             try {
                 link.connection().markSeen(session)
             } catch (e: Exception) {
