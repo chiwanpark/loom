@@ -104,8 +104,12 @@ class Push(private val app: LoomApplication) {
         )
     }
 
-    /** Shows a notice, unless its session is on screen. */
+    /** Shows a notice, unless its session is on screen; a seen notice takes the session's notification down. */
     fun show(notice: PushNotice) {
+        if (notice.kind == PushKind.SEEN) {
+            takeDown(notice.host, notice.session, notice.at.toLong() * 1000)
+            return
+        }
         if (onScreen(notice.host, notice.session)) return
         if (app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
         val manager = app.getSystemService(NotificationManager::class.java) ?: return
@@ -114,6 +118,7 @@ class Push(private val app: LoomApplication) {
             PushKind.APPROVAL -> CHANNEL_APPROVALS to "Waiting for approval" + (notice.detail?.let { ": $it" } ?: "")
             PushKind.FINISHED -> CHANNEL_FINISHED to (notice.detail ?: "Finished.")
             PushKind.FAILED -> CHANNEL_FAILED to "Failed" + (notice.detail?.let { ": $it" } ?: "")
+            PushKind.SEEN -> return
         }
         val workspace = if (notice.codespace != null) notice.workspace else notice.workspace.trimEnd('/').substringAfterLast('/')
         val target = Target(notice.host, notice.instance, notice.workspace, notice.session, title)
@@ -125,6 +130,7 @@ class Push(private val app: LoomApplication) {
                 )
             }.orEmpty()
             PushKind.FINISHED, PushKind.FAILED -> listOf(replyAction(target))
+            PushKind.SEEN -> emptyList()
         }
         val notification = Notification.Builder(app, channel)
             .setSmallIcon(R.drawable.ic_launcher_monochrome)
@@ -276,6 +282,13 @@ class Push(private val app: LoomApplication) {
     /** Takes down a session's notification, as when it is opened. */
     fun clear(host: String, session: String) {
         app.getSystemService(NotificationManager::class.java)?.cancel(tag(host, session), NOTIFICATION_ID)
+    }
+
+    private fun takeDown(host: String, session: String, until: Long) {
+        val manager = app.getSystemService(NotificationManager::class.java) ?: return
+        val tag = tag(host, session)
+        val shown = manager.activeNotifications.firstOrNull { it.tag == tag && it.id == NOTIFICATION_ID } ?: return
+        if (shown.notification.`when` <= until) manager.cancel(tag, NOTIFICATION_ID)
     }
 
     private fun onScreen(host: String, session: String): Boolean {
