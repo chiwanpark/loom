@@ -2,6 +2,12 @@
 
 All notable changes to Loom are listed here, newest first. Versions follow [Semantic Versioning](https://semver.org). While Loom is on 0.x, a minor version may include breaking changes.
 
+## Unreleased
+
+### New features
+
+- **Tool calls run at the same time.** When the model makes several tool calls in one response, the agent runs them at the same time instead of one after another, and the system prompt tells the model so. Each call still goes through the policy, and the session shows **Waiting for approval** while any of the calls waits for your approval. The model gets the results in the order of its calls. To run the calls one after another as before, set `tools.parallel_calls` to `false`; the agent settings of the clients have a check box for it. See [Tool calls](doc/sessions.md#tool-calls).
+
 ## 0.16.0
 
 ### Upgrade notes

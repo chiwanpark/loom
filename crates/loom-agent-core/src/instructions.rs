@@ -38,6 +38,13 @@ A shell command can run in the background as a job, so the user can send you req
 - When a job ends and you do not wait for it, you get a message with its report. If your turn ended, this message starts a new turn.
 - Use `job_status` to look at a job and `job_stop` to stop it.";
 
+pub const PARALLEL_CALLS_SECTION: &str = "\
+# Tool calls
+
+The tool calls of one response run at the same time.
+- Make independent calls in one response, such as reading several files or searching for several things.
+- When a call needs the result or the effect of another call, such as a command that uses a file you change, make it in a later response.";
+
 const KST_OFFSET_SECS: u64 = 9 * 3600;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,6 +66,7 @@ pub struct PromptInputs<'a> {
     /// and whose problems it reports.
     pub environment: Option<&'a EnvSnapshot>,
     pub comment_guard: bool,
+    pub parallel_calls: bool,
 }
 
 pub async fn build_system_prompt(inputs: &PromptInputs<'_>) -> SystemPrompt {
@@ -136,6 +144,9 @@ pub async fn build_system_prompt(inputs: &PromptInputs<'_>) -> SystemPrompt {
             .any(|tool| tool.name == "edit" || tool.name == "write")
     {
         sections.push(COMMENTS_SECTION.to_owned());
+    }
+    if inputs.parallel_calls && !inputs.tools.is_empty() {
+        sections.push(PARALLEL_CALLS_SECTION.to_owned());
     }
     if inputs.tools.iter().any(|tool| tool.name == JOB_WAIT_TOOL) {
         sections.push(JOBS_SECTION.to_owned());
@@ -316,6 +327,7 @@ mod tests {
                     skills: None,
                     environment: None,
                     comment_guard: false,
+                    parallel_calls: false,
                 })
                 .await
                 .text
@@ -334,10 +346,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn explains_the_comment_guard_and_jobs_when_they_apply() {
+    async fn explains_the_comment_guard_jobs_and_parallel_calls_when_they_apply() {
         let dir = tempfile::tempdir().unwrap();
         let missing = dir.path().join("missing.md");
-        let prompt = |tools: Vec<ToolSpec>, comment_guard| {
+        let prompt = |tools: Vec<ToolSpec>, comment_guard, parallel_calls| {
             let dir = dir.path().to_path_buf();
             let missing = missing.clone();
             async move {
@@ -351,31 +363,47 @@ mod tests {
                     skills: None,
                     environment: None,
                     comment_guard,
+                    parallel_calls,
                 })
                 .await
                 .text
             }
         };
         assert!(
-            prompt(vec![tool("edit")], true)
+            prompt(vec![tool("edit")], true, false)
                 .await
                 .contains("# Comments")
         );
         assert!(
-            !prompt(vec![tool("edit")], false)
+            !prompt(vec![tool("edit")], false, false)
                 .await
                 .contains("# Comments")
         );
-        assert!(!prompt(tools(), true).await.contains("# Comments"));
+        assert!(!prompt(tools(), true, false).await.contains("# Comments"));
         assert!(
-            prompt(vec![tool("shell"), tool(JOB_WAIT_TOOL)], false)
+            prompt(vec![tool("shell"), tool(JOB_WAIT_TOOL)], false, false)
                 .await
                 .contains(JOBS_SECTION)
         );
         assert!(
-            !prompt(vec![tool("shell")], false)
+            !prompt(vec![tool("shell")], false, false)
                 .await
                 .contains("# Background jobs")
+        );
+        assert!(
+            prompt(vec![tool("read")], false, true)
+                .await
+                .contains(PARALLEL_CALLS_SECTION)
+        );
+        assert!(
+            !prompt(vec![tool("read")], false, false)
+                .await
+                .contains("# Tool calls")
+        );
+        assert!(
+            !prompt(Vec::new(), false, true)
+                .await
+                .contains("# Tool calls")
         );
     }
 
@@ -435,6 +463,7 @@ mod tests {
             skills: Some(&catalog),
             environment: Some(&environment),
             comment_guard: false,
+            parallel_calls: false,
         })
         .await;
         let text = &prompt.text;
@@ -474,6 +503,7 @@ mod tests {
             skills,
             environment: None,
             comment_guard: false,
+            parallel_calls: false,
         };
         let without = build_system_prompt(&inputs(Some(&empty))).await;
         assert!(!without.text.contains("# Skills"));
@@ -515,6 +545,7 @@ mod tests {
             skills: None,
             environment: None,
             comment_guard: false,
+            parallel_calls: false,
         })
         .await;
         assert!(prompt.text.contains("가나\n") || prompt.text.contains("가나\n\n"));

@@ -176,8 +176,14 @@ pub const SECTIONS: &[Section] = &[
     Section {
         id: "tools",
         title: "Tools",
-        help: "The limits of the read and shell tools, the notes, and the task list.",
+        help: "How the tool calls run, and the limits of the read and shell tools, the notes, and the task list.",
         fields: &[
+            field(
+                "tools.parallel_calls",
+                "Run the tool calls of one response at the same time",
+                Kind::Check,
+                "When the model makes several calls in one response, they run at the same time. Off runs them one after another.",
+            ),
             field(
                 "tools.read.max_lines",
                 "Read: maximum lines",
@@ -1013,10 +1019,10 @@ mod tests {
         ));
         assert!(doc.is_empty());
         assert_eq!(
-            placeholder(&SECTIONS[3].fields[0], &defaults),
+            placeholder(&SECTIONS[3].fields[1], &defaults),
             "2000",
             "{}",
-            SECTIONS[3].fields[0].path
+            SECTIONS[3].fields[1].path
         );
     }
 

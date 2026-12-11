@@ -7,7 +7,7 @@
 | Thinking | The model sends its reasoning, or it did not send output yet. |
 | Responding | The model sends its answer: text or tool calls. |
 | Running a tool | The agent runs tool calls. This includes the time when a call waits for a different session to release a file or the workspace. |
-| Waiting for approval | A tool call waits for your approval. |
+| Waiting for approval | A tool call waits for your approval. When [tool calls run at the same time](#tool-calls), the session shows this state while any of them waits for your approval. |
 | Waiting for a job | The model waits for a [background job](#background-jobs) to end. |
 | Completed | The turn is complete, but you did not open the session after it. |
 | Idle | You opened the completed session. A turn that failed or that you stopped also makes the session idle. |
@@ -87,6 +87,16 @@ The waiting messages show above the prompt box. To edit a waiting message, click
 The session keeps the waiting messages, also when the agent restarts. If a turn fails or you stop it, the messages wait until the next turn is complete. Thus, nothing runs automatically after you stop a turn.
 
 The Android app has the same **Queue** and **Steer** buttons.
+
+## Tool calls
+
+The model can make several tool calls in one response. By default, these calls run at the same time. For example, the model reads several files, or runs a build and a search, without waiting for each call. The system prompt tells the model to make a call that needs the result of a different call in a later response.
+
+Each call goes through the [policy](policy.md) by itself, so several calls can wait for your approval at the same time. While a call waits for approval, the other calls run. The model gets the results in the order of its calls, after all of the calls are complete.
+
+If you stop the turn, all of the running calls stop.
+
+To run the calls of one response one after another, in their order, set `tools.parallel_calls` to `false`. See [Agent configuration](configuration.md#tools). Then, if you stop the turn, the calls that did not start do not run.
 
 ## Background jobs
 
@@ -191,6 +201,7 @@ A tab shows the system prompt of the next model call of the session. It contains
 
 - The built-in instructions.
 - The `AGENTS.md` files.
+- That the tool calls of one response run at the same time, if they do.
 - How to use background jobs, if they are on.
 - The environment, with the date in KST (UTC+9).
 
