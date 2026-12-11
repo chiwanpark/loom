@@ -138,9 +138,10 @@ pub trait Driver: Send + Sync {
         &self,
         oracle: &str,
         environment: &InstanceEnvironment,
+        environment_name: Option<&str>,
         keep_environments: &[InstanceEnvironment],
     ) -> anyhow::Result<PrebuildResult> {
-        let _ = (oracle, environment, keep_environments);
+        let _ = (oracle, environment, environment_name, keep_environments);
         Ok(PrebuildResult::default())
     }
 

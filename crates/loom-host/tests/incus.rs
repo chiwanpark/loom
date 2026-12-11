@@ -20,6 +20,7 @@ fn request(id: &str, environment: InstanceEnvironment) -> CreateInstance {
         cpus: 2,
         memory_mib: 4096,
         environment,
+        environment_name: Some("rust".into()),
         bootstrap: Bootstrap {
             link: "loom+wss://oracle.example.com/x".into(),
             codespace: id.into(),
@@ -101,6 +102,10 @@ async fn codespaces_are_instances_of_a_built_image() {
         let state = fake.state();
         assert_eq!(state.images.len(), 1);
         assert_eq!(state.images[0].aliases[0].name, alias);
+        assert_eq!(
+            state.images[0].properties["description"],
+            "Loom image of the environment rust from images:debian/13"
+        );
         assert!(
             state
                 .instances

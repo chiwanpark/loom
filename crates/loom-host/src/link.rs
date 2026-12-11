@@ -408,6 +408,7 @@ impl Host {
                     .prebuild_image(
                         &self.oracle.host_id,
                         &request.environment,
+                        request.environment_name.as_deref(),
                         &request.keep_environments,
                     )
                     .await

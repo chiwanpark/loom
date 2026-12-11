@@ -733,6 +733,7 @@ impl Oracle {
                 host.peer.id,
                 HostCall::PrebuildImage(Box::new(PrebuildImage {
                     environment,
+                    environment_name: Some(row.name.clone()),
                     keep_environments,
                 })),
                 CREATE_TIMEOUT,
@@ -1047,6 +1048,7 @@ impl Oracle {
             cpus,
             memory_mib,
             environment: instance_environment,
+            environment_name: Some(environment.name.clone()),
             bootstrap: Bootstrap {
                 link,
                 codespace: row.id.clone(),

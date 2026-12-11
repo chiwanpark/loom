@@ -635,6 +635,7 @@ async fn hosts_make_codespaces_whose_agents_report_to_the_oracle() {
     };
     assert_eq!(create.codespace, created.id);
     assert_eq!(create.instance, created.instance);
+    assert_eq!(create.environment_name.as_deref(), Some("acme"));
     assert_eq!(create.agent_version.as_deref(), Some("0.5.0"));
     host.instance_progress(&created.id, "image").await.unwrap();
     host.reply(call_id, Ok(serde_json::json!({})))
@@ -1927,6 +1928,7 @@ async fn environments_combine_their_image_and_host_settings_and_prebuild() {
     };
     assert_eq!(req.environment.environment, rust);
     assert_eq!(req.environment.docker, host_env.docker);
+    assert_eq!(req.environment_name.as_deref(), Some("rust"));
     assert_eq!(req.keep_environments.len(), 1);
     host.reply(
         call_id,

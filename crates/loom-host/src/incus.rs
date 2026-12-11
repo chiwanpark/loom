@@ -176,6 +176,16 @@ pub fn environment_hash(environment: &InstanceEnvironment) -> String {
     digest.iter().take(8).map(|b| format!("{b:02x}")).collect()
 }
 
+pub fn image_description(environment_name: Option<&str>, base: &str) -> String {
+    match environment_name
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    {
+        Some(name) => format!("Loom image of the environment {name} from {base}"),
+        None => format!("Loom image from {base}"),
+    }
+}
+
 pub fn environment_file(environment: &InstanceEnvironment) -> String {
     environment
         .environment
@@ -535,18 +545,26 @@ impl IncusDriver {
     pub async fn ensure_image(
         &self,
         environment: &InstanceEnvironment,
+        environment_name: Option<&str>,
         keep_environments: &[InstanceEnvironment],
         oracle: &str,
         progress: &Progress,
     ) -> anyhow::Result<String> {
-        self.ensure_image_status(environment, keep_environments, oracle, progress)
-            .await
-            .map(|(alias, _)| alias)
+        self.ensure_image_status(
+            environment,
+            environment_name,
+            keep_environments,
+            oracle,
+            progress,
+        )
+        .await
+        .map(|(alias, _)| alias)
     }
 
     async fn ensure_image_status(
         &self,
         environment: &InstanceEnvironment,
+        environment_name: Option<&str>,
         keep_environments: &[InstanceEnvironment],
         oracle: &str,
         progress: &Progress,
@@ -569,7 +587,7 @@ impl IncusDriver {
             .base_image
             .as_deref()
             .unwrap_or(DEFAULT_BASE_IMAGE);
-        tracing::info!(%alias, %base, "building the codespace image");
+        tracing::info!(%alias, %base, environment = environment_name.unwrap_or_default(), "building the codespace image");
         let name = format!("{BUILD_PREFIX}{}", &hash[..12]);
         self.remove(&name).await?;
         let body = json!({
@@ -605,7 +623,7 @@ impl IncusDriver {
                 (PROPERTY_ENVIRONMENT.to_owned(), hash.clone()),
                 (
                     "description".to_owned(),
-                    format!("Loom codespace image {hash} from {base}"),
+                    image_description(environment_name, base),
                 ),
             ]);
             self.publish(&name, &alias, &properties).await
@@ -978,6 +996,7 @@ impl Driver for IncusDriver {
         let alias = self
             .ensure_image(
                 &request.environment,
+                request.environment_name.as_deref(),
                 &request.keep_environments,
                 oracle,
                 progress,
@@ -1252,10 +1271,17 @@ impl Driver for IncusDriver {
         &self,
         oracle: &str,
         environment: &InstanceEnvironment,
+        environment_name: Option<&str>,
         keep_environments: &[InstanceEnvironment],
     ) -> anyhow::Result<PrebuildResult> {
         let (_, built) = self
-            .ensure_image_status(environment, keep_environments, oracle, &Progress::none())
+            .ensure_image_status(
+                environment,
+                environment_name,
+                keep_environments,
+                oracle,
+                &Progress::none(),
+            )
             .await?;
         Ok(PrebuildResult {
             hash: environment_hash(environment),
