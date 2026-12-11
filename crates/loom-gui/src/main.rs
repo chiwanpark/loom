@@ -60,11 +60,15 @@ fn main() -> anyhow::Result<()> {
     let failed = Rc::new(Cell::new(false));
     let flag = failed.clone();
     application.run(move |cx| {
-        if let Err(err) = app::init(startup, cx) {
-            eprintln!("loom: {err:#}");
-            flag.set(true);
-            cx.quit();
-        }
+        let started = app::init(startup, cx);
+        cx.spawn(async move |cx| {
+            if let Err(err) = started.await {
+                eprintln!("loom: {err:#}");
+                flag.set(true);
+                cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
     });
     if failed.get() {
         std::process::exit(1);

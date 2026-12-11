@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use gpui::{App, AppContext, Bounds, WindowBounds, WindowOptions, px, size};
+use gpui::{App, AppContext, Bounds, Task, WindowBounds, WindowOptions, px, size};
 use gpui_component::{Root, TitleBar};
 use loom_config::ClientConfig;
 
@@ -19,7 +19,7 @@ pub fn apply_appearance(config: &ClientConfig, cx: &mut App) {
     crate::themes::apply(&config.appearance, cx);
 }
 
-pub fn init(startup: Startup, cx: &mut App) -> anyhow::Result<()> {
+pub fn init(startup: Startup, cx: &mut App) -> Task<anyhow::Result<()>> {
     gpui_component::init(cx);
     crate::assets::load_fonts(cx);
     crate::themes::load(startup.config_path.parent(), cx);
@@ -39,10 +39,13 @@ pub fn init(startup: Startup, cx: &mut App) -> anyhow::Result<()> {
         config,
         config_path,
     } = startup;
-    cx.open_window(options, move |window, cx| {
+    let window = cx.open_window(options, move |window, cx| {
         let workspace = cx.new(|cx| Workspace::new(backend, env, config, config_path, window, cx));
         cx.new(|cx| Root::new(workspace, window, cx))
-    })?;
-    cx.activate(true);
-    Ok(())
+    });
+    cx.spawn(async move |cx| {
+        window.await?;
+        cx.update(|cx| cx.activate(true));
+        Ok(())
+    })
 }

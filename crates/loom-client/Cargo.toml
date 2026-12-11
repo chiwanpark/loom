@@ -8,15 +8,15 @@ publish.workspace = true
 
 [dependencies]
 base64 = "0.23.1"
-bytes = "1.12.1"
+bytes = "1.12.2"
 loom-config = { path = "../loom-config" }
 loom-crypto = { path = "../loom-crypto" }
 loom-oracle-proto = { path = "../loom-oracle-proto" }
 loom-proto = { path = "../loom-proto" }
 loom-transport = { path = "../loom-transport" }
-rand = "0.10.3"
-serde = "1.0.229"
-serde_json = "1.0.154"
+rand = "0.10.5"
+serde = "1.0.230"
+serde_json = "1.0.157"
 tempfile = "3.27.0"
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["fs", "io-util", "macros", "net", "process", "rt", "sync", "time"] }

@@ -94,7 +94,7 @@ impl MasterKey {
     pub fn sealer(&self) -> Sealer {
         let key = Zeroizing::new(blake3::derive_key(SEAL_CONTEXT, &*self.0));
         Sealer {
-            cipher: XChaCha20Poly1305::new(Key::from_slice(&*key)),
+            cipher: XChaCha20Poly1305::new(<&Key>::from(&*key)),
         }
     }
 }
@@ -110,7 +110,7 @@ impl Sealer {
         let sealed = self
             .cipher
             .encrypt(
-                XNonce::from_slice(&nonce),
+                <&XNonce>::from(&nonce),
                 Payload {
                     msg: plain,
                     aad: context.as_bytes(),
@@ -132,9 +132,10 @@ impl Sealer {
             return Err(SealError::Open);
         }
         let (nonce, body) = rest.split_at(NONCE_LEN);
+        let nonce = <&XNonce>::try_from(nonce).map_err(|_| SealError::Open)?;
         self.cipher
             .decrypt(
-                XNonce::from_slice(nonce),
+                nonce,
                 Payload {
                     msg: body,
                     aad: context.as_bytes(),

@@ -50,6 +50,9 @@ pub async fn run<T: Send + 'static>(future: impl Future<Output = T> + Send + 'st
 /// Makes ring rustls's crypto for the process. rustls picks one by itself
 /// only when its features name exactly one, which the core's do not; without
 /// this, the first wss:// connection panics.
+/// rustls deprecates ring's provider for its lack of post-quantum key
+/// exchange, but ring builds with the NDK alone.
+#[allow(deprecated)]
 pub fn install_crypto() {
     // An error means a provider is installed already, which is as good.
     let _ = rustls::crypto::ring::default_provider().install_default();
