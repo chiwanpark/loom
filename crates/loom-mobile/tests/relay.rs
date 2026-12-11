@@ -985,7 +985,9 @@ async fn a_phone_is_told_about_approvals_and_ended_turns() {
     );
 
     // A decided approval takes its notification down, and a completed turn is
-    // a notification, with the first line of its answer.
+    // a notification, with the first line of its answer. The relay sends each
+    // notification in its own task, so these two can reach FCM in either
+    // order.
     app.until(&conn, "the approval", |app| {
         app.last.as_ref().is_some_and(|u| u.pending_approvals == 1)
     })
@@ -1002,15 +1004,18 @@ async fn a_phone_is_told_about_approvals_and_ended_turns() {
         .resolve_approval(session.id.clone(), call_id, ApprovalDecision::Allow)
         .await
         .unwrap();
-    let (_, host_id, payload) = fcm.next().await;
-    let seen = loom.open_push(host_id, payload).unwrap();
+    let mut notices = Vec::new();
+    for _ in 0..2 {
+        let (_, host_id, payload) = fcm.next().await;
+        notices.push(loom.open_push(host_id, payload).unwrap());
+    }
+    notices.sort_by_key(|n| n.kind != PushKind::Seen);
+    let [seen, finished] = <[PushNotice; 2]>::try_from(notices).unwrap();
     assert_eq!((seen.kind, seen.at), (PushKind::Seen, notice.at));
     assert_eq!(seen.session, session.id);
-    let (_, host_id, payload) = fcm.next().await;
-    let notice = loom.open_push(host_id, payload).unwrap();
-    assert_eq!(notice.kind, PushKind::Finished);
-    assert_eq!(notice.detail.as_deref(), Some("written"));
-    assert_eq!(notice.title.as_deref(), Some("write it"));
+    assert_eq!(finished.kind, PushKind::Finished);
+    assert_eq!(finished.detail.as_deref(), Some("written"));
+    assert_eq!(finished.title.as_deref(), Some("write it"));
 
     // A token FCM no longer knows is forgotten.
     clients.set_push_token(&key, Some("dead")).unwrap();
