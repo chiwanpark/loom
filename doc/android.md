@@ -11,7 +11,7 @@ CI builds a debug APK for each change. It is the `loom-android-debug` artifact o
 You need these items:
 
 - JDK 21.
-- The Android SDK with platform 37, build tools 37.0.0, and NDK 30.0.16248370.
+- The Android SDK with platform 37.2, build tools 37.0.0, and NDK 30.0.16248370.
 - The Rust target `aarch64-linux-android`.
 - [cargo-ndk](https://github.com/bbqsrc/cargo-ndk).
 

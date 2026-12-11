@@ -65,7 +65,11 @@ fun firebaseResources(file: File, packageName: String): Map<String, String> {
 
 android {
     namespace = "com.chiwanpark.loom"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
     ndkVersion = "30.0.16248370"
 
     defaultConfig {
