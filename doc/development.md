@@ -46,6 +46,14 @@ cd android
 
 The images go to `android/app/src/screenshotTestDefaultDebug/reference`. Git ignores this directory.
 
+For the desktop client, an ignored test renders the **New session** dialog, in the light and dark themes, to images with the GPU:
+
+```sh
+cargo test -p loom-gui --lib screenshots -- --ignored
+```
+
+The images go to `target/screenshots`. Without a GPU, install a software Vulkan driver, for example `mesa-vulkan-drivers` on Debian, and fonts, for example `fonts-noto-core`.
+
 ## Licenses of dependencies
 
 The About dialogs of the clients show the licenses of the Rust crates that each client is built from. `crates/loom-gui/assets/licenses.json` has the crates of the desktop client, and `android/app/src/main/assets/licenses.json` has the crates of the Android app. When you change the dependencies, write these files again with [cargo-about](https://github.com/EmbarkStudios/cargo-about) 0.9:

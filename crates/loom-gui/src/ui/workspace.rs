@@ -1,4 +1,6 @@
 mod codespaces;
+#[cfg(test)]
+mod screenshots;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
