@@ -98,6 +98,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-24.04
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
     steps:
     - uses: actions/checkout@v7
     - name: Install system packages
@@ -176,7 +178,7 @@ jobs:
         tool: cargo-ndk@4.1.2
     - uses: Swatinem/rust-cache@v2
       with:
-        key: android
+        shared-key: android
     - uses: gradle/actions/setup-gradle@v6
     # Without the shared signing key, the SDK's debug key signs the APK.
     - name: Build
