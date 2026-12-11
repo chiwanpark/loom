@@ -42,7 +42,7 @@ jobs:
         tool: cargo-ndk@4.1.2
     - uses: Swatinem/rust-cache@v2
       with:
-        key: android
+        shared-key: android
     - uses: gradle/actions/setup-gradle@v6
     - name: Write signing and Firebase files
       env:
