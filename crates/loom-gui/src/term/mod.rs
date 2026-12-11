@@ -1,3 +1,4 @@
+mod glyphs;
 pub mod keys;
 pub mod palette;
 pub mod view;

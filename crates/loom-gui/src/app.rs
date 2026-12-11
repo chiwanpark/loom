@@ -21,6 +21,7 @@ pub fn apply_appearance(config: &ClientConfig, cx: &mut App) {
 
 pub fn init(startup: Startup, cx: &mut App) -> anyhow::Result<()> {
     gpui_component::init(cx);
+    crate::assets::load_fonts(cx);
     crate::themes::load(startup.config_path.parent(), cx);
     apply_appearance(&startup.config, cx);
     crate::term::view::bind_keys(cx);

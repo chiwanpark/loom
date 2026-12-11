@@ -5,9 +5,9 @@ use gpui::{
     App, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, EventEmitter,
     FocusHandle, Focusable, Font, FontStyle, FontWeight, Hsla, InteractiveElement, IntoElement,
     KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, NoAction,
-    ParentElement, Pixels, Point, Render, Rgba, ScrollEvent, ShapedLine, SharedString, Size,
-    Styled, TextAlign, TextRun, TouchPhase, UTF16Selection, UnderlineStyle, Window, canvas, div,
-    fill, point, px, size,
+    ParentElement, PathBuilder, Pixels, Point, Render, Rgba, ScrollEvent, ShapedLine, SharedString,
+    Size, Styled, TextAlign, TextRun, TouchPhase, UTF16Selection, UnderlineStyle, Window, canvas,
+    div, fill, point, px, size,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
@@ -19,6 +19,7 @@ use loom_vt::{
     Side, Snapshot, TerminalEmulator,
 };
 
+use super::glyphs::{self, CellBox, Shape, Step};
 use super::keys::map_key;
 use super::palette::{Ansi, Rgb, ThemeColors, dim, resolve, theme_ansi};
 
@@ -849,6 +850,7 @@ struct Segment {
 struct RowLayout {
     backgrounds: Vec<(usize, usize, Hsla)>,
     segments: Vec<Segment>,
+    drawn: Vec<(usize, char, Hsla)>,
 }
 
 struct Layout {
@@ -936,6 +938,7 @@ fn layout_rows(
         .map(|line| {
             let mut backgrounds: Vec<(usize, usize, Hsla)> = Vec::new();
             let mut segments = Vec::new();
+            let mut drawn = Vec::new();
             let mut text = String::new();
             let mut runs: Vec<TextRun> = Vec::new();
             let mut start_col = 0;
@@ -985,6 +988,13 @@ fn layout_rows(
                 } else {
                     &cell.text
                 };
+                if !cell.flags.wide
+                    && let Some(c) = drawn_char(content)
+                {
+                    flush(&mut text, &mut runs, start_col, true, &mut segments);
+                    drawn.push((col, c, hsla(style.fg)));
+                    continue;
+                }
                 if cell.flags.wide {
                     flush(&mut text, &mut runs, start_col, true, &mut segments);
                     let mut single = content.to_owned();
@@ -1014,9 +1024,68 @@ fn layout_rows(
             RowLayout {
                 backgrounds,
                 segments,
+                drawn,
             }
         })
         .collect()
+}
+
+fn drawn_char(text: &str) -> Option<char> {
+    let mut chars = text.chars();
+    let c = chars.next()?;
+    (chars.next().is_none() && glyphs::is_drawn(c)).then_some(c)
+}
+
+fn snapped_cell(metrics: Metrics, row: usize, col: usize, scale: f32) -> CellBox {
+    let Metrics { origin, cell } = metrics;
+    let snap = |v: Pixels| (f32::from(v) * scale).round();
+    CellBox {
+        x0: snap(origin.x + cell.width * col as f32),
+        y0: snap(origin.y + cell.height * row as f32),
+        x1: snap(origin.x + cell.width * (col + 1) as f32),
+        y1: snap(origin.y + cell.height * (row + 1) as f32),
+    }
+}
+
+fn paint_shapes(shapes: Vec<Shape>, scale: f32, color: Hsla, window: &mut Window) {
+    let at = |(x, y): (f32, f32)| point(px(x / scale), px(y / scale));
+    let path = |mut builder: PathBuilder, steps: Vec<Step>, close: bool| {
+        for step in steps {
+            match step {
+                Step::Move(x, y) => builder.move_to(at((x, y))),
+                Step::Line(x, y) => builder.line_to(at((x, y))),
+                Step::Curve { to, c1, c2 } => builder.cubic_bezier_to(at(to), at(c1), at(c2)),
+            }
+        }
+        if close {
+            builder.close();
+        }
+        builder.build().ok()
+    };
+    for shape in shapes {
+        match shape {
+            Shape::Rect {
+                x0,
+                y0,
+                x1,
+                y1,
+                alpha,
+            } => window.paint_quad(fill(
+                Bounds::from_corners(at((x0, y0)), at((x1, y1))),
+                color.opacity(alpha),
+            )),
+            Shape::Fill(steps) => {
+                if let Some(path) = path(PathBuilder::fill(), steps, true) {
+                    window.paint_path(path, color);
+                }
+            }
+            Shape::Stroke(steps, width) => {
+                if let Some(path) = path(PathBuilder::stroke(px(width / scale)), steps, false) {
+                    window.paint_path(path, color);
+                }
+            }
+        }
+    }
 }
 
 impl Render for TerminalView {
@@ -1181,6 +1250,11 @@ impl Render for TerminalView {
                                     cx,
                                 );
                             }
+                            for &(col, c, color) in &line.drawn {
+                                let scale = window.scale_factor();
+                                let cell = snapped_cell(layout.metrics, row, col, scale);
+                                paint_shapes(glyphs::shapes(c, cell), scale, color, window);
+                            }
                         }
                         if let (Some(marked), Some((row, col, _, _))) =
                             (&layout.marked, layout.cursor)
@@ -1237,6 +1311,14 @@ mod tests {
         ] {
             assert!(!openable_link(uri), "{uri}");
         }
+    }
+
+    #[test]
+    fn draws_lone_box_characters_and_shapes_the_rest() {
+        assert_eq!(drawn_char("─"), Some('─'));
+        assert_eq!(drawn_char("\u{e0b0}"), Some('\u{e0b0}'));
+        assert_eq!(drawn_char("─\u{301}"), None);
+        assert_eq!(drawn_char("⏺"), None);
     }
 
     #[test]

@@ -18,6 +18,31 @@ const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 const COPYRIGHT: &str = "Copyright (C) Chiwan Park";
 const LEGAL: &str = "Loom is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License, version 3 or (at your option) any later version. Loom comes with ABSOLUTELY NO WARRANTY.";
 
+struct BundledFont {
+    name: &'static str,
+    version: &'static str,
+    license: &'static str,
+    url: &'static str,
+    text: &'static str,
+}
+
+const FONTS: &[BundledFont] = &[
+    BundledFont {
+        name: "Symbols Nerd Font Mono",
+        version: "3.4.0",
+        license: "OFL-1.1",
+        url: "https://github.com/ryanoasis/nerd-fonts",
+        text: include_str!("../../assets/fonts/SymbolsNerdFont-LICENSE.txt"),
+    },
+    BundledFont {
+        name: "Noto Sans Symbols 2",
+        version: "2.008",
+        license: "OFL-1.1",
+        url: "https://github.com/notofonts/symbols",
+        text: include_str!("../../assets/fonts/NotoSansSymbols2-OFL.txt"),
+    },
+];
+
 #[derive(Deserialize)]
 struct Licenses {
     packages: Vec<Package>,
@@ -50,6 +75,7 @@ fn licenses() -> &'static Licenses {
 enum Entry {
     License,
     Notice,
+    Font(usize),
     Package(usize),
 }
 
@@ -86,6 +112,7 @@ impl EntryDelegate {
     fn entry(&self, ix: IndexPath) -> Option<Entry> {
         match ix.section {
             0 => [Entry::License, Entry::Notice].get(ix.row).copied(),
+            1 => (ix.row < FONTS.len()).then_some(Entry::Font(ix.row)),
             _ => self.matches.get(ix.row).map(|&ix| Entry::Package(ix)),
         }
     }
@@ -112,12 +139,13 @@ impl ListDelegate for EntryDelegate {
     }
 
     fn sections_count(&self, _: &App) -> usize {
-        2
+        3
     }
 
     fn items_count(&self, section: usize, _: &App) -> usize {
         match section {
             0 => 2,
+            1 => FONTS.len(),
             _ => self.matches.len(),
         }
     }
@@ -130,6 +158,7 @@ impl ListDelegate for EntryDelegate {
     ) -> Option<impl IntoElement> {
         let label = match section {
             0 => "Loom".to_owned(),
+            1 => "Fonts".to_owned(),
             _ => format!("Rust crates ({})", self.matches.len()),
         };
         Some(
@@ -153,6 +182,13 @@ impl ListDelegate for EntryDelegate {
         let (label, detail) = match self.entry(ix)? {
             Entry::License => ("License".to_owned(), "GPL-3.0-or-later".to_owned()),
             Entry::Notice => ("Notice".to_owned(), "Third-party parts".to_owned()),
+            Entry::Font(font) => {
+                let font = &FONTS[font];
+                (
+                    format!("{} {}", font.name, font.version),
+                    font.license.to_owned(),
+                )
+            }
             Entry::Package(package) => {
                 let package = &licenses().packages[package];
                 (
@@ -293,6 +329,15 @@ impl AboutView {
                     None,
                     vec![(None, NOTICE)],
                 ),
+                Entry::Font(ix) => {
+                    let font = &FONTS[ix];
+                    (
+                        format!("{} {}", font.name, font.version),
+                        font.license.to_owned(),
+                        Some(font.url.to_owned()),
+                        vec![(Some(font.license.to_owned()), font.text)],
+                    )
+                }
                 Entry::Package(ix) => {
                     let all = licenses();
                     let package = &all.packages[ix];
@@ -508,5 +553,18 @@ mod tests {
         delegate.search("no-such-crate-anywhere");
         assert!(delegate.matches.is_empty());
         assert_eq!(delegate.entry(IndexPath::new(1)), Some(Entry::Notice));
+    }
+
+    #[test]
+    fn lists_the_bundled_fonts_with_their_licenses() {
+        let delegate = EntryDelegate::new();
+        let families: Vec<&str> = FONTS.iter().map(|font| font.name).collect();
+        assert_eq!(families, crate::assets::FONT_FAMILIES);
+        for (row, font) in FONTS.iter().enumerate() {
+            let ix = IndexPath::new(row).section(1);
+            assert_eq!(delegate.entry(ix), Some(Entry::Font(row)));
+            assert!(font.text.contains("SIL OPEN FONT LICENSE Version 1.1"));
+        }
+        assert_eq!(delegate.entry(IndexPath::new(FONTS.len()).section(1)), None);
     }
 }

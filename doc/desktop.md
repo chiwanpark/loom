@@ -228,6 +228,8 @@ A terminal that a different client opened, such as the Android app, gets a tab i
 - You cannot close this tab before you take over the terminal, because a closed tab stops the shell of the terminal.
 - When you close the session of the tab, the tab moves to a different open session of the agent.
 
+Terminals draw box drawing characters (U+2500 to U+257F), block elements (U+2580 to U+259F), the scan lines and corners U+23BA to U+23BF, and the powerline separators U+E0B0 to U+E0B8, U+E0BA, U+E0BC, and U+E0BE themselves instead of taking them from a font. Thus they fill the cell and join the characters next to them with any font. The client also comes with two fonts for symbols that the installed fonts often do not have: Symbols Nerd Font Mono for the icons of Nerd Fonts, and Noto Sans Symbols 2 for symbols such as ⏺. The client uses them, in terminals and elsewhere, for characters that the configured fonts and the fallback fonts do not have. A symbol font cannot be a fallback font in `appearance`, because the client uses only fonts with Latin letters there.
+
 ## Files
 
 ### File viewer

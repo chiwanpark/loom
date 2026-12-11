@@ -1,10 +1,24 @@
 use std::borrow::Cow;
 use std::sync::{Arc, LazyLock};
 
-use gpui::{AssetSource, Image, ImageFormat, Result, SharedString};
+use gpui::{App, AssetSource, Image, ImageFormat, Result, SharedString};
 
 /// The project logo at 64 px, enough for the title bar on a 2x screen.
 const LOGO_PNG: &[u8] = include_bytes!("../../../assets/logo-64.png");
+
+const FONTS: &[&[u8]] = &[
+    include_bytes!("../assets/fonts/SymbolsNerdFontMono-Regular.ttf"),
+    include_bytes!("../assets/fonts/NotoSansSymbols2-Regular.ttf"),
+];
+
+pub const FONT_FAMILIES: &[&str] = &["Symbols Nerd Font Mono", "Noto Sans Symbols 2"];
+
+pub fn load_fonts(cx: &App) {
+    let fonts = FONTS.iter().map(|bytes| Cow::Borrowed(*bytes)).collect();
+    if let Err(err) = cx.text_system().add_fonts(fonts) {
+        tracing::warn!("could not load the bundled fonts: {err:#}");
+    }
+}
 
 /// The app's logo, shown in the title bar.
 pub fn logo() -> Arc<Image> {
@@ -112,6 +126,33 @@ mod tests {
     fn the_logo_is_a_square_png() {
         let logo = image::load_from_memory_with_format(LOGO_PNG, image::ImageFormat::Png).unwrap();
         assert_eq!((logo.width(), logo.height()), (64, 64));
+    }
+
+    #[test]
+    fn the_bundled_fonts_draw_what_the_installed_fonts_lack() {
+        let text_system = gpui_platform::current_platform(true).text_system();
+        let primary = text_system
+            .all_font_names()
+            .into_iter()
+            .find_map(|name| text_system.font_id(&gpui::font(name)).ok())
+            .expect("no installed font");
+        let fonts = FONTS.iter().map(|bytes| Cow::Borrowed(*bytes)).collect();
+        text_system.add_fonts(fonts).unwrap();
+        let names = text_system.all_font_names();
+        for family in FONT_FAMILIES {
+            assert!(names.iter().any(|name| name == family), "{family}");
+        }
+        let text = "a⏺\u{e0a0}\u{f07b}";
+        let run = gpui::FontRun {
+            len: text.len(),
+            font_id: primary,
+        };
+        let layout = text_system.layout_line(text, gpui::px(13.), &[run]);
+        let glyphs: Vec<_> = layout.runs.iter().flat_map(|run| &run.glyphs).collect();
+        assert_eq!(glyphs.len(), 4);
+        for glyph in glyphs {
+            assert_ne!(glyph.id.0, 0, "no glyph at {}", glyph.index);
+        }
     }
 
     /// `FooBar2` -> `icons/foo-bar-2.svg`, matching the Lucide file names.
