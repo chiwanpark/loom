@@ -174,6 +174,124 @@ impl SettingsView {
         );
     }
 
+    fn rename_environment(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let link = self.link.clone();
+        let this = cx.entity().downgrade();
+        form::open(
+            format!("Rename the environment {name}"),
+            Some(
+                "The environment keeps its codespaces, notes, and settings. Open codespaces take the new name."
+                    .to_owned(),
+            ),
+            vec![
+                Field::text("Name")
+                    .value(name.clone())
+                    .help("1 to 40 lowercase letters, digits, and dashes."),
+            ],
+            "Rename",
+            move |values, done, window, cx| {
+                let new_name = values.text(0);
+                if !valid_name(&new_name) {
+                    return done.fail(
+                        "Use 1 to 40 lowercase letters, digits, and dashes, and start with a letter.",
+                        window,
+                        cx,
+                    );
+                }
+                let old = name.clone();
+                let task = super::call(&link, cx, move |client| async move {
+                    client.rename_environment(&old, &new_name).await
+                });
+                let (this, old) = (this.clone(), name.clone());
+                done.wait(
+                    task,
+                    move |renamed, window, cx| {
+                        let message = format!("Renamed the environment {old} to {}.", renamed.name);
+                        let _ = this.update(cx, |view, cx| {
+                            view.environment_renamed(&old, &renamed.name);
+                            cx.notify();
+                        });
+                        notify::success(window, cx, message);
+                    },
+                    window,
+                    cx,
+                );
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn environment_renamed(&mut self, old: &str, new: &str) {
+        if let Some(draft) = &mut self.environment
+            && let Some(original) = &mut draft.original
+            && original.name == old
+        {
+            original.name = new.to_owned();
+            draft.name = new.to_owned();
+        }
+    }
+
+    fn duplicate_environment(
+        &mut self,
+        source: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let link = self.link.clone();
+        let this = cx.entity().downgrade();
+        form::open(
+            format!("Duplicate the environment {source}"),
+            Some(format!(
+                "The new environment gets the host, image, startup script, volumes, access, and defaults of {source}. Then you can change them."
+            )),
+            vec![
+                Field::text("Name")
+                    .value(format!("{source}-copy"))
+                    .help("1 to 40 lowercase letters, digits, and dashes."),
+                Field::check("Copy the notes", true),
+            ],
+            "Duplicate",
+            move |values, done, window, cx| {
+                let name = values.text(0);
+                if !valid_name(&name) {
+                    return done.fail(
+                        "Use 1 to 40 lowercase letters, digits, and dashes, and start with a letter.",
+                        window,
+                        cx,
+                    );
+                }
+                let notes = values.checked(1);
+                let from = source.clone();
+                let task = super::call(&link, cx, move |client| async move {
+                    client.copy_environment(&from, &name, notes).await
+                });
+                let (this, source) = (this.clone(), source.clone());
+                done.wait(
+                    task,
+                    move |copied, window, cx| {
+                        for warning in copied.warnings {
+                            notify::info(window, cx, format!("Warning: {warning}."));
+                        }
+                        let name = copied.environment.name.clone();
+                        notify::success(
+                            window,
+                            cx,
+                            format!("Made the environment {name} from {source}."),
+                        );
+                        let _ = this.update(cx, |view, cx| {
+                            view.edit_environment(copied.environment, window, cx)
+                        });
+                    },
+                    window,
+                    cx,
+                );
+            },
+            window,
+            cx,
+        );
+    }
+
     fn set_default_environment(
         &mut self,
         name: Option<String>,
@@ -336,8 +454,13 @@ impl SettingsView {
         let host = environment.host.clone();
         let prebuilding = self.is_busy(&format!("prebuild-environment-{}", env.name));
         let busy = self.is_busy("default-environment");
-        let (edit_env, prebuild_name, delete_name) =
-            (env.clone(), env.name.clone(), env.name.clone());
+        let (edit_env, prebuild_name, delete_name, rename_name, duplicate_name) = (
+            env.clone(),
+            env.name.clone(),
+            env.name.clone(),
+            env.name.clone(),
+            env.name.clone(),
+        );
         let default_name = (!env.default).then(|| env.name.clone());
         let header = h_flex()
             .gap_2()
@@ -380,6 +503,13 @@ impl SettingsView {
                         },
                     )
                     .disabled(busy),
+                    MenuEntry::Separator,
+                    MenuEntry::new("Rename…", move |this, window, cx| {
+                        this.rename_environment(rename_name.clone(), window, cx)
+                    }),
+                    MenuEntry::new("Duplicate…", move |this, window, cx| {
+                        this.duplicate_environment(duplicate_name.clone(), window, cx)
+                    }),
                     MenuEntry::Separator,
                     MenuEntry::new("Delete…", move |this, window, cx| {
                         this.delete_environment(delete_name.clone(), window, cx)

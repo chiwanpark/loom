@@ -500,6 +500,27 @@ impl OracleClient {
         done(self.call(Command::DeleteEnvironment { name }).await)
     }
 
+    pub async fn rename_environment(&self, name: &str, new_name: &str) -> Result<NamedEnvironment> {
+        let name = name.to_owned();
+        let new_name = new_name.to_owned();
+        Ok(self
+            .call::<EnvironmentResult>(Command::RenameEnvironment { name, new_name })
+            .await?
+            .environment)
+    }
+
+    pub async fn copy_environment(
+        &self,
+        from: &str,
+        name: &str,
+        notes: bool,
+    ) -> Result<EnvironmentResult> {
+        let from = from.to_owned();
+        let name = name.to_owned();
+        self.call(Command::CopyEnvironment { from, name, notes })
+            .await
+    }
+
     pub async fn set_default_environment(
         &self,
         name: Option<&str>,
