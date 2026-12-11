@@ -82,7 +82,7 @@ The menu of the start screen has **Oracles** and **Font**.
 1. Press **+** on the start screen and select an environment. The default environment of each oracle shows **(default)**.
 2. Type the name of the codespace, for example `login`. The name has lowercase letters, digits, and dashes. Two open codespaces of an environment cannot have the same name. The codespace shows as `<environment> / <name>`.
 3. Select the preset. The screen starts with the defaults of the environment. For a value that the environment does not set, it uses the value of the last codespace of the environment. Each codespace needs a preset. The screen shows the host of the environment and the model accounts of the preset.
-4. Set the CPU limit and the memory limit, for example `4 GiB`.
+4. Set the CPU limit and the memory limit in GiB, for example `4`. Press **−** or **+**, or type the number. The limits cannot be more than the CPUs and the memory of the host.
 5. Optional: type the first message and select its model.
 6. Press **Create**.
 
@@ -117,7 +117,7 @@ Tap the title to open the session list. The list shows the oracle and the host o
 - Each session shows an icon for what it does, its status, and its model. Tap a session or a terminal to show it.
 - Press the archive button of a session to archive the session. An empty session is deleted instead.
 - Under **Agent**, tap **Notes** to show the notes. See [Notes](#notes).
-- Under **New**, start a new session or a new terminal, or resume a session. For a new session, the app asks for its [working directory](sessions.md#working-directory). The default is the root of the codespace.
+- Under **New**, start a new session or a new terminal, or resume a session. For a new session, the app shows the directories of the codespace, so you can select its [working directory](sessions.md#working-directory). Tap a directory to open it, and press the folder button before the path to go to the parent directory. Then press **Create**. The default is the root of the codespace.
 - A session that starts on a different client shows in the list too.
 
 If the codespace has no open session, the app starts a new session when you open the codespace.
@@ -130,7 +130,7 @@ The menu of the top bar has three groups:
 2. **Notes**, which shows the notes (see [Notes](#notes)), and the panels: **Changes**, **Files**, **Ports**, **Tasks**, and **Jobs**. See [Panels](#panels).
 3. The items of the codespace. See [Codespace menu](#codespace-menu).
 
-When the working directory of the session is not the root, the top bar shows it below the title. To change it, run `/cd`.
+When the working directory of the session is not the root, the top bar shows it below the title. To change it, run `/cd` with a path, or run `/cd` alone to select a directory from the list.
 
 ### Resume a session
 

@@ -67,6 +67,8 @@ import com.chiwanpark.loom.core.RepositoryState
 import com.chiwanpark.loom.core.closePlan
 import com.chiwanpark.loom.core.inTime
 import com.chiwanpark.loom.core.jobsWarning
+import com.chiwanpark.loom.ui.components.NumberRange
+import com.chiwanpark.loom.ui.components.NumberStepper
 import com.chiwanpark.loom.userMessage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -532,7 +534,7 @@ fun NewCodespaceScreen(app: LoomApplication, oracle: OracleLink, environment: St
         }
         val count = current.cpus.trim().toUIntOrNull()
         if (count == null || count == 0u) {
-            scope.launch { snackbar.showSnackbar("“${current.cpus}” is not a number of CPUs.") }
+            scope.launch { snackbar.showSnackbar("Give the number of CPUs.") }
             return
         }
         creating = true
@@ -658,19 +660,19 @@ fun NewCodespaceFields(
             )
         }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            OutlinedTextField(
+            NumberStepper(
+                label = "CPUs",
                 value = draft.cpus,
                 onValueChange = { draft.cpus = it },
-                label = { Text("CPUs") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                range = NumberRange(min = 1.0, max = form.maxCpus?.toDouble()),
                 modifier = Modifier.weight(1f),
             )
-            OutlinedTextField(
+            NumberStepper(
+                label = "Memory",
                 value = draft.memory,
                 onValueChange = { draft.memory = it },
-                label = { Text("Memory") },
-                singleLine = true,
+                range = NumberRange(min = 1.0, max = form.maxMemory?.toDouble(), decimals = true),
+                unit = "GiB",
                 modifier = Modifier.weight(1f),
             )
         }

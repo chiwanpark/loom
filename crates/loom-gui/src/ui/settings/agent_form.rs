@@ -19,6 +19,15 @@ use serde_json::Value;
 use super::form::{self, Field as FormField};
 use super::{danger, detail, small_button, warning};
 use crate::oracle::OracleLink;
+use crate::ui::number::{NumberSpec, number_input, number_state};
+
+fn number_spec(kind: Kind) -> Option<NumberSpec> {
+    match kind {
+        Kind::Integer => Some(NumberSpec::count(0)),
+        Kind::Number => Some(NumberSpec::decimal(0., 0.05)),
+        _ => None,
+    }
+}
 
 enum TextControl {
     Line(Entity<InputState>),
@@ -172,11 +181,14 @@ impl AgentForm {
                     ));
                     TextControl::Lines(input)
                 } else {
-                    let input = cx.new(|cx| {
-                        let mut state = InputState::new(window, cx).placeholder(placeholder);
-                        state.set_value(value, window, cx);
-                        state
-                    });
+                    let input = match number_spec(field.kind) {
+                        Some(spec) => number_state(spec, placeholder, value, window, cx),
+                        None => cx.new(|cx| {
+                            let mut state = InputState::new(window, cx).placeholder(placeholder);
+                            state.set_value(value, window, cx);
+                            state
+                        }),
+                    };
                     self._subscriptions.push(cx.subscribe_in(
                         &input,
                         window,
@@ -748,6 +760,13 @@ impl AgentForm {
             Kind::Accounts => self.render_accounts(doc, cx),
             Kind::Rules => self.render_rules(cx),
             _ => match self.texts.get(path) {
+                Some(TextControl::Line(input)) if number_spec(field.kind).is_some() => h_flex()
+                    .child(
+                        div()
+                            .w(px(200.))
+                            .child(number_input(input, None, cx).small()),
+                    )
+                    .into_any_element(),
                 Some(TextControl::Line(input)) => Input::new(input).small().into_any_element(),
                 Some(TextControl::Lines(input)) => Textarea::new(input).into_any_element(),
                 None => div().into_any_element(),

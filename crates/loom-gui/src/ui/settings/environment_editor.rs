@@ -12,13 +12,14 @@ use loom_client::oracle_proto::{
     DEFAULT_CPUS, DEFAULT_MEMORY_MIB, Environment, EnvironmentAccess, EnvironmentDefaults,
     EnvironmentVolume, Image, NamedEnvironment, valid_name,
 };
-use loom_view_model::codespaces::{format_memory, parse_memory};
+use loom_view_model::codespaces::{format_gib, format_memory, parse_gib, whole_gib};
 use loom_view_model::settings::{mount_label, parse_variables, variables_text, volumes_on_host};
 
 use super::environments::{image_summary, parse_features, startup_summary};
 use super::form::{self, Field};
 use super::{SettingsView, card, danger, detail, small_button, subheader};
 use crate::ui::notify;
+use crate::ui::number::{NumberSpec, number_input, number_state, set_number_max};
 
 pub struct EnvironmentDraft {
     pub name: String,
@@ -61,8 +62,8 @@ impl EnvironmentDraft {
         let memory = self.memory.read(cx).value().trim().to_owned();
         let memory_mib = match memory.as_str() {
             "" => None,
-            text => Some(parse_memory(text).ok_or_else(|| {
-                format!("{text:?} is not an amount of memory, such as 4 GiB or 512 MiB.")
+            text => Some(parse_gib(text).ok_or_else(|| {
+                format!("{text:?} is not an amount of memory in GiB, such as 4 or 0.5.")
             })?),
         };
         Ok(EnvironmentDefaults {
@@ -82,7 +83,7 @@ impl EnvironmentDraft {
     fn defaults_changed(&self, cx: &App) -> bool {
         let original = self.original().defaults;
         let cpus = original.cpus.map(|n| n.to_string()).unwrap_or_default();
-        let memory = original.memory_mib.map(format_memory).unwrap_or_default();
+        let memory = original.memory_mib.map(format_gib).unwrap_or_default();
         self.preset != original.preset
             || self.cpus.read(cx).value().trim() != cpus
             || self.memory.read(cx).value().trim() != memory
@@ -113,6 +114,32 @@ fn draft_update(
     });
 }
 
+fn host_limits(view: &SettingsView, host: &str, cx: &App) -> (Option<f64>, Option<f64>) {
+    let report = view
+        .link
+        .read(cx)
+        .hosts
+        .iter()
+        .find(|h| h.name == host)
+        .and_then(|h| h.report.as_ref());
+    (
+        report.map(|r| f64::from(r.cpus.max(1))),
+        report.map(|r| whole_gib(r.memory_mib) as f64),
+    )
+}
+
+fn pick_host(this: &WeakEntity<SettingsView>, host: String, window: &mut Window, cx: &mut App) {
+    let _ = this.update(cx, |view, cx| {
+        let (cpus, memory) = host_limits(view, &host, cx);
+        if let Some(draft) = &mut view.environment {
+            draft.host = host;
+            set_number_max(&draft.cpus, cpus, window, cx);
+            set_number_max(&draft.memory, memory, window, cx);
+        }
+        cx.notify();
+    });
+}
+
 impl SettingsView {
     fn environment_draft(
         &mut self,
@@ -126,22 +153,20 @@ impl SettingsView {
             .map(|e| e.environment.clone())
             .unwrap_or_default();
         let defaults = environment.defaults.clone();
-        let mut limit = |value: Option<String>, placeholder: String| {
-            cx.new(|cx| {
-                let mut state = InputState::new(window, cx).placeholder(placeholder);
-                if let Some(value) = value {
-                    state.set_value(value, window, cx);
-                }
-                state
-            })
-        };
-        let cpus = limit(
-            defaults.cpus.map(|n| n.to_string()),
+        let (max_cpus, max_memory) = host_limits(self, &host, cx);
+        let cpus = number_state(
+            NumberSpec::count(1).max(max_cpus),
             DEFAULT_CPUS.to_string(),
+            defaults.cpus.map(|n| n.to_string()).unwrap_or_default(),
+            window,
+            cx,
         );
-        let memory = limit(
-            defaults.memory_mib.map(format_memory),
-            format_memory(DEFAULT_MEMORY_MIB),
+        let memory = number_state(
+            NumberSpec::decimal(1., 1.).max(max_memory),
+            format_gib(DEFAULT_MEMORY_MIB),
+            defaults.memory_mib.map(format_gib).unwrap_or_default(),
+            window,
+            cx,
         );
         let name_input = original
             .is_none()
@@ -323,16 +348,12 @@ impl SettingsView {
         ];
         if features_supported {
             let help = if known.is_empty() {
-                "One feature on each line, in the sequence of installation. There are no features yet.".to_owned()
+                "There are no features yet. Make features on the Environments page.".to_owned()
             } else {
-                format!(
-                    "One feature on each line, in the sequence of installation. Features: {}.",
-                    known.join(", ")
-                )
+                "The host installs the features from top to bottom.".to_owned()
             };
             fields.push(
-                Field::lines("Features", 3)
-                    .placeholder("rust\nzsh")
+                Field::ordered("Features", known.clone())
                     .value(
                         image
                             .features
@@ -522,9 +543,8 @@ impl SettingsView {
                                         PopupMenuItem::new(label)
                                             .checked(*host == current)
                                             .on_click(
-                                            move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-                                                let picked = picked.clone();
-                                                draft_update(&this, cx, |draft| draft.host = picked)
+                                            move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                                                pick_host(&this, picked.clone(), window, cx)
                                             },
                                         ),
                                     );
@@ -835,9 +855,17 @@ impl SettingsView {
                 h_flex()
                     .gap_2()
                     .child(div().w_12().text_sm().child("CPUs"))
-                    .child(div().w(px(120.)).child(Input::new(&draft.cpus).small()))
+                    .child(
+                        div()
+                            .w(px(120.))
+                            .child(number_input(&draft.cpus, None, cx).small()),
+                    )
                     .child(div().w_16().text_sm().child("Memory"))
-                    .child(div().w(px(120.)).child(Input::new(&draft.memory).small())),
+                    .child(
+                        div()
+                            .w(px(140.))
+                            .child(number_input(&draft.memory, Some("GiB"), cx).small()),
+                    ),
             )
             .child(detail(
                 format!(

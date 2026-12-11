@@ -99,7 +99,7 @@ After the first response, the status bar also shows the context and the tokens t
 
 The **+** button of a pane opens a menu with **New session…**, **New terminal**, and **Notes**. The context menu of a session tab has **Rename…**, **System prompt**, and **Archive**.
 
-**New session…** opens a dialog. **Directory** is the [working directory](sessions.md#working-directory) of the session. The default is the root of the codespace. If you type a branch in **Worktree branch**, the session works in a new git worktree of the repository in the directory. See [Worktree sessions](sessions.md#worktree-sessions).
+**New session…** opens a dialog. **Directory** is the [working directory](sessions.md#working-directory) of the session. The default is the root of the codespace. To select a different directory, click a directory in the list to open it, and click the up arrow to go to the parent directory. The list does not show hidden directories. If you type a branch in **Worktree branch**, the session works in a new git worktree of the repository in the directory. See [Worktree sessions](sessions.md#worktree-sessions).
 
 Closing the tab of a session archives the session on the agent, and all clients close its tab. An empty session is deleted instead. To open an archived session again, see [Resume a session](#resume-a-session).
 
@@ -147,7 +147,7 @@ The client then shows the oracle under **Oracles**, and its codespaces in the Co
 2. Select the environment. The default environment of the oracle is selected at first.
 3. Type the name of the codespace, for example `login`. The name has lowercase letters, digits, and dashes. Two open codespaces of an environment cannot have the same name. The codespace shows as `<environment> / <name>`.
 4. Select the preset. The dialog starts with the defaults of the environment and shows them. For a value that the environment does not set, it uses the value of the last codespace of the environment. Each codespace needs a preset. The dialog shows the host of the environment and the model accounts of the preset.
-5. Set the CPU limit and the memory limit, for example `4 GiB`.
+5. Set the CPU limit and the memory limit in GiB, for example `4`. Type a value, or click **−** and **+**. When the host reported its size, the values stop at the CPUs and the memory of the host.
 6. Optional: type the first message and select its model. The agent starts a session with this message when the codespace is ready.
 7. Click **Create**.
 

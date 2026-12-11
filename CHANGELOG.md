@@ -2,6 +2,13 @@
 
 All notable changes to Loom are listed here, newest first. Versions follow [Semantic Versioning](https://semver.org). While Loom is on 0.x, a minor version may include breaking changes.
 
+## Unreleased
+
+### Changes
+
+- **Controls that fit the values in the desktop client.** CPUs, memory, sizes, counts, and the number settings of presets have number fields with **−** and **+** buttons. Memory and volume sizes are in GiB, and the CPUs and the memory of a codespace stop at the size of the host. The features of an image are a list that you add to and put in sequence with arrow buttons. The fonts in **Client settings** come from a list of the installed fonts, with a search field, and the fallback fonts are a list in sequence. **New session** and **Change the working directory** show the directories of the codespace: click a directory to open it. See [New codespace](doc/desktop.md#new-codespace).
+- **The same controls in the Android app.** On the **New codespace** screen, the CPUs and the memory in GiB have **−** and **+** buttons and stop at the size of the host. For a new session and for `/cd` without a path, the app shows the directories of the codespace. See [New codespace](doc/android.md#new-codespace).
+
 ## 0.14.0
 
 ### Upgrade notes

@@ -61,6 +61,7 @@ object LoomIcons {
     val FolderGit = Lucide.drawable.lucide_ic_folder_git_2
     val FolderPlus = Lucide.drawable.lucide_ic_folder_plus
     val FolderSymlink = Lucide.drawable.lucide_ic_folder_symlink
+    val FolderUp = Lucide.drawable.lucide_ic_folder_up
     val FoldVertical = Lucide.drawable.lucide_ic_fold_vertical
     val Gauge = Lucide.drawable.lucide_ic_gauge
     val GitCompare = Lucide.drawable.lucide_ic_git_compare
@@ -78,6 +79,7 @@ object LoomIcons {
     val MessageSquareCode = Lucide.drawable.lucide_ic_message_square_code
     val MessageSquareOff = Lucide.drawable.lucide_ic_message_square_off
     val MessageSquarePlus = Lucide.drawable.lucide_ic_message_square_plus
+    val Minus = Lucide.drawable.lucide_ic_minus
     val More = Lucide.drawable.lucide_ic_ellipsis_vertical
     val Notes = Lucide.drawable.lucide_ic_notebook_pen
     val Palette = Lucide.drawable.lucide_ic_palette

@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use loom_config::{ClientConfig, Theme};
 
+use crate::ui::number::NumberSpec;
 use crate::ui::settings::{Field, Values};
 
 const THEME: usize = 0;
@@ -40,6 +41,24 @@ impl Themes {
             .find(|(n, _)| n == name)
             .map(|(_, dark)| *dark)
     }
+}
+
+pub fn installed_fonts(cx: &gpui::App) -> Vec<String> {
+    let mut names: Vec<String> = cx
+        .text_system()
+        .all_font_names()
+        .into_iter()
+        .filter(|name| !name.is_empty() && !name.starts_with('.'))
+        .collect();
+    names.sort_by_key(|name| name.to_lowercase());
+    names.dedup();
+    names
+}
+
+fn font_choices(fonts: &[String], default: &str) -> Vec<(String, String)> {
+    std::iter::once((String::new(), default.to_owned()))
+        .chain(fonts.iter().map(|name| (name.clone(), name.clone())))
+        .collect()
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -95,32 +114,33 @@ impl ClientForm {
         }
     }
 
-    pub fn fields(&self, themes: &Themes) -> Vec<Field> {
+    pub fn fields(&self, themes: &Themes, fonts: &[String]) -> Vec<Field> {
         let mut names: Vec<String> = themes.names.iter().map(|(name, _)| name.clone()).collect();
         if !names.contains(&self.theme) {
             names.push(self.theme.clone());
         }
+        let size = NumberSpec::decimal(6., 1.).max(Some(72.));
         vec![
             Field::choice("Theme", names).value(self.theme.clone()),
-            Field::text("UI font")
-                .placeholder("The font of the theme")
+            Field::search("UI font", font_choices(fonts, "The font of the theme"))
                 .value(self.ui_font.clone())
                 .half(),
-            Field::text("UI font size")
+            Field::number("UI font size", size)
                 .placeholder("15")
                 .value(self.ui_font_size.clone())
                 .half(),
-            Field::text("Monospace font")
-                .placeholder("The monospace font of the theme")
-                .value(self.mono_font.clone())
-                .half(),
-            Field::text("Monospace font size")
+            Field::search(
+                "Monospace font",
+                font_choices(fonts, "The monospace font of the theme"),
+            )
+            .value(self.mono_font.clone())
+            .half(),
+            Field::number("Monospace font size", size)
                 .placeholder("14")
                 .value(self.mono_font_size.clone())
                 .half(),
-            Field::lines("Fallback fonts", 2)
-                .placeholder("D2Coding")
-                .help("One font family on each line, for the glyphs that the monospace font does not have.")
+            Field::ordered("Fallback fonts", fonts.to_vec())
+                .help("For the glyphs that the monospace font does not have, in this sequence.")
                 .value(self.fallbacks.clone()),
             Field::check("Wrap long lines when a file or diff view opens", self.wrap_lines),
             Field::check(
@@ -229,7 +249,7 @@ mod tests {
             .insert("ctrl-=".into(), "loom::NewTerminal".into());
         let form = ClientForm::of(&config, &themes);
         assert_eq!(form.ui_font_size, "13.5");
-        assert!(form.fields(&themes).len() == KEYMAP + 1);
+        assert!(form.fields(&themes, &[]).len() == KEYMAP + 1);
         assert_eq!(form.apply(&config, &themes), Ok(config));
     }
 

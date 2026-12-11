@@ -12,7 +12,7 @@ use loom_client::oracle_proto::{
     DockerSettings, Host, HostCheck, HostCheckStatus, HostEnvironment, HostLimits, Role,
     VolumeInput, VolumeKind, valid_name,
 };
-use loom_view_model::codespaces::{format_memory, parse_memory};
+use loom_view_model::codespaces::{format_memory, parse_gib};
 use loom_view_model::settings::{
     age, check_problems, limit_duration_field, limits_line, parse_limit_count,
     parse_limit_duration, split_certificates, usage_label, volumes_on_host,
@@ -25,6 +25,7 @@ use super::parts::{
 use super::{SettingsView, card, detail, empty, header, now_unix, small_button};
 use crate::ui::component_update;
 use crate::ui::notify;
+use crate::ui::number::NumberSpec;
 
 fn plural(n: u32, one: &str, many: &str) -> String {
     super::parts::plural(n as usize, one, many)
@@ -181,8 +182,9 @@ impl SettingsView {
             vec![
                 Field::text("Name").placeholder("cache"),
                 Field::choice("Kind", vec!["incus".to_owned(), "directory".to_owned()]),
-                Field::text("Size limit")
-                    .placeholder("20GiB")
+                Field::number("Size limit", NumberSpec::decimal(1., 1.))
+                    .unit("GiB")
+                    .placeholder("No limit")
                     .help("Only for an Incus volume. Empty for no limit."),
                 Field::text("Host path")
                     .placeholder("/srv/data")
@@ -197,10 +199,10 @@ impl SettingsView {
                 let kind = VolumeKind::parse(&values.text(1));
                 let size_mib = match values.optional(2) {
                     None => None,
-                    Some(text) => match parse_memory(&text) {
+                    Some(text) => match parse_gib(&text) {
                         Some(mib) => Some(mib),
                         None => {
-                            return done.fail(format!("{text:?} is not a size such as 20GiB."), window, cx);
+                            return done.fail(format!("{text:?} is not a size in GiB, such as 20."), window, cx);
                         }
                     },
                 };
@@ -349,11 +351,11 @@ impl SettingsView {
             format!("Limits of {name}"),
             Some("Leave a field empty for no maximum, or for the default of the oracle. The limits apply to new codespaces and to the next check of the oracle.".to_owned()),
             vec![
-                Field::text("Maximum codespaces")
+                Field::number("Maximum codespaces", NumberSpec::count(1))
                     .placeholder("no maximum")
                     .value(count(current.max_codespaces))
                     .help("Open codespaces, running or stopped."),
-                Field::text("Maximum running codespaces")
+                Field::number("Maximum running codespaces", NumberSpec::count(1))
                     .placeholder("no maximum")
                     .value(count(current.max_running))
                     .help("Stop or close a codespace to create or resume another one."),
