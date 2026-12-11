@@ -13,6 +13,7 @@ use serde_json::json;
 struct Recorder {
     created: Mutex<Vec<SessionId>>,
     events: Mutex<Vec<(SessionId, SessionEvent)>>,
+    seen: Mutex<Vec<SessionId>>,
 }
 
 impl SessionObserver for Recorder {
@@ -25,6 +26,10 @@ impl SessionObserver for Recorder {
             .lock()
             .unwrap()
             .push((session.clone(), event.clone()));
+    }
+
+    fn seen(&self, session: &SessionId) {
+        self.seen.lock().unwrap().push(session.clone());
     }
 }
 
@@ -77,6 +82,23 @@ async fn state_changes_are_announced_to_every_client() {
     // Marking an idle session seen changes nothing.
     session.mark_seen();
     assert_eq!(session.info().state, SessionState::Idle);
+}
+
+#[tokio::test]
+async fn observers_hear_that_a_session_was_seen_in_any_state() {
+    let h = Harness::new(test_config(PolicyAction::Ask), Vec::new());
+    let recorder = Arc::new(Recorder::default());
+    let agent = agent_with(&h, &recorder, Vec::new());
+    let session = agent.create_session(None).unwrap();
+    session.mark_seen();
+    assert_eq!(*recorder.seen.lock().unwrap(), [session.id().clone()]);
+
+    let id = session.id().clone();
+    drop(agent);
+    let reopened = Arc::new(Recorder::default());
+    let agent = agent_with(&h, &reopened, Vec::new());
+    agent.session(&id).unwrap().mark_seen();
+    assert_eq!(*reopened.seen.lock().unwrap(), [id]);
 }
 
 #[tokio::test]

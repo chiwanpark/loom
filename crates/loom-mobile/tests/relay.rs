@@ -976,7 +976,8 @@ async fn a_phone_is_told_about_approvals_and_ended_turns() {
             .is_err()
     );
 
-    // A completed turn is one, with the first line of its answer.
+    // A decided approval takes its notification down, and a completed turn is
+    // a notification, with the first line of its answer.
     app.until(&conn, "the approval", |app| {
         app.last.as_ref().is_some_and(|u| u.pending_approvals == 1)
     })
@@ -993,6 +994,10 @@ async fn a_phone_is_told_about_approvals_and_ended_turns() {
         .resolve_approval(session.id.clone(), call_id, ApprovalDecision::Allow)
         .await
         .unwrap();
+    let (_, host_id, payload) = fcm.next().await;
+    let seen = loom.open_push(host_id, payload).unwrap();
+    assert_eq!((seen.kind, seen.at), (PushKind::Seen, notice.at));
+    assert_eq!(seen.session, session.id);
     let (_, host_id, payload) = fcm.next().await;
     let notice = loom.open_push(host_id, payload).unwrap();
     assert_eq!(notice.kind, PushKind::Finished);
@@ -1021,7 +1026,7 @@ async fn a_phone_is_told_about_approvals_and_ended_turns() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert_eq!(host.relay_counter("loom_relay_pushes_rejected_total"), 1);
-    assert_eq!(host.relay_counter("loom_relay_pushes_sent_total"), 2);
+    assert_eq!(host.relay_counter("loom_relay_pushes_sent_total"), 3);
 }
 
 /// A phone that knows `host` as the codespace agent of "lab", and its connection to the agent.

@@ -986,6 +986,7 @@ impl Session {
         if idle && self.core.hub.state() == SessionState::Completed {
             self.core.hub.set_state(SessionState::Idle);
         }
+        self.core.hub.seen();
     }
 
     /// The system prompt and the tools that the session's next model call

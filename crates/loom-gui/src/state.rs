@@ -300,17 +300,18 @@ impl AgentConnection {
     }
 
     /// Tells the agent that the user saw a session, when it is completed, so
-    /// that it becomes idle.
-    pub fn mark_seen(&mut self, id: &SessionId, cx: &mut Context<Self>) {
+    /// that it becomes idle, or when the user `opened` it, so that the agent
+    /// takes down its push notifications. Returns whether it told the agent.
+    pub fn mark_seen(&mut self, id: &SessionId, opened: bool, cx: &mut Context<Self>) -> bool {
         let completed = self
             .sessions
             .iter()
             .any(|s| s.id == *id && s.state == SessionState::Completed);
-        if !completed
+        if !(completed || opened)
             || self.status != LinkStatus::Connected
             || !self.marking_seen.insert(id.clone())
         {
-            return;
+            return false;
         }
         let client = self.client.clone();
         let session = id.clone();
@@ -326,6 +327,7 @@ impl AgentConnection {
             let _ = this.update(cx, |this, _| this.marking_seen.remove(&id));
         })
         .detach();
+        true
     }
 
     fn handle(&mut self, note: Notification, cx: &mut Context<Self>) {

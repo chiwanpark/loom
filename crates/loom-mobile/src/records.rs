@@ -162,6 +162,7 @@ pub enum PushKind {
     Finished,
     /// A turn failed.
     Failed,
+    Seen,
 }
 
 impl From<proto::push::PushKind> for PushKind {
@@ -170,6 +171,7 @@ impl From<proto::push::PushKind> for PushKind {
             proto::push::PushKind::Approval => Self::Approval,
             proto::push::PushKind::Finished => Self::Finished,
             proto::push::PushKind::Failed => Self::Failed,
+            proto::push::PushKind::Seen => Self::Seen,
         }
     }
 }

@@ -384,6 +384,8 @@ pub enum Command {
     /// Tells that a person saw the session, for example in a client that
     /// shows it: a [`SessionState::Completed`] session becomes
     /// [`SessionState::Idle`]. Answered with [`Payload::Ok`].
+    /// Clients send it in any state when the person opens the session: the
+    /// agent then takes down the session's push notifications.
     ///
     /// [`SessionState::Completed`]: crate::SessionState::Completed
     /// [`SessionState::Idle`]: crate::SessionState::Idle

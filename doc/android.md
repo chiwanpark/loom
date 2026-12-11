@@ -330,6 +330,8 @@ If you build the app with a Firebase project, it shows a notification in these c
 
 Tap a notification to open the session. The app does not show notifications for the session on the screen. Each type of notification has its own channel in the notification settings of the system.
 
+The notification of a session goes away when you open the session in the app, in the desktop client, or in the app on another device. A notification of a tool call also goes away when a client allows or denies the call. When the app comes back to the screen with the session open, the notification also goes away.
+
 A notification also has buttons. Each button asks you to unlock the phone first.
 
 - **Allow** and **Deny** on a tool call that waits for approval. They allow or deny only this call.
