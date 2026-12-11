@@ -115,7 +115,8 @@ async fn the_notes_have_a_size_limit() {
 /// writes the notes without asking, and the results are not file changes.
 #[tokio::test]
 async fn the_agent_reads_edits_and_writes_the_notes_without_asking() {
-    let config = test_config(PolicyAction::Ask);
+    let mut config = test_config(PolicyAction::Ask);
+    config.tools.parallel_calls = false;
     let h = Harness::new(
         config,
         vec![
@@ -244,6 +245,7 @@ async fn writing_all_the_notes_needs_them_read_first() {
 async fn notes_changes_are_checked() {
     let mut config = test_config(PolicyAction::Allow);
     config.tools.notes.max_bytes = ByteSize::bytes(16);
+    config.tools.parallel_calls = false;
     let h = Harness::new(
         config,
         vec![
@@ -345,7 +347,8 @@ async fn notes_reads_are_not_cut_off() {
 
 #[tokio::test]
 async fn long_notes_are_read_by_their_headings() {
-    let config = test_config(PolicyAction::Allow);
+    let mut config = test_config(PolicyAction::Allow);
+    config.tools.parallel_calls = false;
     let long = format!(
         "# Parser\n- Status: done\n{}\n# Flags\n- Status: waiting\n- END\n",
         "- detail\n".repeat(1000)
@@ -563,7 +566,8 @@ async fn notes_changes_are_announced() {
 /// another session changed them.
 #[tokio::test]
 async fn sessions_share_the_notes_and_see_each_others_changes() {
-    let config = test_config(PolicyAction::Allow);
+    let mut config = test_config(PolicyAction::Allow);
+    config.tools.parallel_calls = false;
     let h = Harness::new(
         config,
         vec![

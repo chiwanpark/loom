@@ -206,15 +206,30 @@ impl ProvidersConfig {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct ToolsConfig {
+    pub parallel_calls: bool,
     pub read: ReadToolConfig,
     pub shell: ShellToolConfig,
     pub web_search: WebSearchToolConfig,
     pub notes: NotesToolConfig,
     pub tasks: TasksToolConfig,
     pub comment_guard: CommentGuardConfig,
+}
+
+impl Default for ToolsConfig {
+    fn default() -> Self {
+        Self {
+            parallel_calls: true,
+            read: ReadToolConfig::default(),
+            shell: ShellToolConfig::default(),
+            web_search: WebSearchToolConfig::default(),
+            notes: NotesToolConfig::default(),
+            tasks: TasksToolConfig::default(),
+            comment_guard: CommentGuardConfig::default(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

@@ -39,8 +39,10 @@ fn summary(tasks: &[Task]) -> Vec<(u32, &str, TaskStatus)> {
 /// the task list without asking, and the results are not file changes.
 #[tokio::test]
 async fn the_agent_reads_and_updates_tasks_without_asking() {
+    let mut config = test_config(loom_config::PolicyAction::Ask);
+    config.tools.parallel_calls = false;
     let h = Harness::new(
-        test_config(loom_config::PolicyAction::Ask),
+        config,
         vec![
             calls(&[
                 ("r1", "tasks_read", json!({})),

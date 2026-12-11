@@ -18,6 +18,7 @@ llm:
   default_reasoning_effort: medium
   providers: {}
 tools:
+  parallel_calls: true
   read:
     max_lines: 2000
     max_bytes: 50KiB

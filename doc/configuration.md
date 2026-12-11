@@ -81,6 +81,7 @@ llm:
 
 | Setting | Meaning |
 | --- | --- |
+| `parallel_calls` | If `true`, the tool calls of one model response run at the same time. If `false`, they run one after another, in their order. See [Tool calls](sessions.md#tool-calls). The default is `true`. |
 | Output limits | The output limits of the `read` and `shell` tools. |
 | Shell | The shell program of the `shell` tool. |
 | `shell.timeout` | The longest time that a `shell` command runs in the foreground. When background jobs are on, a command that runs longer moves to the background as a [job](sessions.md#background-jobs). When background jobs are off, the agent stops the command. A `timeout` in the tool call cannot make this time longer. The default is `1m` when background jobs are on. When they are off, there is no limit by default. |

@@ -656,6 +656,120 @@ async fn interrupt_while_waiting_for_approval_keeps_history_valid() {
     assert_eq!(outcome(&events), Some(TurnOutcome::Completed));
 }
 
+fn result_ids(session: &loom_agent_core::Session) -> Vec<String> {
+    session
+        .history()
+        .into_iter()
+        .filter_map(|m| match m {
+            Message::ToolResult { call_id, .. } => Some(call_id),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn the_calls_of_one_response_run_at_the_same_time() {
+    let h = Harness::new(
+        test_config(PolicyAction::Allow),
+        vec![
+            calls(&[
+                (
+                    "c1",
+                    "shell",
+                    json!({"command": "for i in $(seq 100); do [ -e two ] && break; sleep 0.1; done; ls two"}),
+                ),
+                ("c2", "shell", json!({"command": "touch two"})),
+            ]),
+            text("done"),
+        ],
+    );
+    let session = h.agent.create_session(None).unwrap();
+    let mut sub = session.subscribe(None);
+    let events = run_turn(&session, &mut sub, "go").await;
+    assert_eq!(outcome(&events), Some(TurnOutcome::Completed));
+    let results = finished_results(&events);
+    assert_eq!(results.len(), 2);
+    assert!(results.iter().all(|(_, error)| !error), "{results:?}");
+    assert_eq!(result_ids(&session), ["c1", "c2"]);
+}
+
+#[tokio::test]
+async fn without_parallel_calls_the_calls_run_in_order() {
+    let mut config = test_config(PolicyAction::Allow);
+    config.tools.parallel_calls = false;
+    let h = Harness::new(
+        config,
+        vec![
+            calls(&[
+                (
+                    "c1",
+                    "shell",
+                    json!({"command": "sleep 0.5; echo one >> order"}),
+                ),
+                ("c2", "shell", json!({"command": "echo two >> order"})),
+            ]),
+            text("done"),
+        ],
+    );
+    let session = h.agent.create_session(None).unwrap();
+    let mut sub = session.subscribe(None);
+    let events = run_turn(&session, &mut sub, "go").await;
+    assert_eq!(outcome(&events), Some(TurnOutcome::Completed));
+    assert_eq!(
+        std::fs::read_to_string(h.workspace.join("order")).unwrap(),
+        "one\ntwo\n"
+    );
+    assert_eq!(result_ids(&session), ["c1", "c2"]);
+    assert!(
+        !h.provider.requests()[1]
+            .system
+            .as_ref()
+            .unwrap()
+            .contains("# Tool calls")
+    );
+}
+
+#[tokio::test]
+async fn the_session_waits_for_approval_while_any_parallel_call_does() {
+    let h = Harness::new(
+        test_config(PolicyAction::Ask),
+        vec![
+            calls(&[
+                ("c1", "write", json!({"path": "a.txt", "content": "A"})),
+                ("c2", "write", json!({"path": "b.txt", "content": "B"})),
+            ]),
+            text("done"),
+        ],
+    );
+    let session = h.agent.create_session(None).unwrap();
+    let mut sub = session.subscribe(None);
+    session.send_prompt(vec![ContentPart::text("go")]).unwrap();
+    let waiting = |e: &SessionEvent| matches!(e, SessionEvent::ApprovalRequired { .. });
+    collect_until(&mut sub, waiting).await;
+    collect_until(&mut sub, waiting).await;
+    session.resolve_approval("c1", Decision::Allow).unwrap();
+    collect_until(
+        &mut sub,
+        |e| matches!(e, SessionEvent::ToolCallFinished { call_id, .. } if call_id == "c1"),
+    )
+    .await;
+    assert!(h.workspace.join("a.txt").exists());
+    assert_eq!(session.info().state, SessionState::WaitingApproval);
+
+    session.resolve_approval("c2", Decision::Allow).unwrap();
+    let events = collect_until(&mut sub, |e| matches!(e, SessionEvent::TurnFinished { .. })).await;
+    assert_eq!(outcome(&events), Some(TurnOutcome::Completed));
+    assert!(h.workspace.join("b.txt").exists());
+    assert_eq!(result_ids(&session), ["c1", "c2"]);
+    assert!(
+        h.provider.requests()[0]
+            .system
+            .as_ref()
+            .unwrap()
+            .contains("# Tool calls")
+    );
+}
+
 #[tokio::test]
 async fn interrupt_cancels_streaming_and_running_tools() {
     let h = Harness::new(test_config(PolicyAction::Allow), vec![Script::Hang]);

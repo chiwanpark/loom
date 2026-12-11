@@ -1213,6 +1213,7 @@ async fn prompt_and_tools(core: &Core, runtime: &Runtime) -> (SystemPrompt, Vec<
         skills: Some(&catalog),
         environment: Some(&environment),
         comment_guard,
+        parallel_calls: runtime.config.tools.parallel_calls,
     })
     .await;
     (prompt, specs)
@@ -1333,18 +1334,35 @@ async fn turn_loop(core: &Arc<Core>, cancel: &CancellationToken) -> Result<(), T
             return Ok(());
         }
         let max_chars = runtime.config.context.max_tool_output_tokens as usize * CHARS_PER_TOKEN;
-        let mut interrupted = false;
-        for call in &calls {
-            let (result, images) = if interrupted {
-                (
-                    convert::error_result("not run: the turn was interrupted"),
-                    Vec::new(),
-                )
+        let states = CallStates::new(core, calls.len());
+        let outcomes =
+            if runtime.config.tools.parallel_calls {
+                futures::future::join_all(calls.iter().enumerate().map(|(index, call)| {
+                    run_tool_call(core, &runtime, call, cancel, &states, index)
+                }))
+                .await
             } else {
-                let (result, images, cancelled) = run_tool_call(core, &runtime, call, cancel).await;
-                interrupted = cancelled || cancel.is_cancelled();
-                (result, images)
+                let mut outcomes = Vec::with_capacity(calls.len());
+                let mut interrupted = false;
+                for (index, call) in calls.iter().enumerate() {
+                    if interrupted {
+                        outcomes.push((
+                            convert::error_result("not run: the turn was interrupted"),
+                            Vec::new(),
+                            true,
+                        ));
+                        continue;
+                    }
+                    let outcome = run_tool_call(core, &runtime, call, cancel, &states, index).await;
+                    interrupted = outcome.2 || cancel.is_cancelled();
+                    outcomes.push(outcome);
+                }
+                outcomes
             };
+        let interrupted =
+            cancel.is_cancelled() || outcomes.iter().any(|(_, _, cancelled)| *cancelled);
+        let mut state = core.lock();
+        for (call, (result, images, _)) in calls.iter().zip(outcomes) {
             // The notes are capped by their own limit, and a cut-off read
             // would lose their end if the agent wrote the notes back.
             let content = if call.name == NOTES_READ_TOOL {
@@ -1352,7 +1370,6 @@ async fn turn_loop(core: &Arc<Core>, cancel: &CancellationToken) -> Result<(), T
             } else {
                 convert::cap_chars(&result.content, max_chars.max(1))
             };
-            let mut state = core.lock();
             if !result.is_error && (call.name == NOTES_EDIT_TOOL || call.name == NOTES_WRITE_TOOL) {
                 state.wrote_notes = true;
             }
@@ -1365,6 +1382,7 @@ async fn turn_loop(core: &Arc<Core>, cancel: &CancellationToken) -> Result<(), T
                 is_error: result.is_error,
             });
         }
+        drop(state);
         core.persist();
         if interrupted {
             return Err(TurnError::Interrupted);
@@ -1530,11 +1548,42 @@ fn skip_tool_call(core: &Core, call: &LlmToolCall, reason: &str) -> ToolResult {
     result
 }
 
+struct CallStates<'a> {
+    core: &'a Core,
+    states: Mutex<Vec<Option<SessionState>>>,
+}
+
+impl<'a> CallStates<'a> {
+    fn new(core: &'a Core, calls: usize) -> Self {
+        Self {
+            core,
+            states: Mutex::new(vec![None; calls]),
+        }
+    }
+
+    fn set(&self, index: usize, state: Option<SessionState>) {
+        let mut states = self.states.lock().unwrap_or_else(|e| e.into_inner());
+        states[index] = state;
+        let shown = [
+            SessionState::WaitingApproval,
+            SessionState::RunningTool,
+            SessionState::WaitingForJob,
+        ]
+        .into_iter()
+        .find(|shown| states.contains(&Some(*shown)));
+        if let Some(shown) = shown {
+            self.core.hub.set_state(shown);
+        }
+    }
+}
+
 async fn run_tool_call(
     core: &Arc<Core>,
     runtime: &Runtime,
     call: &LlmToolCall,
     cancel: &CancellationToken,
+    states: &CallStates<'_>,
+    index: usize,
 ) -> (ToolResult, Vec<loom_llm::InputContent>, bool) {
     let environment = core.environment.snapshot(&runtime.config.environment);
     let redactor = environment.command.redactor.clone();
@@ -1556,6 +1605,7 @@ async fn run_tool_call(
     });
     let finish_with_images = |result: ToolResult, images, cancelled: bool| {
         let result = convert::redact_result(&redactor, result);
+        states.set(index, None);
         core.emit(SessionEvent::ToolCallFinished {
             call_id: call_id.clone(),
             result: result.clone(),
@@ -1635,7 +1685,7 @@ async fn run_tool_call(
         PolicyAction::Ask => {
             let (tx, rx) = oneshot::channel();
             core.lock().approvals.insert(call_id.clone(), tx);
-            core.hub.set_state(SessionState::WaitingApproval);
+            states.set(index, Some(SessionState::WaitingApproval));
             core.emit(SessionEvent::ApprovalRequired {
                 call_id: call_id.clone(),
                 reason: verdict.reason,
@@ -1668,11 +1718,14 @@ async fn run_tool_call(
     core.emit(SessionEvent::ToolCallStarted {
         call_id: call_id.clone(),
     });
-    core.hub.set_state(if call.name == JOB_WAIT_TOOL {
-        SessionState::WaitingForJob
-    } else {
-        SessionState::RunningTool
-    });
+    states.set(
+        index,
+        Some(if call.name == JOB_WAIT_TOOL {
+            SessionState::WaitingForJob
+        } else {
+            SessionState::RunningTool
+        }),
+    );
     let (output_tx, mut output_rx) = mpsc::channel(OUTPUT_CHANNEL);
     let comment_guard = core.lock().comment_guard;
     let ctx = ToolContext::new(core.workspace())
