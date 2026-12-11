@@ -39,6 +39,9 @@ pub struct AgentConfig {
     #[serde(skip)]
     #[schemars(skip)]
     pub legacy_system_prompt: bool,
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub legacy_allowed_dirs: bool,
 }
 
 impl Default for AgentConfig {
@@ -64,6 +67,7 @@ impl Default for AgentConfig {
             telemetry: TelemetryConfig::default(),
             legacy_sandbox: false,
             legacy_system_prompt: false,
+            legacy_allowed_dirs: false,
         }
     }
 }
@@ -205,10 +209,6 @@ impl ProvidersConfig {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct ToolsConfig {
-    /// Directories outside the workspace that the read, edit, and write
-    /// tools may read and change. Absolute, or starting with `~`.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub allowed_dirs: Vec<PathBuf>,
     pub read: ReadToolConfig,
     pub shell: ShellToolConfig,
     pub web_search: WebSearchToolConfig,
@@ -774,7 +774,6 @@ impl AgentConfig {
         self.terminal.shell.iter_mut().for_each(expand);
         self.policy.harmful.allow_paths.iter_mut().for_each(expand);
         self.skills.paths.iter_mut().for_each(expand);
-        self.tools.allowed_dirs.iter_mut().for_each(expand);
         expand(&mut self.tools.shell.program);
     }
 
@@ -795,14 +794,6 @@ impl AgentConfig {
                 return Err(invalid(
                     &format!("allowed_roots[{index}]"),
                     format!("{} must be an absolute path", root.display()),
-                ));
-            }
-        }
-        for (index, dir) in self.tools.allowed_dirs.iter().enumerate() {
-            if !dir.is_absolute() {
-                return Err(invalid(
-                    &format!("tools.allowed_dirs[{index}]"),
-                    format!("{} must be an absolute path", dir.display()),
                 ));
             }
         }

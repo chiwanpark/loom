@@ -39,23 +39,28 @@ Rules can also use `allow_harmful`, for example to allow `git push --force` in a
 
 ## Harmful tool calls
 
-When the policy allows a `shell`, `edit`, or `write` call, the agent first examines the call. If the call can be harmful, the agent asks for your approval and shows the reason.
+When the policy allows a `shell`, `read`, `edit`, or `write` call, the agent first examines the call. If the call can be harmful, the agent asks for your approval and shows the reason.
+
+The `read`, `edit`, and `write` tools can read and change files outside the workspace, as shell commands can. The policy decides on these calls: `ask` and `allow` ask for your approval of a call that can be harmful, `allow_harmful` runs it, and `deny` refuses it.
 
 These calls can be harmful:
 
 - `rm`, `rmdir`, `unlink`, `shred`, `mv`, `cp`, `chmod`, `chown`, `chgrp`, `tee`, `touch`, `truncate`, `dd`, and `ln` on a path outside the workspace. In a codespace, the workspace is all of `/workspaces`, also when the working directory of the session is a subdirectory.
 - Output redirects (`>` and `>>`) to a path outside the workspace.
 - `find -delete`, `find -exec rm`, `xargs rm`, and `rsync --delete` on a path outside the workspace.
+- `edit` and `write` calls on a path outside the workspace.
+- `read` calls on a path outside the workspace, because the file can have private data. Reads in the directories of the listed [skills](skills.md) are not harmful.
 - Changes to the `.env` files and to the `.git` directory at the root of the workspace, and at the root of each git repository in the workspace, for example `/workspaces/app/.git`. Changes to `.env.example` are not harmful.
 - Destructive git commands: `git checkout --`, `git restore`, `git reset --hard`, `git reset --merge`, `git push --force`, `git clean -f`, `git branch -D`, `git stash drop`, and `git stash clear`. `git restore --staged` is not harmful.
 - `edit` and `write` calls on a protected path or a denied path.
 
 These changes are not harmful:
 
-- Changes in the temporary directories: `/tmp`, `/var/tmp`, and `$TMPDIR`.
-- Changes in `policy.harmful.allow_paths`.
-- Changes by the `edit` and `write` tools in `tools.allowed_dirs`. Changes by shell commands in these directories are harmful.
+- Changes and reads in the temporary directories: `/tmp`, `/var/tmp`, and `$TMPDIR`.
+- Changes and reads in `policy.harmful.allow_paths`.
 - Changes to `/dev/null` and to the standard streams. The deletion of these files is harmful.
+
+A rule has priority over `policy.default`. Thus, the default rule that allows `read` asks for a read outside the workspace, also when the session uses `allow-harmful`. To read these files without approval, add their directory to `policy.harmful.allow_paths`, or change the action of the rule to `allow_harmful`.
 
 ### Paths
 

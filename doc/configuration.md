@@ -35,6 +35,8 @@ The agent of a codespace sets `allowed_roots`, `socket`, `storage`, `lifecycle`,
 
 Loom does not have the `sandbox` section any more. The agent still reads a file with this section and writes a warning in its log. It uses `sandbox.max_output` as `tools.shell.max_saved_output` and adds `sandbox.writable` to `policy.harmful.allow_paths`. It ignores `sandbox.backend` and `sandbox.network`. Remove the section from the file.
 
+Loom does not have the `tools.allowed_dirs` setting any more. The agent still reads a file with this setting, ignores it, and writes a warning in its log. To read and change files in these directories without approval, add them to `policy.harmful.allow_paths`. Remove the setting from the file.
+
 ### Model providers
 
 | Provider | Sign-in |
@@ -88,11 +90,10 @@ llm:
 | `notes.max_bytes` | The maximum size of the [notes](sessions.md#notes-and-tasks). The default is 64 KiB. |
 | `notes.cleanup` | If `true`, the model of a session cleans up the notes after you archive the session, when the session changed the notes. See [Cleanup after an archive](sessions.md#cleanup-after-an-archive). The default is `true`. |
 | `tasks.max_items` | The maximum number of tasks in a task list. The default is 100. |
-| `allowed_dirs` | Directories outside the workspace for the `read`, `edit`, and `write` tools. |
 
 The `search_web` tool uses an OpenAI model to search the web. It needs the `openai-codex` sign-in. Without this sign-in, the model cannot use the tool.
 
-`allowed_dirs` lets the `read`, `edit`, and `write` tools read and change files outside the workspace, for example in `~/notes`. Each path must be absolute or start with `~`. The system prompt shows these directories. The policy still applies to each tool call.
+The `read`, `edit`, and `write` tools can read and change files outside the workspace when the policy allows the call. A call on a path outside the workspace can be [harmful](policy.md#harmful-tool-calls), so the `allow` action asks for your approval. Calls in `policy.harmful.allow_paths` are not harmful.
 
 ### Limits
 

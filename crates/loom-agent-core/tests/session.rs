@@ -263,11 +263,9 @@ async fn skills_are_listed_and_loaded_and_their_files_read() {
         vec![
             calls(&[("c1", "skill", json!({"name": "pdf"}))]),
             calls(&[("c2", "read", json!({"path": reference}))]),
-            calls(&[("c3", "read", json!({"path": dir.path().join("secret.txt")}))]),
             text("done"),
         ],
     );
-    std::fs::write(dir.path().join("secret.txt"), "secret").unwrap();
     let session = h.agent.create_session(None).unwrap();
     let tools = |prompt: &loom_proto::SystemPrompt| -> Vec<String> {
         prompt.tools.iter().map(|t| t.name.clone()).collect()
@@ -296,7 +294,7 @@ async fn skills_are_listed_and_loaded_and_their_files_read() {
     assert_eq!(outcome(&events), Some(TurnOutcome::Completed));
     // No approval was asked: the default rule allows read, and skill is allowed.
     let results = finished_results(&events);
-    assert_eq!(results.len(), 3);
+    assert_eq!(results.len(), 2);
     let (content, is_error) = &results[0];
     assert!(!is_error, "{content}");
     assert!(
@@ -305,11 +303,6 @@ async fn skills_are_listed_and_loaded_and_their_files_read() {
     );
     assert!(content.contains(&format!("Skill directory: {}", skill_dir.display())));
     assert_eq!(results[1], ("PDF REFERENCE\n".to_owned(), false));
-    let (content, is_error) = &results[2];
-    assert!(
-        *is_error && content.contains("outside the workspace"),
-        "{content}"
-    );
 }
 
 #[tokio::test]
@@ -389,6 +382,70 @@ async fn allow_asks_for_harmful_calls_and_allow_harmful_does_not() {
             .any(|e| matches!(e, SessionEvent::ApprovalRequired { .. }))
     );
     assert!(!finished_results(&events)[0].0.contains("denied"));
+}
+
+#[tokio::test]
+async fn file_tools_outside_the_workspace_follow_the_policy() {
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let path = dir.path().canonicalize().unwrap().join("pod/train.sh");
+    let write = || calls(&[("c1", "write", json!({"path": path, "content": "echo hi\n"}))]);
+    let read = || calls(&[("c2", "read", json!({"path": path}))]);
+    let h = Harness::new(
+        test_config(PolicyAction::Allow),
+        vec![
+            write(),
+            text("denied"),
+            write(),
+            text("written"),
+            read(),
+            text("read"),
+        ],
+    );
+    let session = h.agent.create_session(None).unwrap();
+    let mut sub = session.subscribe(None);
+    session
+        .send_prompt(vec![ContentPart::text("write")])
+        .unwrap();
+    let events = collect_until(&mut sub, |e| {
+        matches!(e, SessionEvent::ApprovalRequired { .. })
+    })
+    .await;
+    let Some(SessionEvent::ApprovalRequired { reason, .. }) = events.last() else {
+        panic!("expected an approval request");
+    };
+    assert!(reason.contains("outside"), "{reason}");
+    session.resolve_approval("c1", Decision::Deny).unwrap();
+    collect_until(&mut sub, |e| matches!(e, SessionEvent::TurnFinished { .. })).await;
+    assert!(!path.exists());
+
+    session.set_policy_default(PolicyAction::AllowHarmful);
+    let events = run_turn(&session, &mut sub, "write").await;
+    let approvals = |events: &[SessionEvent]| {
+        events
+            .iter()
+            .any(|e| matches!(e, SessionEvent::ApprovalRequired { .. }))
+    };
+    assert!(!approvals(&events));
+    assert!(!finished_results(&events)[0].1, "{events:?}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "echo hi\n");
+
+    session
+        .send_prompt(vec![ContentPart::text("read")])
+        .unwrap();
+    let events = collect_until(&mut sub, |e| {
+        matches!(e, SessionEvent::ApprovalRequired { .. })
+    })
+    .await;
+    let Some(SessionEvent::ApprovalRequired { reason, .. }) = events.last() else {
+        panic!("expected an approval request");
+    };
+    assert!(reason.contains("file read"), "{reason}");
+    session.resolve_approval("c2", Decision::Allow).unwrap();
+    let events = collect_until(&mut sub, |e| matches!(e, SessionEvent::TurnFinished { .. })).await;
+    assert_eq!(
+        finished_results(&events)[0],
+        ("echo hi\n".to_owned(), false)
+    );
 }
 
 #[tokio::test]

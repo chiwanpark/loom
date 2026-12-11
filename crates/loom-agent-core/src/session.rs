@@ -1212,7 +1212,6 @@ async fn prompt_and_tools(core: &Core, runtime: &Runtime) -> (SystemPrompt, Vec<
         tools: &specs,
         skills: Some(&catalog),
         environment: Some(&environment),
-        allowed_dirs: &runtime.config.tools.allowed_dirs,
         comment_guard,
     })
     .await;
@@ -1606,12 +1605,16 @@ async fn run_tool_call(
     };
     if matches!(verdict.action, PolicyAction::Allow | PolicyAction::Ask) {
         let config = runtime.config.policy.harmful.clone();
-        let allowed_dirs = runtime.config.tools.allowed_dirs.clone();
+        let skill_dirs = core
+            .skill_dirs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         let workspace = core.workspace();
         let env = environment.command.clone();
         let (name, args) = (call.name.clone(), call.arguments.clone());
         let checked = tokio::task::spawn_blocking(move || {
-            harmful::check(&config, &allowed_dirs, workspace, &env, &name, &args)
+            harmful::check(&config, &skill_dirs, workspace, &env, &name, &args)
         })
         .await
         .unwrap_or_else(|err| Err(format!("the check failed: {err}")));
@@ -1671,27 +1674,11 @@ async fn run_tool_call(
         SessionState::RunningTool
     });
     let (output_tx, mut output_rx) = mpsc::channel(OUTPUT_CHANNEL);
-    let skill_dirs = core
-        .skill_dirs
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
-    let allowed_dirs = Arc::new(
-        runtime
-            .config
-            .tools
-            .allowed_dirs
-            .iter()
-            .map(|dir| loom_tools::canonical_dir(dir))
-            .collect(),
-    );
     let comment_guard = core.lock().comment_guard;
     let ctx = ToolContext::new(core.workspace())
         .with_comment_guard(Some(comment_guard))
         .with_notes(core.notes().access(core.id.clone()))
         .with_tasks(Arc::new(SessionTasks(core.clone())))
-        .with_readable(skill_dirs)
-        .with_allowed(allowed_dirs)
         .with_files(core.files.clone())
         .with_env(environment.command.clone())
         .with_jobs(

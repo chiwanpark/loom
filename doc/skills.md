@@ -32,7 +32,7 @@ The agent reads the directories before each model call. New and changed skills a
 
 The list does not include hidden files and files that tools make: `__pycache__`, `node_modules`, Python virtual environments, `*.pyc`, `*.pyo`, `*~`, and `Thumbs.db`.
 
-The `read` tool can read the files in the directory of each listed skill, also outside the workspace. The other file tools cannot change these files.
+When the policy allows `read`, the `read` tool reads the files in the directory of each listed skill without approval, also outside the workspace. A change to these files by the `edit` and `write` tools outside the workspace is [harmful](policy.md#harmful-tool-calls).
 
 The model runs the scripts of a skill with the `shell` tool. The normal policy applies.
 

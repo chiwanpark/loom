@@ -692,26 +692,13 @@ diff --git a/a.txt b/a.txt
     }
 
     #[tokio::test]
-    async fn rejects_paths_outside_the_workspace() {
-        let (_dir, ctx) = context();
-        let result = edit(&ctx, "--- /dev/null\n+++ /etc/loom-test\n@@\n+x\n").await;
-        assert!(matches!(result, Err(ToolError::OutsideWorkspace(_))));
-    }
-
-    #[tokio::test]
-    async fn edits_files_in_allowed_directories() {
+    async fn edits_files_outside_the_workspace() {
         let outside = tempfile::tempdir().unwrap();
-        let allowed = outside.path().canonicalize().unwrap();
-        let path = allowed.join("notes.md");
+        let path = outside.path().canonicalize().unwrap().join("notes.md");
         std::fs::write(&path, "a\nb\n").unwrap();
         let (_dir, ctx) = context();
         let header = path.display();
         let patch = format!("--- {header}\n+++ {header}\n@@ -1,2 +1,2 @@\n a\n-b\n+c\n");
-        assert!(matches!(
-            edit(&ctx, &patch).await,
-            Err(ToolError::OutsideWorkspace(_))
-        ));
-        let ctx = ctx.with_allowed(Arc::new(vec![allowed]));
         let output = edit(&ctx, &patch).await.unwrap();
         assert_eq!(
             output.content,

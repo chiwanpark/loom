@@ -178,13 +178,6 @@ pub const SECTIONS: &[Section] = &[
         title: "Tools",
         help: "The limits of the read and shell tools, the notes, and the task list.",
         fields: &[
-            hint(
-                "tools.allowed_dirs",
-                "Allowed directories",
-                Kind::List,
-                "~/notes",
-                "Directories outside the workspace for the read, edit, and write tools. Each path must be absolute or start with ~. One path on each line.",
-            ),
             field(
                 "tools.read.max_lines",
                 "Read: maximum lines",
@@ -1020,10 +1013,10 @@ mod tests {
         ));
         assert!(doc.is_empty());
         assert_eq!(
-            placeholder(&SECTIONS[3].fields[1], &defaults),
+            placeholder(&SECTIONS[3].fields[0], &defaults),
             "2000",
             "{}",
-            SECTIONS[3].fields[1].path
+            SECTIONS[3].fields[0].path
         );
     }
 

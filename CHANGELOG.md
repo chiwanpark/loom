@@ -2,6 +2,16 @@
 
 All notable changes to Loom are listed here, newest first. Versions follow [Semantic Versioning](https://semver.org). While Loom is on 0.x, a minor version may include breaking changes.
 
+## Unreleased
+
+### Upgrade notes
+
+- **`tools.allowed_dirs` is removed.** The agent ignores the setting and writes a warning in its log. To read and change files in these directories without approval, add them to `policy.harmful.allow_paths`. Changes by shell commands in these paths are then not harmful either. See [Agent configuration](doc/configuration.md#tools).
+
+### Changes
+
+- **The file tools follow the policy outside the workspace.** The `read`, `edit`, and `write` tools no longer refuse paths outside the workspace. The policy decides on these calls as on shell commands: a call on a path outside the workspace can be harmful, so `allow` asks for your approval and `allow_harmful` runs the call. A read outside the workspace can be harmful too, because the file can have private data. Calls in the temporary directories and in `policy.harmful.allow_paths` are not harmful, and reads in the directories of skills are not harmful either. See [Harmful tool calls](doc/policy.md#harmful-tool-calls).
+
 ## 0.15.0
 
 ### Changes

@@ -37,10 +37,11 @@ fn analyzer(
 /// Whether a call may harm data outside the workspace, the `.env` files or
 /// the `.git` directory of a repository, or the git history; `Err` gives the reason.
 /// Changes in `config.allow_paths` are not harmful.
-/// Changes by the file tools in `allowed_dirs` are not harmful either.
+/// A read outside the workspace may harm privacy, unless it is in
+/// `config.allow_paths` or `skill_dirs`.
 pub(crate) fn check(
     config: &HarmfulConfig,
-    allowed_dirs: &[PathBuf],
+    skill_dirs: &[PathBuf],
     workspace: Arc<Workspace>,
     env: &CommandEnv,
     tool: &str,
@@ -55,12 +56,11 @@ pub(crate) fn check(
             None => Ok(()),
         };
     }
-    if tool != "write" && tool != "edit" {
+    if !matches!(tool, "read" | "write" | "edit") {
         return Ok(());
     }
-    let allowed: Vec<PathBuf> = allowed_dirs.iter().map(|dir| canonical_dir(dir)).collect();
-    let ctx = ToolContext::new(workspace.clone()).with_allowed(Arc::new(allowed.clone()));
-    let paths: Vec<PathBuf> = if tool == "write" {
+    let ctx = ToolContext::new(workspace.clone());
+    let paths: Vec<PathBuf> = if tool != "edit" {
         text("path")
             .and_then(|path| ctx.resolve(path).ok())
             .into_iter()
@@ -73,11 +73,21 @@ pub(crate) fn check(
     if paths.is_empty() {
         return Ok(());
     }
-    let allowed: Vec<PathBuf> = config.allow_paths.iter().cloned().chain(allowed).collect();
-    let analyzer = analyzer(config, &allowed, &workspace, env);
-    paths
+    let readable: &[PathBuf] = if tool == "read" { skill_dirs } else { &[] };
+    let allowed: Vec<PathBuf> = config
+        .allow_paths
         .iter()
-        .try_for_each(|path| analyzer.validate_path(&path.to_string_lossy()))
+        .cloned()
+        .chain(readable.iter().map(|dir| canonical_dir(dir)))
+        .collect();
+    let analyzer = analyzer(config, &allowed, &workspace, env);
+    paths.iter().try_for_each(|path| {
+        let path = path.to_string_lossy();
+        match tool {
+            "read" => analyzer.validate_read(&path),
+            _ => analyzer.validate_path(&path),
+        }
+    })
 }
 
 #[cfg(test)]
@@ -94,16 +104,18 @@ mod tests {
         let workspace = Arc::new(Workspace::new(dir.path().join("ws")).unwrap());
         let outside = dir.path().canonicalize().unwrap();
         let cache = outside.join("cache");
-        let notes = outside.join("notes");
+        let skill = outside.join("skill");
         let env = CommandEnv::default();
-        let run = |writable: &[PathBuf], allowed: &[PathBuf], tool: &str, args: Value| {
+        let run_with = |writable: &[PathBuf], skills: &[PathBuf], tool: &str, args: Value| {
             let config = HarmfulConfig {
                 allow_paths: writable.to_vec(),
                 ..HarmfulConfig::default()
             };
-            check(&config, allowed, workspace.clone(), &env, tool, &args)
+            check(&config, skills, workspace.clone(), &env, tool, &args)
         };
-        let check = |tool: &str, args: Value| run(&[], &[], tool, args);
+        let run =
+            |writable: &[PathBuf], tool: &str, args: Value| run_with(writable, &[], tool, args);
+        let check = |tool: &str, args: Value| run(&[], tool, args);
         assert!(check("shell", json!({"command": "git reset --hard"})).is_err());
         assert!(check("shell", json!({"command": "ls"})).is_ok());
         assert!(check("write", json!({"path": ".git/config", "content": ""})).is_err());
@@ -114,15 +126,33 @@ mod tests {
 
         let command = json!({"command": format!("rm -rf {}/old", cache.display())});
         assert!(check("shell", command.clone()).is_err());
-        assert!(run(&[cache], &[], "shell", command).is_ok());
+        assert!(run(&[cache], "shell", command).is_ok());
 
-        let note = notes.join("a.md").display().to_string();
-        let allowed = [notes];
-        let write = json!({"path": note, "content": "x"});
-        assert!(run(&[], &allowed, "write", write).is_ok());
-        let patch = format!("--- /dev/null\n+++ {note}\n@@\n+x\n");
-        assert!(run(&[], &allowed, "edit", json!({ "patch": patch })).is_ok());
-        let command = json!({"command": format!("rm {note}")});
-        assert!(run(&[], &allowed, "shell", command).is_err());
+        let other = outside.join("other/a.txt").display().to_string();
+        let write = json!({"path": other, "content": "x"});
+        assert!(check("write", write.clone()).is_err());
+        assert!(run(&[outside.join("other")], "write", write).is_ok());
+        let patch = format!("--- /dev/null\n+++ {other}\n@@\n+x\n");
+        assert!(check("edit", json!({ "patch": patch.clone() })).is_err());
+        assert!(run(&[outside.join("other")], "edit", json!({ "patch": patch })).is_ok());
+        assert!(
+            check(
+                "write",
+                json!({"path": "/tmp/pod/train.sh", "content": "x"})
+            )
+            .is_ok()
+        );
+        assert!(check("write", json!({"path": "../escape.txt", "content": "x"})).is_err());
+
+        let read = json!({"path": other});
+        assert!(check("read", read.clone()).is_err());
+        assert!(run(&[outside.join("other")], "read", read).is_ok());
+        assert!(check("read", json!({"path": "/tmp/pod/train.sh"})).is_ok());
+        let reference = json!({"path": skill.join("REFERENCE.md")});
+        assert!(check("read", reference.clone()).is_err());
+        let skills = [skill.clone()];
+        assert!(run_with(&[], &skills, "read", reference).is_ok());
+        let write = json!({"path": skill.join("REFERENCE.md"), "content": "x"});
+        assert!(run_with(&[], &skills, "write", write).is_err());
     }
 }
