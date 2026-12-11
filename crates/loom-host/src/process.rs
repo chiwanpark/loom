@@ -548,6 +548,7 @@ mod tests {
             cpus: 1,
             memory_mib: 512,
             environment: InstanceEnvironment::default(),
+            environment_name: None,
             bootstrap: Bootstrap {
                 link: "loom+ws://127.0.0.1:1/x".into(),
                 codespace: id.into(),

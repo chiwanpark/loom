@@ -487,6 +487,8 @@ pub struct CreateInstance {
     pub memory_mib: u64,
     #[serde(default)]
     pub environment: InstanceEnvironment,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment_name: Option<String>,
     pub bootstrap: Bootstrap,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_version: Option<String>,
@@ -500,6 +502,8 @@ pub struct CreateInstance {
 pub struct PrebuildImage {
     #[serde(default)]
     pub environment: InstanceEnvironment,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment_name: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keep_environments: Vec<InstanceEnvironment>,
 }

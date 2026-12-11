@@ -115,7 +115,9 @@ The `incus` driver builds an image for each combination of the image of an envir
 2. It puts the environment variables into `/etc/loom/environment`, the CA certificates into `/usr/local/share/ca-certificates/`, and the registry mirrors into `/etc/docker/daemon.json`.
 3. It runs the base script as root. The script installs Git, the GitHub CLI, curl, sudo, and Docker CE. It makes the user `dev` (UID 1000) with sudo and the `docker` group, and the directory `/workspaces`.
 4. It runs the setup script of the environment as root, if there is one. The setup scripts of the features of the environment are part of this script. See [Features](#features).
-5. It stops the container and publishes it as `loom-image-<hash>`, with zstd compression if Incus can use it.
+5. It stops the container and publishes it as `loom-image-<hash>`, with zstd compression if Incus can use it. The description of the image has the name of the environment and the base image, for example `Loom image of the environment rust from images:debian/13`.
+
+The hash comes from the content of the image and the host settings, not from the name of the environment. Environments with the same image use one image, and its description has the name of the environment that built it. Renaming an environment does not build a new image.
 
 Define environments and their images on the **Environments** page of the oracle settings in the desktop client. You can prebuild the image of an environment on its host with **Prebuild** before launching a codespace. Otherwise, the first codespace after a change waits for the build. On a test host with the `dir` pool, the first codespace took 50 seconds with the build. On the test hosts, a codespace from an existing image took 4 to 6 seconds.
 
