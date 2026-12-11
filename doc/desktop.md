@@ -99,7 +99,7 @@ After the first response, the status bar also shows the context and the tokens t
 
 The **+** button of a pane opens a menu with **New session…**, **New terminal**, and **Notes**. The context menu of a session tab has **Rename…**, **System prompt**, and **Archive**.
 
-**New session…** opens a dialog. **Directory** is the [working directory](sessions.md#working-directory) of the session. The default is the root of the codespace. To select a different directory, click a directory in the list to open it, and click the up arrow to go to the parent directory. The list does not show hidden directories. If you type a branch in **Worktree branch**, the session works in a new git worktree of the repository in the directory. See [Worktree sessions](sessions.md#worktree-sessions).
+**New session…** opens a dialog. **Name** is the title of the session. Without a name, the session gets its title from its first message. **Directory** is the [working directory](sessions.md#working-directory) of the session. The default is the root of the codespace. To select a different directory, click a directory in the list to open it, and click the up arrow to go to the parent directory. The list does not show hidden directories. If you type a branch in **Worktree branch**, the session works in a new git worktree of the repository in the directory. See [Worktree sessions](sessions.md#worktree-sessions).
 
 Closing the tab of a session archives the session on the agent, and all clients close its tab. An empty session is deleted instead. To open an archived session again, see [Resume a session](#resume-a-session).
 

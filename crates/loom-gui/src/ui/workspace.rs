@@ -36,7 +36,9 @@ use crate::connection::{self, AgentSummary, Env};
 use crate::conversation::short_id;
 use crate::layout::{self, GroupKey, SavedGroup, SavedLayout, SavedPane, SavedTab};
 use crate::oracle::OracleLink;
-use crate::state::{AgentConnection, Attached, ConnectionEvent, LinkStatus, RemoteTerminal};
+use crate::state::{
+    AgentConnection, Attached, ConnectionEvent, LinkStatus, RemoteTerminal, SessionStart,
+};
 use crate::telemetry::Health;
 use crate::term::{TakeOver, TerminalIo, TerminalView, mono_font};
 use crate::ui::client_settings::{ClientForm, Themes};
@@ -1083,8 +1085,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if let Some(conn) = self.active_connection.clone() {
-            let directory = Some(action.directory.clone());
-            self.start_session(conn, directory, None, window, cx);
+            let new = SessionStart {
+                directory: Some(action.directory.clone()),
+                ..SessionStart::default()
+            };
+            self.start_session(conn, new, window, cx);
         }
     }
 
@@ -2583,16 +2588,22 @@ impl Workspace {
                               new git worktree of the repository in the directory, under \
                               worktrees/.",
                 start: None,
+                name: true,
                 branch: true,
                 submit_label: "Create",
             },
-            move |directory, branch, window, cx| {
-                let directory = Some(directory).filter(|dir| *dir != root);
-                let worktree = branch.map(|branch| NewWorktree { branch, base: None });
+            move |picked, window, cx| {
+                let directory = Some(picked.directory).filter(|dir| *dir != root);
+                let worktree = picked
+                    .branch
+                    .map(|branch| NewWorktree { branch, base: None });
+                let new = SessionStart {
+                    directory,
+                    worktree,
+                    title: picked.name,
+                };
                 let conn = conn.clone();
-                let _ = workspace.update(cx, |ws, cx| {
-                    ws.start_session(conn, directory, worktree, window, cx)
-                });
+                let _ = workspace.update(cx, |ws, cx| ws.start_session(conn, new, window, cx));
             },
             window,
             cx,
@@ -2605,18 +2616,17 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.start_session(conn, None, None, window, cx);
+        self.start_session(conn, SessionStart::default(), window, cx);
     }
 
     fn start_session(
         &mut self,
         conn: Entity<AgentConnection>,
-        directory: Option<String>,
-        worktree: Option<NewWorktree>,
+        new: SessionStart,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let task = conn.read(cx).create_session(directory, worktree);
+        let task = conn.read(cx).create_session(new);
         cx.spawn_in(window, async move |this, cx: &mut AsyncWindowContext| {
             let result = task.await;
             let _ = this.update_in(cx, |this, window, cx| match result {
@@ -5681,6 +5691,24 @@ mod tests {
                 .sessions
                 .iter()
                 .any(|s| s.directory == expected)
+        });
+    }
+
+    #[gpui::test]
+    fn a_new_session_has_the_name_typed_in_the_dialog(cx: &mut TestAppContext) {
+        let agent = TestAgent::start();
+        let (ws, conn, cx) = connected(&agent, cx);
+        ws.update_in(cx, |ws, window, cx| {
+            ws.ask_new_session(conn.clone(), window, cx)
+        });
+        wait_for("directory-submit", cx);
+        cx.simulate_input("Fix the login");
+        click("directory-submit", cx);
+        wait_until(cx, |cx| {
+            conn.read(cx)
+                .sessions
+                .iter()
+                .any(|s| s.title.as_deref() == Some("Fix the login"))
         });
     }
 

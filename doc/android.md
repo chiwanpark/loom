@@ -117,7 +117,7 @@ Tap the title to open the session list. The list shows the oracle and the host o
 - Each session shows an icon for what it does, its status, and its model. Tap a session or a terminal to show it.
 - Press the archive button of a session to archive the session. An empty session is deleted instead.
 - Under **Agent**, tap **Notes** to show the notes. See [Notes](#notes).
-- Under **New**, start a new session or a new terminal, or resume a session. For a new session, the app shows the directories of the codespace, so you can select its [working directory](sessions.md#working-directory). Tap a directory to open it, and press the folder button before the path to go to the parent directory. Then press **Create**. The default is the root of the codespace.
+- Under **New**, start a new session or a new terminal, or resume a session. For a new session, the app shows the directories of the codespace, so you can select its [working directory](sessions.md#working-directory). Tap a directory to open it, and press the folder button before the path to go to the parent directory. The default is the root of the codespace. Optionally, type a **Name** for the session; without a name, the session gets its title from its first message. To work in a new git worktree, type a branch in **Worktree branch**; see [Worktree sessions](sessions.md#worktree-sessions). Then press **Create**.
 - A session that starts on a different client shows in the list too.
 
 If the codespace has no open session, the app starts a new session when you open the codespace.

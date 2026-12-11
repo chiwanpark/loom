@@ -27,6 +27,7 @@ private fun PickerOverScreen(
     atRoot: Boolean,
     directories: List<String>?,
     confirm: String,
+    fields: (@Composable () -> Unit)? = null,
 ) {
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
@@ -52,6 +53,7 @@ private fun PickerOverScreen(
                     onUp = {},
                     onRetry = {},
                     onConfirm = {},
+                    fields = fields,
                 )
             }
         }
@@ -61,11 +63,12 @@ private fun PickerOverScreen(
 @Composable
 private fun NewSessionPicker() = PickerOverScreen(
     title = "New session",
-    description = "The session works in the directory.",
-    path = "/workspaces",
-    atRoot = true,
-    directories = listOf("loom", "dotfiles", "website", "worktrees"),
+    description = NEW_SESSION_DESCRIPTION,
+    path = "/workspaces/loom",
+    atRoot = false,
+    directories = listOf("android", "crates", "doc", "scripts"),
     confirm = "Create",
+    fields = { NewSessionFields("Fix the login form", {}, "fix-login", {}) },
 )
 
 @Composable

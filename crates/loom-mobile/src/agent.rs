@@ -6,7 +6,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use loom_client::proto::{ContentPart, InstanceId, JobInfo, SessionId, SessionInfo, TerminalOwner};
+use loom_client::proto::{
+    ContentPart, InstanceId, JobInfo, NewWorktree, SessionId, SessionInfo, TerminalOwner,
+};
 use loom_client::{
     Client, ClientError, ClientIdentity, Notification, Notifications, RelayHost, terminal_owner,
 };
@@ -640,17 +642,26 @@ impl AgentConnection {
 
     /// Starts a session, with the agent's default model unless `model` names
     /// one, in `directory`, absolute or relative to the workspace, or in the
-    /// workspace.
+    /// workspace. With `worktree_branch`, the session works in a new git
+    /// worktree of the repository in the directory, on that new branch. A
+    /// `title` replaces the one from the first message.
     pub async fn create_session(
         self: Arc<Self>,
         model: Option<String>,
         directory: Option<String>,
+        worktree_branch: Option<String>,
+        title: Option<String>,
     ) -> Result<SessionSummary> {
         let shared = self.shared.clone();
         let info = with_client(&self.shared, move |client| async move {
-            Ok(client
-                .create_session_in(model.as_deref(), directory.as_deref(), None)
-                .await?)
+            let worktree = worktree_branch.map(|branch| NewWorktree { branch, base: None });
+            let info = client
+                .create_session_in(model.as_deref(), directory.as_deref(), worktree)
+                .await?;
+            Ok(match title {
+                Some(title) => client.rename_session(&info.id, Some(title)).await?,
+                None => info,
+            })
         })
         .await?;
         let summary = SessionSummary::from(&info);

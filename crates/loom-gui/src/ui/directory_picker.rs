@@ -210,36 +210,46 @@ impl Render for DirectoryPicker {
     }
 }
 
-pub type Submit = Rc<dyn Fn(String, Option<String>, &mut Window, &mut App)>;
+pub struct Picked {
+    pub directory: String,
+    pub name: Option<String>,
+    pub branch: Option<String>,
+}
+
+pub type Submit = Rc<dyn Fn(Picked, &mut Window, &mut App)>;
 
 pub struct DirectoryDialog {
     description: SharedString,
     picker: Entity<DirectoryPicker>,
     start: String,
+    name: Option<Entity<InputState>>,
     branch: Option<Entity<InputState>>,
     submit_label: SharedString,
     submit: Submit,
     _subscriptions: Vec<Subscription>,
 }
 
+fn typed(input: Option<&Entity<InputState>>, cx: &App) -> Option<String> {
+    input
+        .map(|input| input.read(cx).value().trim().to_owned())
+        .filter(|value| !value.is_empty())
+}
+
 impl DirectoryDialog {
     fn is_changed(&self, cx: &App) -> bool {
         self.picker.read(cx).path() != self.start
-            || self
-                .branch
-                .as_ref()
-                .is_some_and(|b| !b.read(cx).value().trim().is_empty())
+            || typed(self.name.as_ref(), cx).is_some()
+            || typed(self.branch.as_ref(), cx).is_some()
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let path = self.picker.read(cx).path();
-        let branch = self
-            .branch
-            .as_ref()
-            .map(|b| b.read(cx).value().trim().to_owned())
-            .filter(|b| !b.is_empty());
+        let picked = Picked {
+            directory: self.picker.read(cx).path(),
+            name: typed(self.name.as_ref(), cx),
+            branch: typed(self.branch.as_ref(), cx),
+        };
         window.close_dialog(cx);
-        (self.submit)(path, branch, window, cx);
+        (self.submit)(picked, window, cx);
     }
 }
 
@@ -255,6 +265,14 @@ impl Render for DirectoryDialog {
                     .whitespace_normal()
                     .child(self.description.clone()),
             )
+            .when_some(self.name.clone(), |el, name| {
+                el.child(
+                    v_flex()
+                        .gap_1()
+                        .child(div().text_sm().child("Name"))
+                        .child(Input::new(&name)),
+                )
+            })
             .child(
                 v_flex()
                     .gap_1()
@@ -285,6 +303,7 @@ pub struct DirectoryRequest {
     pub title: &'static str,
     pub description: &'static str,
     pub start: Option<String>,
+    pub name: bool,
     pub branch: bool,
     pub submit_label: &'static str,
 }
@@ -292,7 +311,7 @@ pub struct DirectoryRequest {
 pub fn open(
     connection: Entity<AgentConnection>,
     request: DirectoryRequest,
-    submit: impl Fn(String, Option<String>, &mut Window, &mut App) + 'static,
+    submit: impl Fn(Picked, &mut Window, &mut App) + 'static,
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<DirectoryDialog> {
@@ -301,8 +320,8 @@ pub fn open(
             cx.new(|cx| DirectoryPicker::new(connection, request.start.as_deref(), window, cx));
         let start = picker.read(cx).path();
         let mut subscriptions = vec![cx.observe(&picker, |_, _, cx| cx.notify())];
-        let branch = request.branch.then(|| {
-            let input = cx.new(|cx| InputState::new(window, cx).placeholder("None"));
+        let mut field = |placeholder: &'static str, cx: &mut Context<DirectoryDialog>| {
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
             subscriptions.push(cx.subscribe_in(
                 &input,
                 window,
@@ -313,11 +332,19 @@ pub fn open(
                 },
             ));
             input
-        });
+        };
+        let name = request.name.then(|| field("From the first message", cx));
+        let branch = request.branch.then(|| field("None", cx));
+        if let Some(name) = name.clone() {
+            window.defer(cx, move |window, cx| {
+                name.update(cx, |input, cx| input.focus(window, cx));
+            });
+        }
         DirectoryDialog {
             description: request.description.into(),
             picker,
             start,
+            name,
             branch,
             submit_label: request.submit_label.into(),
             submit: Rc::new(submit),

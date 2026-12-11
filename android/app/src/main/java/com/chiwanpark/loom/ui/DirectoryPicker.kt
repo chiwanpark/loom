@@ -2,25 +2,32 @@ package com.chiwanpark.loom.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.chiwanpark.loom.AgentLink
@@ -54,6 +61,7 @@ fun DirectoryPickerSheet(
     confirm: String,
     onPick: (String) -> Unit,
     onDismiss: () -> Unit,
+    fields: (@Composable () -> Unit)? = null,
 ) {
     val root = link.workspace ?: "/workspaces"
     var current by remember { mutableStateOf(start?.let { relativeTo(root, it) }.orEmpty()) }
@@ -77,6 +85,72 @@ fun DirectoryPickerSheet(
                 onDismiss()
                 onPick(workspacePath(root, current))
             },
+            fields = fields,
+        )
+    }
+}
+
+@Composable
+fun NewSessionSheet(
+    link: AgentLink,
+    onCreate: (directory: String, name: String?, branch: String?) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var name by rememberSaveable { mutableStateOf("") }
+    var branch by rememberSaveable { mutableStateOf("") }
+    DirectoryPickerSheet(
+        link = link,
+        title = "New session",
+        description = NEW_SESSION_DESCRIPTION,
+        start = null,
+        confirm = "Create",
+        onPick = { directory ->
+            onCreate(directory, name.trim().ifEmpty { null }, branch.trim().ifEmpty { null })
+        },
+        onDismiss = onDismiss,
+        fields = { NewSessionFields(name, { name = it }, branch, { branch = it }) },
+    )
+}
+
+const val NEW_SESSION_DESCRIPTION =
+    "The session works in the directory. With a branch, it works in a new git worktree of the repository."
+
+@Composable
+fun NewSessionFields(
+    name: String,
+    onName: (String) -> Unit,
+    branch: String,
+    onBranch: (String) -> Unit,
+) {
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = LoomSpacing.sheetEdge, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        OutlinedTextField(
+            value = name,
+            onValueChange = onName,
+            label = { Text("Name") },
+            placeholder = { Text("From the first message") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(
+                capitalization = KeyboardCapitalization.Sentences,
+                imeAction = ImeAction.Next,
+            ),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = branch,
+            onValueChange = onBranch,
+            label = { Text("Worktree branch") },
+            placeholder = { Text("None") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(
+                capitalization = KeyboardCapitalization.None,
+                autoCorrectEnabled = false,
+                keyboardType = KeyboardType.Ascii,
+                imeAction = ImeAction.Done,
+            ),
+            modifier = Modifier.fillMaxWidth(),
         )
     }
 }
@@ -94,6 +168,7 @@ fun DirectoryChoices(
     onUp: () -> Unit,
     onRetry: () -> Unit,
     onConfirm: () -> Unit,
+    fields: (@Composable () -> Unit)? = null,
 ) {
     SheetTitle(title, subtitle = description)
     Row(
@@ -112,7 +187,7 @@ fun DirectoryChoices(
         )
     }
     HorizontalDivider(Modifier.padding(top = 4.dp))
-    Box(Modifier.fillMaxWidth().height(320.dp)) {
+    Box(Modifier.fillMaxWidth().height(if (fields == null) 320.dp else 240.dp)) {
         when {
             error != null -> CenteredMessage(error, error = true) {
                 LoomButton("Retry", onRetry, style = ButtonStyle.Plain)
@@ -129,6 +204,7 @@ fun DirectoryChoices(
         }
     }
     HorizontalDivider()
+    fields?.invoke()
     Row(
         Modifier.fillMaxWidth().padding(horizontal = LoomSpacing.sheetEdge, vertical = 12.dp),
         horizontalArrangement = Arrangement.End,

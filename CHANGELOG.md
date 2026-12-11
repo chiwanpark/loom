@@ -11,6 +11,11 @@ All notable changes to Loom are listed here, newest first. Versions follow [Sema
 - **Box drawing and symbols in the desktop client.** Terminals draw box drawing characters, block elements, and powerline separators themselves, so lines join without gaps between cells with any font. The client comes with Symbols Nerd Font Mono and Noto Sans Symbols 2, so symbols such as ⏺ and the icons of Nerd Fonts no longer show as squares when no installed font has them. The **About** dialog lists the two fonts with their licenses. See [Terminals](doc/desktop.md#terminals).
 - **Codespace images name their environment.** The description of an Incus image that a host builds has the name of the environment, for example `Loom image of the environment rust from images:debian/13`. The alias stays `loom-image-<hash>`, so the existing images stay in use. See [The codespace image](doc/host.md#the-codespace-image).
 
+### New features
+
+- **A name for a new session.** The **New session** dialog of the desktop client and the Android app has a **Name** field. The name is the title of the session; without a name, the session gets its title from its first message, as before. See [Tabs of a codespace](doc/desktop.md#tabs-of-a-codespace).
+- **Worktree sessions in the Android app.** The **New session** sheet of the Android app has a **Worktree branch** field, as on the desktop. See [Worktree sessions](doc/sessions.md#worktree-sessions).
+
 ## 0.14.0
 
 ### Upgrade notes

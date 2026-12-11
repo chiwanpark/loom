@@ -780,7 +780,12 @@ mod tests {
         futures::executor::block_on(write).unwrap().unwrap();
 
         let conn = view.read_with(cx, |view, _| view.connection.clone());
-        let create = conn.read_with(cx, |conn, _| conn.create_session(Some("app".into()), None));
+        let create = conn.read_with(cx, |conn, _| {
+            conn.create_session(crate::state::SessionStart {
+                directory: Some("app".into()),
+                ..Default::default()
+            })
+        });
         let info = futures::executor::block_on(create).unwrap().unwrap();
         assert!(info.directory.ends_with("/app"), "{}", info.directory);
         conn.update(cx, |conn, cx| {

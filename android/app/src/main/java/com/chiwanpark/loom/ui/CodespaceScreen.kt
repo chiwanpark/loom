@@ -116,9 +116,10 @@ fun CodespaceScreen(app: LoomApplication, loom: Loom, link: AgentLink, session: 
 
     fun newSession() { creating = true }
 
-    fun newSessionIn(directory: String?) = scope.launch {
+    fun newSessionIn(directory: String?, name: String? = null, branch: String? = null) = scope.launch {
         try {
-            show(CodespaceTab.Session(link.awaitConnection().createSession(null, directory).id))
+            val session = link.awaitConnection().createSession(null, directory, branch, name)
+            show(CodespaceTab.Session(session.id))
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -323,13 +324,11 @@ fun CodespaceScreen(app: LoomApplication, loom: Loom, link: AgentLink, session: 
         )
     }
     if (creating) {
-        DirectoryPickerSheet(
+        NewSessionSheet(
             link = link,
-            title = "New session",
-            description = "The session works in the directory.",
-            start = null,
-            confirm = "Create",
-            onPick = { directory -> newSessionIn(directory.takeIf { it != link.workspace }) },
+            onCreate = { directory, name, branch ->
+                newSessionIn(directory.takeIf { it != link.workspace }, name, branch)
+            },
             onDismiss = { creating = false },
         )
     }

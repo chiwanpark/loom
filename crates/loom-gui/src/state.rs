@@ -55,6 +55,13 @@ pub enum ConnectionEvent {
     Closed,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct SessionStart {
+    pub directory: Option<String>,
+    pub worktree: Option<loom_client::proto::NewWorktree>,
+    pub title: Option<String>,
+}
+
 #[derive(Default)]
 pub struct GitState {
     pub changes: Option<Rc<WorkspaceChanges>>,
@@ -636,14 +643,17 @@ impl AgentConnection {
 
     pub fn create_session(
         &self,
-        directory: Option<String>,
-        worktree: Option<loom_client::proto::NewWorktree>,
+        new: SessionStart,
     ) -> impl Future<Output = Option<loom_client::Result<SessionInfo>>> + use<> {
         let client = self.client.clone();
         self.backend.run(async move {
-            client
-                .create_session_in(None, directory.as_deref(), worktree)
-                .await
+            let info = client
+                .create_session_in(None, new.directory.as_deref(), new.worktree)
+                .await?;
+            match new.title {
+                Some(title) => client.rename_session(&info.id, Some(title)).await,
+                None => Ok(info),
+            }
         })
     }
 
