@@ -4825,6 +4825,7 @@ name = "loom-gui"
 version = "0.14.0"
 dependencies = [
  "anyhow",
+ "data-url",
  "futures",
  "gpui-component",
  "gpui-kit-assets",
@@ -4844,6 +4845,7 @@ dependencies = [
  "loom-version",
  "loom-view-model",
  "loom-vt",
+ "percent-encoding",
  "qrcode",
  "rusqlite",
  "serde",

@@ -142,7 +142,9 @@ impl TestAgent {
     }
 
     pub fn write(&self, path: &str, content: impl AsRef<[u8]>) {
-        std::fs::write(self.workspace.join(path), content).unwrap();
+        let path = self.workspace.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
     }
 
     pub fn read(&self, path: &str) -> Vec<u8> {

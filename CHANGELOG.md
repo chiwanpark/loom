@@ -13,6 +13,7 @@ All notable changes to Loom are listed here, newest first. Versions follow [Sema
 
 ### New features
 
+- **Rendered Markdown files in the desktop client.** A Markdown file opens rendered, with its images, tables, and code blocks. The book button or `ctrl-shift-v` switches to the source to edit it, and back. Links to files of the workspace open them in a tab. See [Markdown files](doc/desktop.md#markdown-files).
 - **A name for a new session.** The **New session** dialog of the desktop client and the Android app has a **Name** field. The name is the title of the session; without a name, the session gets its title from its first message, as before. See [Tabs of a codespace](doc/desktop.md#tabs-of-a-codespace).
 - **Worktree sessions in the Android app.** The **New session** sheet of the Android app has a **Worktree branch** field, as on the desktop. See [Worktree sessions](doc/sessions.md#worktree-sessions).
 

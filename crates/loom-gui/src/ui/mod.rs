@@ -12,6 +12,7 @@ pub mod files;
 pub mod image_preview;
 pub mod job_output_view;
 pub mod jobs_view;
+pub mod markdown;
 pub mod media_view;
 pub mod messages;
 pub mod new_codespace;
