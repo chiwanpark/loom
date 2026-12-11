@@ -125,6 +125,7 @@ struct Inner {
     terminals: Terminals,
     environment: Arc<Environment>,
     jobs: Jobs,
+    worktrees: tokio::sync::Mutex<()>,
 }
 
 #[derive(Clone)]
@@ -322,6 +323,7 @@ impl Agent {
                 terminals: Terminals::default(),
                 environment,
                 jobs,
+                worktrees: tokio::sync::Mutex::new(()),
             }),
         };
         let weak = Arc::downgrade(&agent.inner);
@@ -525,26 +527,65 @@ impl Agent {
         Ok(info)
     }
 
-    fn remove_unused_worktree(&self, directory: PathBuf) {
-        let root = self.workspace_root().to_path_buf();
-        if !directories::is_worktree(&root, &directory)
-            || self.sessions().iter().any(|s| s.directory() == directory)
-        {
-            return;
-        }
-        let Ok(handle) = tokio::runtime::Handle::try_current() else {
-            return;
-        };
-        handle.spawn(async move {
-            match directories::remove_worktree(&root, &directory).await {
-                Ok(true) => tracing::info!(directory = %directory.display(), "removed the worktree of a deleted session"),
-                Ok(false) => tracing::info!(directory = %directory.display(), "kept the worktree of a deleted session: it has changes"),
-                Err(err) => tracing::warn!(error = %err, "cannot remove the worktree of a deleted session"),
-            }
-        });
+    fn worktree_in_use(&self, worktree: &Path) -> bool {
+        self.sessions().iter().any(|session| {
+            let directory = session.directory();
+            directory.starts_with(worktree) && (!session.is_archived() || directory != worktree)
+        })
     }
 
-    pub fn delete_session(&self, id: &SessionId) -> Result<()> {
+    async fn remove_unused_worktree(&self, directory: PathBuf) {
+        let root = self.workspace_root().to_path_buf();
+        if !directories::is_worktree(&root, &directory) || self.worktree_in_use(&directory) {
+            return;
+        }
+        let _guard = self.inner.worktrees.lock().await;
+        if self.worktree_in_use(&directory) {
+            return;
+        }
+        match directories::remove_worktree(&root, &directory).await {
+            Ok(Some(origin)) => {
+                for session in self.sessions() {
+                    if session.directory() == directory {
+                        session.set_worktree_origin(origin.clone());
+                    }
+                }
+                tracing::info!(directory = %directory.display(), "removed the worktree of a closed session");
+            }
+            Ok(None) => {
+                tracing::info!(directory = %directory.display(), "kept the worktree of a closed session: it has changes")
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "cannot remove the worktree of a closed session")
+            }
+        }
+    }
+
+    async fn restore_worktree(&self, session: &Session) {
+        let Some(origin) = session.worktree_origin() else {
+            return;
+        };
+        let directory = session.directory();
+        match directories::restore_worktree(self.workspace_root(), &directory, &origin).await {
+            Ok(restored) => {
+                if let Err(err) = session.set_directory(&restored.path) {
+                    tracing::warn!(error = %err, directory = %restored.path.display(), "cannot move a session to its worktree");
+                }
+                if let Some(notice) = restored.notice {
+                    session.tell_worktree_notice(notice);
+                }
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, directory = %directory.display(), "cannot make the worktree of a session again");
+                session.warn(format!(
+                    "cannot make the worktree {} again: {err}",
+                    directory.display()
+                ));
+            }
+        }
+    }
+
+    fn remove_session(&self, id: &SessionId) -> Result<Session> {
         let session = self
             .inner
             .sessions
@@ -559,24 +600,43 @@ impl Agent {
             store.delete_session(id);
         }
         self.notify(AgentNotice::SessionRemoved(id.clone()));
-        self.remove_unused_worktree(session.directory());
+        Ok(session)
+    }
+
+    pub fn delete_session(&self, id: &SessionId) -> Result<()> {
+        let session = self.remove_session(id)?;
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let agent = self.clone();
+            handle.spawn(async move {
+                agent.remove_unused_worktree(session.directory()).await;
+            });
+        }
         Ok(())
     }
 
-    pub fn set_archived(&self, id: &SessionId, archived: bool) -> Result<SessionInfo> {
+    pub async fn set_archived(&self, id: &SessionId, archived: bool) -> Result<SessionInfo> {
         let session = self.session(id)?;
         if archived && session.is_empty() {
             let mut info = session.info();
             info.archived = true;
-            self.delete_session(id)?;
+            self.remove_session(id)?;
+            self.remove_unused_worktree(session.directory()).await;
             return Ok(info);
         }
-        session.set_archived(archived);
+        let info;
         if archived {
+            session.set_archived(true);
             self.clean_up_notes_after(&session);
+            info = session.info();
+            self.notify(AgentNotice::SessionUpdated(Box::new(info.clone())));
+            self.remove_unused_worktree(session.directory()).await;
+        } else {
+            let _guard = self.inner.worktrees.lock().await;
+            self.restore_worktree(&session).await;
+            session.set_archived(false);
+            info = session.info();
+            self.notify(AgentNotice::SessionUpdated(Box::new(info.clone())));
         }
-        let info = session.info();
-        self.notify(AgentNotice::SessionUpdated(Box::new(info.clone())));
         Ok(info)
     }
 
@@ -656,7 +716,7 @@ impl Agent {
         sessions
     }
 
-    pub fn import_session(&self, mut stored: StoredSession) -> Result<SessionInfo> {
+    pub async fn import_session(&self, mut stored: StoredSession) -> Result<SessionInfo> {
         let taken = self
             .inner
             .sessions
@@ -667,10 +727,30 @@ impl Agent {
             stored.id = SessionId(uuid::Uuid::new_v4().to_string());
         }
         stored.state.archived = false;
+        let mut warning = None;
+        let mut notice = None;
+        let _guard = self.inner.worktrees.lock().await;
+        if let (Some(directory), Some(origin)) = (&stored.state.directory, &stored.state.worktree) {
+            match directories::restore_worktree(self.workspace_root(), directory, origin).await {
+                Ok(restored) => {
+                    stored.state.directory = Some(restored.path);
+                    stored.state.worktree = None;
+                    notice = restored.notice;
+                }
+                Err(err) => {
+                    tracing::warn!(error = %err, "cannot make the worktree of a resumed session");
+                    warning = Some(format!(
+                        "cannot make the worktree {} again: {err}",
+                        directory.display()
+                    ));
+                }
+            }
+        }
         if let Some(directory) = &stored.state.directory
             && (!directory.starts_with(self.workspace_root()) || !directory.is_dir())
         {
             stored.state.directory = None;
+            stored.state.worktree = None;
         }
         if let Some(store) = &self.inner.store {
             store.save_session(&stored.id, stored.created_at, &stored.state);
@@ -682,6 +762,12 @@ impl Agent {
         let session = Session::restore(self.session_params(None), stored);
         self.insert(session.clone());
         self.inner.observer.session_created(session.id());
+        if let Some(warning) = warning {
+            session.warn(warning);
+        }
+        if let Some(notice) = notice {
+            session.tell_worktree_notice(notice);
+        }
         let info = session.info();
         self.notify(AgentNotice::SessionUpdated(Box::new(info.clone())));
         Ok(info)

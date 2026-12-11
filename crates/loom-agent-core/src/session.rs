@@ -38,7 +38,9 @@ use crate::observer::SessionObserver;
 use crate::policy::{self, SessionPolicy};
 use crate::runtime::{Runtime, RuntimeCell};
 use crate::skills::{Catalog, SKILL_TOOL};
-use crate::store::{EventStore, SessionState as StoredState, StoredSession, UsedModel, now_unix};
+use crate::store::{
+    EventStore, SessionState as StoredState, StoredSession, UsedModel, WorktreeOrigin, now_unix,
+};
 use crate::tasks::TaskList;
 use loom_config::{CommentGuardMode, PolicyAction};
 
@@ -52,6 +54,7 @@ const CUT_OFF_CALL: &str = "not run: the response hit the output token limit, so
      arguments of this call can be incomplete. Make the response shorter: send smaller \
      calls, for example write a large file in several parts. The limit counts the reasoning \
      and the text of the response too.";
+const WORKTREE_NOTICE_PREFIX: &str = "[Worktree made again]";
 
 struct Turn {
     cancel: CancellationToken,
@@ -80,6 +83,7 @@ struct State {
     wrote_notes: bool,
     directory: PathBuf,
     notes_directory: String,
+    worktree: Option<WorktreeOrigin>,
 }
 
 /// What became of a message sent to a session.
@@ -197,6 +201,7 @@ impl Core {
                     comment_guard: state.comment_guard,
                     wrote_notes: state.wrote_notes,
                     directory: Some(state.directory.clone()),
+                    worktree: state.worktree.clone(),
                 },
             );
         }
@@ -486,7 +491,10 @@ impl Session {
             tracing::warn!(error = %err, directory = %directory.display(), "the working directory of a session is missing");
             (*root).clone()
         }));
-        let notes_directory = directories::notes_key(root.root(), &directory);
+        let notes_directory = match &state.worktree {
+            Some(origin) if !directory.exists() => origin.repository.display().to_string(),
+            _ => directories::notes_key(root.root(), &directory),
+        };
         Self {
             core: Arc::new(Core {
                 id,
@@ -515,6 +523,7 @@ impl Session {
                     wrote_notes: state.wrote_notes,
                     directory,
                     notes_directory,
+                    worktree: state.worktree,
                 }),
                 runtime: params.runtime,
                 root,
@@ -608,6 +617,7 @@ impl Session {
         }
         state.directory = workspace.dir().to_path_buf();
         state.notes_directory = notes_directory;
+        state.worktree = None;
         *self
             .core
             .workspace
@@ -616,6 +626,31 @@ impl Session {
         self.core.files.clear();
         self.core.persist_state(&state);
         Ok(())
+    }
+
+    pub(crate) fn worktree_origin(&self) -> Option<WorktreeOrigin> {
+        self.core.lock().worktree.clone()
+    }
+
+    pub(crate) fn set_worktree_origin(&self, origin: WorktreeOrigin) {
+        let mut state = self.core.lock();
+        state.worktree = Some(origin);
+        self.core.persist_state(&state);
+    }
+
+    pub(crate) fn warn(&self, message: String) {
+        self.core.emit(SessionEvent::Warning { message });
+    }
+
+    pub(crate) fn tell_worktree_notice(&self, message: String) {
+        let mut state = self.core.lock();
+        state.history.push(Message::User {
+            content: vec![loom_llm::InputContent::text(format!(
+                "{WORKTREE_NOTICE_PREFIX} The user did not write this message. {message}"
+            ))],
+        });
+        self.core.persist_state(&state);
+        self.core.emit(SessionEvent::Warning { message });
     }
 
     pub fn subscribe(&self, since_seq: Option<u64>) -> Subscription {
@@ -937,7 +972,7 @@ impl Session {
             .filter(|(i, m)| {
                 matches!(m, Message::User { .. })
                     && !(*i == 0 && compaction::is_summary(m))
-                    && !is_job_notice(m)
+                    && !is_agent_notice(m)
                     && !is_continue_note(m)
             })
             .map(|(i, _)| i)
@@ -1725,7 +1760,7 @@ const TITLE_CHARS: usize = 80;
 
 pub(crate) fn title(history: &[Message]) -> Option<String> {
     history.iter().find_map(|message| match message {
-        Message::User { content } if !is_job_notice(message) && !is_continue_note(message) => {
+        Message::User { content } if !is_agent_notice(message) && !is_continue_note(message) => {
             content.iter().find_map(|part| match part {
                 loom_llm::InputContent::Text { text } => {
                     let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
@@ -1738,10 +1773,12 @@ pub(crate) fn title(history: &[Message]) -> Option<String> {
     })
 }
 
-fn is_job_notice(message: &Message) -> bool {
+fn is_agent_notice(message: &Message) -> bool {
     match message {
         Message::User { content } => content.iter().any(|part| match part {
-            loom_llm::InputContent::Text { text } => text.starts_with(JOB_NOTICE_PREFIX),
+            loom_llm::InputContent::Text { text } => {
+                text.starts_with(JOB_NOTICE_PREFIX) || text.starts_with(WORKTREE_NOTICE_PREFIX)
+            }
             _ => false,
         }),
         _ => false,

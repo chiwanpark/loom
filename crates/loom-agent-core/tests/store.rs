@@ -179,7 +179,7 @@ async fn archived_sessions_stay_archived_and_are_announced() {
     let mut sub = archived.subscribe(None);
     run_turn(&archived, &mut sub, "hi").await;
     let mut notices = h.agent.notices();
-    let info = h.agent.set_archived(archived.id(), true).unwrap();
+    let info = h.agent.set_archived(archived.id(), true).await.unwrap();
     assert!(info.archived);
     let mut announced = Vec::new();
     while let Ok(notice) = notices.try_recv() {
@@ -213,7 +213,7 @@ async fn archived_sessions_stay_archived_and_are_announced() {
         .collect();
     assert!(flags.contains(&(kept.id().clone(), false)));
     assert!(flags.contains(&(archived.id().clone(), true)));
-    let restored = agent.set_archived(archived.id(), false).unwrap();
+    let restored = agent.set_archived(archived.id(), false).await.unwrap();
     assert!(!restored.archived);
     assert!(agent.archived_sessions().is_empty());
 }
@@ -224,7 +224,7 @@ async fn an_empty_session_is_deleted_when_it_is_archived() {
     let h = Harness::new(config.clone(), vec![]);
     let empty = h.agent.create_session(Some(MODEL_REF)).unwrap();
     let mut notices = h.agent.notices();
-    let info = h.agent.set_archived(empty.id(), true).unwrap();
+    let info = h.agent.set_archived(empty.id(), true).await.unwrap();
     assert!(info.archived);
     assert_eq!(
         notices.try_recv().unwrap(),
@@ -251,7 +251,7 @@ async fn an_imported_session_keeps_its_conversation_and_tasks() {
             status: loom_proto::TaskStatus::InProgress,
         }])
         .unwrap();
-    source.agent.set_archived(session.id(), true).unwrap();
+    source.agent.set_archived(session.id(), true).await.unwrap();
     source.agent.shutdown().await;
     let path = loom_agent_core::store::store_path(
         &loom_agent_core::data_dir(&config, &source.dirs),
@@ -262,7 +262,7 @@ async fn an_imported_session_keeps_its_conversation_and_tasks() {
     assert!(stored.state.archived);
 
     let target = Harness::new(config.clone(), vec![text("again")]);
-    let info = target.agent.import_session(stored.clone()).unwrap();
+    let info = target.agent.import_session(stored.clone()).await.unwrap();
     assert_eq!(info.id, *session.id());
     assert!(!info.archived);
     assert_eq!(info.title.as_deref(), Some("Fix the parser"));
@@ -271,7 +271,7 @@ async fn an_imported_session_keeps_its_conversation_and_tasks() {
     assert_eq!(imported.tasks(), session.tasks());
     let events = imported.subscribe(None).backlog;
     assert_eq!(kinds(&events), kinds(&stored.events));
-    let again = target.agent.import_session(stored).unwrap();
+    let again = target.agent.import_session(stored).await.unwrap();
     assert_ne!(again.id, info.id);
     let mut sub = imported.subscribe(None);
     sub.backlog.clear();

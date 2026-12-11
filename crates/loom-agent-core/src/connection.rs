@@ -267,6 +267,16 @@ impl Connection {
                         .map_err(|e| convert::api_error(&e))
                 });
             }
+            Command::ArchiveSession { session, archived } => {
+                let agent = self.agent.clone();
+                self.spawn_reply(id, async move {
+                    agent
+                        .set_archived(&session, archived)
+                        .await
+                        .map(Payload::Session)
+                        .map_err(|e| convert::api_error(&e))
+                });
+            }
             Command::ListArchivedSessions => {
                 let agent = self.agent.clone();
                 let archive = self.archive.clone();
@@ -769,14 +779,6 @@ impl Connection {
                 .rename_session(&id, title)
                 .map(Payload::Session)
                 .map_err(|e| convert::api_error(&e)),
-            Command::ArchiveSession {
-                session: id,
-                archived,
-            } => self
-                .agent
-                .set_archived(&id, archived)
-                .map(Payload::Session)
-                .map_err(|e| convert::api_error(&e)),
             Command::ListAgents | Command::SpawnAgent { .. } | Command::StopAgent { .. } => {
                 Err(ApiError::new(
                     ErrorCode::Unsupported,
@@ -826,6 +828,7 @@ impl Connection {
             | Command::PushRepositories(_)
             | Command::OpenPullRequests { .. }
             | Command::DeleteSession { .. }
+            | Command::ArchiveSession { .. }
             | Command::ListArchivedSessions
             | Command::ResumeSession { .. }
             | Command::CreateSession { .. }
@@ -917,6 +920,7 @@ async fn resume_session(
     let Some(codespace) = codespace else {
         return agent
             .set_archived(&session, false)
+            .await
             .map(Payload::Session)
             .map_err(|e| convert::api_error(&e));
     };
@@ -929,6 +933,7 @@ async fn resume_session(
     let stored = archive.fetch(&codespace, &session).await?;
     let info = agent
         .import_session(stored)
+        .await
         .map_err(|e| convert::api_error(&e))?;
     if let Err(err) = archive.resumed(&codespace, &session).await {
         tracing::warn!(error = %err, %codespace, %session, "cannot mark the archived session as resumed");

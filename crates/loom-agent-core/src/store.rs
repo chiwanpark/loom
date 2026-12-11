@@ -94,6 +94,15 @@ pub struct SessionState {
     pub wrote_notes: bool,
     #[serde(default)]
     pub directory: Option<PathBuf>,
+    #[serde(default)]
+    pub worktree: Option<WorktreeOrigin>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorktreeOrigin {
+    pub repository: PathBuf,
+    pub branch: Option<String>,
+    pub commit: String,
 }
 
 /// The model and reasoning effort a request was sent with.

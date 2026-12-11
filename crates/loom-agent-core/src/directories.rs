@@ -5,6 +5,7 @@ use std::time::Duration;
 use tokio::process::Command;
 
 use crate::error::{CoreError, Result};
+use crate::store::WorktreeOrigin;
 
 pub const WORKTREES_DIR: &str = "worktrees";
 
@@ -127,6 +128,16 @@ fn slug(branch: &str) -> String {
     slug.trim_matches(['-', '.']).to_owned()
 }
 
+fn free_path(path: &Path) -> PathBuf {
+    let mut free = path.to_path_buf();
+    let mut number = 2;
+    while free.exists() {
+        free = PathBuf::from(format!("{}-{number}", path.display()));
+        number += 1;
+    }
+    free
+}
+
 pub async fn add_worktree(
     root: &Path,
     source: &Path,
@@ -189,13 +200,7 @@ pub async fn add_worktree(
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| "repository".to_owned());
-    let name = format!("{repository}-{}", slug(branch));
-    let mut path = worktrees.join(&name);
-    let mut number = 2;
-    while path.exists() {
-        path = worktrees.join(format!("{name}-{number}"));
-        number += 1;
-    }
+    let path = free_path(&worktrees.join(format!("{repository}-{}", slug(branch))));
     let target = path.to_string_lossy().into_owned();
     let added = git(
         source,
@@ -216,17 +221,27 @@ pub fn is_worktree(root: &Path, dir: &Path) -> bool {
     dir.parent() == Some(worktrees_root(root).as_path()) && dir.join(".git").is_file()
 }
 
-pub async fn remove_worktree(root: &Path, dir: &Path) -> Result<bool> {
+async fn current_branch(dir: &Path) -> Result<Option<String>> {
+    let branch = git(dir, &["symbolic-ref", "-q", "--short", "HEAD"]).await?;
+    Ok(branch.ok.then_some(branch.stdout))
+}
+
+pub async fn remove_worktree(root: &Path, dir: &Path) -> Result<Option<WorktreeOrigin>> {
     if !is_worktree(root, dir) {
-        return Ok(false);
+        return Ok(None);
     }
     let status = git(dir, &["status", "--porcelain"]).await?;
     if !status.ok || !status.stdout.is_empty() {
-        return Ok(false);
+        return Ok(None);
     }
     let Some(source) = source_repository(dir) else {
-        return Ok(false);
+        return Ok(None);
     };
+    let commit = git(dir, &["rev-parse", "--verify", "-q", "HEAD"]).await?;
+    if !commit.ok {
+        return Ok(None);
+    }
+    let branch = current_branch(dir).await?;
     let target = dir.to_string_lossy().into_owned();
     let removed = git(&source, &["worktree", "remove", &target]).await?;
     if !removed.ok {
@@ -235,7 +250,103 @@ pub async fn remove_worktree(root: &Path, dir: &Path) -> Result<bool> {
             removed.stderr
         )));
     }
-    Ok(true)
+    Ok(Some(WorktreeOrigin {
+        repository: source,
+        branch,
+        commit: commit.stdout,
+    }))
+}
+
+pub struct RestoredWorktree {
+    pub path: PathBuf,
+    pub notice: Option<String>,
+}
+
+pub async fn restore_worktree(
+    root: &Path,
+    dir: &Path,
+    origin: &WorktreeOrigin,
+) -> Result<RestoredWorktree> {
+    let worktrees = worktrees_root(root);
+    let repository = &origin.repository;
+    if dir.parent() != Some(worktrees.as_path())
+        || !repository.starts_with(root)
+        || repository.starts_with(&worktrees)
+        || !repository.join(".git").is_dir()
+    {
+        return Err(CoreError::Worktree(format!(
+            "cannot make the worktree {} again from {}",
+            dir.display(),
+            repository.display()
+        )));
+    }
+    if is_worktree(root, dir)
+        && source_repository(dir).as_ref() == Some(repository)
+        && current_branch(dir).await? == origin.branch
+    {
+        return Ok(RestoredWorktree {
+            path: dir.to_path_buf(),
+            notice: None,
+        });
+    }
+    let path = free_path(dir);
+    let target = path.to_string_lossy().into_owned();
+    git(repository, &["worktree", "prune"]).await?;
+    let reference = match &origin.branch {
+        Some(branch) => format!("refs/heads/{branch}"),
+        None => format!("{}^{{commit}}", origin.commit),
+    };
+    let found = git(repository, &["rev-parse", "--verify", "-q", &reference])
+        .await?
+        .ok;
+    let base = match current_branch(repository).await? {
+        Some(branch) => branch,
+        None => "HEAD".to_owned(),
+    };
+    let (args, notice): (Vec<&str>, _) = match (origin.branch.as_deref(), found) {
+        (Some(branch), true) => (vec!["worktree", "add", "-q", &target, branch], None),
+        (Some(branch), false) => (
+            vec!["worktree", "add", "-q", "-b", branch, &target, "HEAD"],
+            Some(format!(
+                "The branch {branch} of the worktree {} was deleted, so the agent made the \
+                 worktree {} with a new branch {branch} from {base} of {}. Before, the worktree \
+                 was at commit {}.",
+                dir.display(),
+                path.display(),
+                repository.display(),
+                origin.commit
+            )),
+        ),
+        (None, true) => (
+            vec!["worktree", "add", "-q", "--detach", &target, &origin.commit],
+            None,
+        ),
+        (None, false) => (
+            vec!["worktree", "add", "-q", "--detach", &target, "HEAD"],
+            Some(format!(
+                "The commit {} of the worktree {} is not in {} any more, so the agent made the \
+                 worktree {} at {base} of the repository.",
+                origin.commit,
+                dir.display(),
+                repository.display(),
+                path.display()
+            )),
+        ),
+    };
+    std::fs::create_dir_all(&worktrees).map_err(|err| {
+        CoreError::Worktree(format!("cannot make {}: {err}", worktrees.display()))
+    })?;
+    let added = git(repository, &args).await?;
+    if !added.ok {
+        return Err(CoreError::Worktree(format!(
+            "git worktree add failed: {}",
+            added.stderr
+        )));
+    }
+    let path = path
+        .canonicalize()
+        .map_err(|err| CoreError::Worktree(format!("cannot open {}: {err}", path.display())))?;
+    Ok(RestoredWorktree { path, notice })
 }
 
 #[cfg(test)]
@@ -262,9 +373,7 @@ mod tests {
         assert!(resolve(&root, "/etc").is_err());
     }
 
-    #[tokio::test]
-    async fn a_worktree_shares_the_notes_of_its_repository_and_goes_when_clean() {
-        let dir = tempfile::tempdir().unwrap();
+    async fn repository(dir: &tempfile::TempDir) -> (PathBuf, PathBuf) {
         let root = dir.path().canonicalize().unwrap();
         let app = root.join("app");
         std::fs::create_dir_all(&app).unwrap();
@@ -274,6 +383,13 @@ mod tests {
         std::fs::write(app.join("README.md"), "hello\n").unwrap();
         run(&app, &["add", "."]).await;
         run(&app, &["commit", "-q", "-m", "first"]).await;
+        (root, app)
+    }
+
+    #[tokio::test]
+    async fn a_worktree_shares_the_notes_of_its_repository_and_goes_when_clean() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, app) = repository(&dir).await;
 
         let path = add_worktree(&root, &app, "fix/login", None).await.unwrap();
         assert_eq!(path, root.join("worktrees/app-fix-login"));
@@ -293,12 +409,91 @@ mod tests {
         assert!(add_worktree(&root, &root, "x", None).await.is_err());
 
         std::fs::write(path.join("new.txt"), "x").unwrap();
-        assert!(!remove_worktree(&root, &path).await.unwrap());
+        assert_eq!(remove_worktree(&root, &path).await.unwrap(), None);
         assert!(path.exists());
         std::fs::remove_file(path.join("new.txt")).unwrap();
         std::fs::remove_dir(path.join("src")).unwrap();
-        assert!(remove_worktree(&root, &path).await.unwrap());
+        let origin = remove_worktree(&root, &path).await.unwrap().unwrap();
+        assert_eq!(origin.repository, app);
+        assert_eq!(origin.branch.as_deref(), Some("fix/login"));
         assert!(!path.exists());
-        assert!(!remove_worktree(&root, &app).await.unwrap());
+        assert_eq!(remove_worktree(&root, &app).await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn a_removed_worktree_comes_back_on_its_branch() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, app) = repository(&dir).await;
+        let path = add_worktree(&root, &app, "feature", None).await.unwrap();
+        std::fs::write(path.join("feature.txt"), "x").unwrap();
+        run(&path, &["add", "."]).await;
+        run(&path, &["commit", "-q", "-m", "feature"]).await;
+        let origin = remove_worktree(&root, &path).await.unwrap().unwrap();
+
+        let restored = restore_worktree(&root, &path, &origin).await.unwrap();
+        assert_eq!(restored.path, path);
+        assert_eq!(restored.notice, None);
+        assert!(path.join("feature.txt").is_file());
+        assert_eq!(
+            current_branch(&path).await.unwrap().as_deref(),
+            Some("feature")
+        );
+        let again = restore_worktree(&root, &path, &origin).await.unwrap();
+        assert_eq!((again.path, again.notice), (path.clone(), None));
+
+        let origin = remove_worktree(&root, &path).await.unwrap().unwrap();
+        let other = add_worktree(&root, &app, "feature-2", None).await.unwrap();
+        std::fs::rename(&other, &path).unwrap();
+        run(&app, &["worktree", "repair", path.to_str().unwrap()]).await;
+        let moved = restore_worktree(&root, &path, &origin).await.unwrap();
+        assert_eq!(moved.path, root.join("worktrees/app-feature-2"));
+        assert_eq!(moved.notice, None);
+        assert_eq!(
+            current_branch(&moved.path).await.unwrap().as_deref(),
+            Some("feature")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_deleted_branch_is_made_again_from_the_head_of_the_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, app) = repository(&dir).await;
+        let path = add_worktree(&root, &app, "feature", None).await.unwrap();
+        std::fs::write(path.join("feature.txt"), "x").unwrap();
+        run(&path, &["add", "."]).await;
+        run(&path, &["commit", "-q", "-m", "feature"]).await;
+        let origin = remove_worktree(&root, &path).await.unwrap().unwrap();
+        run(&app, &["branch", "-q", "-D", "feature"]).await;
+
+        let restored = restore_worktree(&root, &path, &origin).await.unwrap();
+        assert_eq!(restored.path, path);
+        let notice = restored.notice.unwrap();
+        assert!(notice.contains("The branch feature"), "{notice}");
+        assert!(notice.contains("from main"), "{notice}");
+        assert!(notice.contains(&origin.commit), "{notice}");
+        assert_eq!(
+            current_branch(&path).await.unwrap().as_deref(),
+            Some("feature")
+        );
+        assert!(path.join("README.md").is_file());
+        assert!(!path.join("feature.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn a_worktree_comes_back_only_from_a_repository_in_the_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, _) = repository(&dir).await;
+        let origin = WorktreeOrigin {
+            repository: PathBuf::from("/tmp"),
+            branch: Some("main".into()),
+            commit: "0".repeat(40),
+        };
+        let path = root.join("worktrees/app-main");
+        assert!(restore_worktree(&root, &path, &origin).await.is_err());
+        assert!(
+            restore_worktree(&root, &root.join("app"), &origin)
+                .await
+                .is_err()
+        );
     }
 }
