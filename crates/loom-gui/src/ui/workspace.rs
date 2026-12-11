@@ -46,7 +46,7 @@ use crate::term::{TakeOver, TerminalIo, TerminalView, mono_font};
 use crate::ui::client_settings::{ClientForm, Themes};
 use crate::ui::dialogs::{self, FormField, open_form};
 use crate::ui::diff::{DiffKind, DiffView};
-use crate::ui::file_view::FileView;
+use crate::ui::file_view::{FileView, FileViewEvent};
 use crate::ui::files::{FileTreeEvent, FileTreeView};
 use crate::ui::job_output_view::JobOutputView;
 use crate::ui::jobs_view::{JobsView, ShowJob};
@@ -145,6 +145,7 @@ actions!(
         /// Wraps long lines in the focused file or diff view, or stops
         /// wrapping them.
         ToggleLineWrap,
+        ToggleMarkdownPreview,
         /// Saves the focused file.
         Save,
         /// Looks for a newer release of Loom and offers to install it.
@@ -225,6 +226,11 @@ pub fn bind_keys(overrides: &BTreeMap<String, String>, cx: &mut App) {
         KeyBinding::new("ctrl-q", Quit, None),
         KeyBinding::new("alt-z", ToggleLineWrap, Some(OUTSIDE_TERMINAL)),
         KeyBinding::new("ctrl-s", Save, Some(crate::ui::file_view::CONTEXT)),
+        KeyBinding::new(
+            "ctrl-shift-v",
+            ToggleMarkdownPreview,
+            Some(crate::ui::file_view::CONTEXT),
+        ),
         KeyBinding::new("ctrl-s", Save, Some(crate::ui::notes_view::CONTEXT)),
         KeyBinding::new("alt-left", MoveToPreviousWord, Some(&composer_input)),
         KeyBinding::new("alt-right", MoveToNextWord, Some(&composer_input)),
@@ -395,7 +401,7 @@ impl Panel {
             }
             Panel::Terminal(view) => view.read(cx).focus_handle(cx).focus(window, cx),
             Panel::Diff(view) => view.read(cx).focus_handle(cx).focus(window, cx),
-            Panel::File(view) => view.read(cx).editor_focus(cx).focus(window, cx),
+            Panel::File(view) => view.read(cx).content_focus(cx).focus(window, cx),
             Panel::SystemPrompt(view) => view.read(cx).editor_focus(cx).focus(window, cx),
             Panel::Job(view) => view.read(cx).editor_focus(cx).focus(window, cx),
             Panel::Notes(view) => view.read(cx).editor_focus(cx).focus(window, cx),
@@ -450,6 +456,10 @@ fn palette_commands() -> Vec<(&'static str, Box<dyn Action>)> {
         ("panel: jobs", Box::new(ShowJobs)),
         ("panel: ports", Box::new(ShowPorts)),
         ("view: toggle line wrap", Box::new(ToggleLineWrap)),
+        (
+            "view: toggle Markdown preview",
+            Box::new(ToggleMarkdownPreview),
+        ),
         ("file: save", Box::new(Save)),
         ("session: archive", Box::new(ArchiveSession)),
         ("session: resume", Box::new(ResumeSession)),
@@ -980,16 +990,37 @@ impl Workspace {
             }
             return;
         }
-        let wrap = self.config.appearance.wrap_lines;
-        let view = cx.new(|cx| FileView::new(conn, relative, wrap, window, cx));
-        self.subscriptions
-            .push(cx.observe(&view, |_, _, cx| cx.notify()));
+        let view = self.file_view(&conn, relative, window, cx);
         let id = self.alloc_panel();
         if let Some(pane) = self.active_group_mut().and_then(|g| g.active_mut()) {
             pane.tabs.add(id, Panel::File(view), None);
         }
         self.focus_active_panel(window, cx);
         cx.notify();
+    }
+
+    fn file_view(
+        &mut self,
+        conn: &Entity<AgentConnection>,
+        relative: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<FileView> {
+        let wrap = self.config.appearance.wrap_lines;
+        let view = cx.new(|cx| FileView::new(conn.clone(), relative, wrap, window, cx));
+        self.subscriptions
+            .push(cx.observe(&view, |_, _, cx| cx.notify()));
+        let conn = conn.clone();
+        self.subscriptions.push(cx.subscribe_in(
+            &view,
+            window,
+            move |this, _, event: &FileViewEvent, window, cx| match event {
+                FileViewEvent::OpenFile(path) => {
+                    this.open_file(conn.clone(), path.clone(), window, cx)
+                }
+            },
+        ));
+        view
     }
 
     fn on_show_changes(&mut self, _: &ShowChanges, _: &mut Window, cx: &mut Context<Self>) {
@@ -1774,12 +1805,7 @@ impl Workspace {
                     .push(cx.observe(&view, |_, _, cx| cx.notify()));
                 Panel::Diff(view)
             }
-            SavedTab::File { path } => {
-                let view = cx.new(|cx| FileView::new(conn.clone(), path.clone(), wrap, window, cx));
-                self.subscriptions
-                    .push(cx.observe(&view, |_, _, cx| cx.notify()));
-                Panel::File(view)
-            }
+            SavedTab::File { path } => Panel::File(self.file_view(conn, path.clone(), window, cx)),
             SavedTab::SystemPrompt { session } => {
                 let id = open(session)?.id.clone();
                 self.system_prompt_panel(conn, id, window, cx)
@@ -5522,6 +5548,27 @@ mod tests {
             ["loom::ShowSessions", "loom::ShowAgents"]
         );
         assert_eq!(ArchiveSession::deprecated_aliases(), ["loom::CloseSession"]);
+    }
+
+    #[gpui::test]
+    fn links_in_rendered_markdown_open_workspace_files(cx: &mut TestAppContext) {
+        let agent = TestAgent::start();
+        agent.write("doc/a.md", "[b](b.txt)\n");
+        agent.write("doc/b.txt", "bee\n");
+        let (ws, cx) = open_file(&agent, "doc/a.md", cx);
+        let a = cx.update(|_, cx| file_view(&ws, cx)).unwrap();
+        assert!(a.read_with(cx, |a, _| a.is_rendered()));
+        a.update(cx, |_, cx| {
+            cx.emit(FileViewEvent::OpenFile("doc/b.txt".into()))
+        });
+        wait_until(cx, |cx| {
+            matches!(
+                ws.read(cx).active_group().and_then(|g| g.active_panel()),
+                Some(Panel::File(view)) if view.read(cx).relative() == "doc/b.txt"
+            )
+        });
+        let (tabs, active) = active_tabs(&ws, cx);
+        assert_eq!((tabs.len(), active), (3, 2), "the session, a.md, and b.txt");
     }
 
     #[gpui::test]

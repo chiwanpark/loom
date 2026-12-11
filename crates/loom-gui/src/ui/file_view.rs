@@ -1,12 +1,16 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use gpui::{
-    App, AppContext, AsyncWindowContext, Context, Entity, FocusHandle, Focusable, FontWeight,
-    InteractiveElement, IntoElement, ParentElement, Render, Styled, Subscription, Task, Window,
-    div, prelude::FluentBuilder,
+    App, AppContext, AsyncWindowContext, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    FontWeight, Image, ImageCacheError, ImageSource, InteractiveElement, IntoElement,
+    ParentElement, Render, RenderImage, Resource, SharedUri, Styled, Subscription, Task,
+    WeakEntity, Window, div, prelude::FluentBuilder,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Editor, EditorState, InputEvent};
+use gpui_component::text::TextViewState;
 use gpui_component::{
     ActiveTheme, Disableable, Icon, IconName, Selectable, Sizable, h_flex, v_flex,
 };
@@ -14,11 +18,19 @@ use loom_client::proto::{ErrorCode, FileContent, FileVersion};
 use loom_view_model::tool_details::language;
 
 use crate::state::AgentConnection;
+use crate::ui::markdown::{self, Target};
 use crate::ui::media_view::{MAX_MEDIA_BYTES, MediaKind, MediaView, media_kind};
-use crate::ui::workspace::{Save, ToggleLineWrap};
+use crate::ui::messages::markdown_view;
+use crate::ui::workspace::{Save, ToggleLineWrap, ToggleMarkdownPreview};
 use crate::ui::{dialogs, download, notify};
 
 pub(crate) const CONTEXT: &str = "FileView";
+
+pub enum FileViewEvent {
+    OpenFile(String),
+}
+
+type ImageResult = Result<Arc<RenderImage>, ImageCacheError>;
 
 enum Status {
     Loading,
@@ -55,6 +67,9 @@ pub struct FileView {
     /// shown instead of text.
     kind: Option<MediaKind>,
     media: Option<Entity<MediaView>>,
+    markdown: Option<Entity<TextViewState>>,
+    rendered: bool,
+    images: HashMap<String, Option<ImageResult>>,
     /// Set only while the file can be edited.
     saved: Option<Saved>,
     /// Whether the editor's text differs from `saved`.
@@ -106,6 +121,26 @@ pub(crate) fn wrap_button(id: &'static str, wrap: bool) -> Button {
         )
 }
 
+fn image_source(view: &WeakEntity<FileView>, file: &str, uri: &SharedUri) -> ImageSource {
+    if let Some(image) = markdown::data_image(uri) {
+        return image;
+    }
+    match markdown::target(file, uri) {
+        Some(Target::Url(url)) => ImageSource::Resource(Resource::Uri(url.into())),
+        Some(Target::File(path)) => {
+            let view = view.clone();
+            ImageSource::Custom(Arc::new(move |_, cx| {
+                view.upgrade()?
+                    .update(cx, |view, cx| view.markdown_image(&path, cx))
+            }))
+        }
+        None => {
+            let error = ImageCacheError::Asset(format!("cannot show the image {uri}").into());
+            ImageSource::Custom(Arc::new(move |_, _| Some(Err(error.clone()))))
+        }
+    }
+}
+
 impl FileView {
     pub fn new(
         connection: Entity<AgentConnection>,
@@ -129,6 +164,9 @@ impl FileView {
                 this.update_dirty(cx);
             }
         });
+        let markdown = markdown::is_markdown(&relative)
+            .then(|| cx.new(|cx| TextViewState::markdown("", cx).selectable(true)));
+        let rendered = markdown.is_some();
         let mut this = Self {
             connection,
             relative,
@@ -137,6 +175,9 @@ impl FileView {
             status: Status::Loading,
             kind: media_kind(&relative_for_kind),
             media: None,
+            markdown,
+            rendered,
+            images: HashMap::new(),
             saved: None,
             dirty: false,
             loading: false,
@@ -190,8 +231,15 @@ impl FileView {
             .to_string()
     }
 
-    pub fn editor_focus(&self, cx: &App) -> FocusHandle {
-        self.editor.read(cx).focus_handle(cx)
+    pub fn content_focus(&self, cx: &App) -> FocusHandle {
+        match &self.markdown {
+            Some(state) if self.rendered => state.read(cx).focus_handle().clone(),
+            _ => self.editor.read(cx).focus_handle(cx),
+        }
+    }
+
+    pub fn is_rendered(&self) -> bool {
+        self.rendered && self.markdown.is_some()
     }
 
     pub fn toggle_wrap(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -202,6 +250,73 @@ impl FileView {
         cx.notify();
     }
 
+    pub fn toggle_rendered(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.markdown.is_none() {
+            return;
+        }
+        let focused = self.focus.contains_focused(window, cx);
+        self.rendered = !self.rendered;
+        self.sync_markdown(cx);
+        if focused {
+            self.content_focus(cx).focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn sync_markdown(&mut self, cx: &mut Context<Self>) {
+        let Some(state) = self.markdown.clone().filter(|_| self.rendered) else {
+            return;
+        };
+        let text = self.editor.read(cx).value();
+        state.update(cx, |state, cx| state.set_text(&text, cx));
+    }
+
+    fn link_clicked(&mut self, url: &str, cx: &mut Context<Self>) {
+        match markdown::target(&self.relative, url) {
+            Some(Target::Url(url)) => cx.open_url(&url),
+            Some(Target::File(path)) => cx.emit(FileViewEvent::OpenFile(path)),
+            None => {}
+        }
+    }
+
+    fn markdown_image(&mut self, path: &str, cx: &mut Context<Self>) -> Option<ImageResult> {
+        if let Some(image) = self.images.get(path) {
+            return image.clone();
+        }
+        let Some(format) = markdown::image_format(path) else {
+            let error: ImageResult = Err(ImageCacheError::Asset(
+                format!("{path} is not an image").into(),
+            ));
+            self.images.insert(path.to_string(), Some(error.clone()));
+            return Some(error);
+        };
+        self.images.insert(path.to_string(), None);
+        let task = self
+            .connection
+            .read(cx)
+            .read_file_bytes(path.to_string(), MAX_MEDIA_BYTES);
+        let svg = cx.svg_renderer();
+        let path = path.to_string();
+        cx.spawn(async move |this, cx| {
+            let Some(result) = task.await else { return };
+            let image = cx
+                .background_spawn(async move {
+                    let bytes = result.map_err(|err| anyhow::anyhow!("{err}"))?;
+                    Ok(Image::from_bytes(format, bytes).to_image_data(svg)?)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.images.insert(path, Some(image));
+                if let Some(state) = &this.markdown {
+                    state.update(cx, |state, cx| state.invalidate_inline_layout(cx));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        None
+    }
+
     /// Reads the file again. Unsaved changes in the editor stay.
     pub fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.load(false, window, cx);
@@ -209,6 +324,7 @@ impl FileView {
 
     /// The reload button: asks before throwing away unsaved changes.
     fn reload_clicked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.images.clear();
         if !self.dirty {
             self.load(false, window, cx);
             return;
@@ -320,6 +436,7 @@ impl FileView {
             version: content.version,
         });
         self.dirty = false;
+        self.sync_markdown(cx);
     }
 
     /// Saves the editor's text to the file. The task says whether the file
@@ -382,6 +499,8 @@ impl FileView {
     }
 }
 
+impl EventEmitter<FileViewEvent> for FileView {}
+
 impl Focusable for FileView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
@@ -424,6 +543,7 @@ impl Render for FileView {
             _ => None,
         };
         let editable = self.saved.is_some();
+        let rendered = self.is_rendered();
         v_flex()
             .size_full()
             .key_context(CONTEXT)
@@ -432,6 +552,9 @@ impl Render for FileView {
                 cx.listener(|this, _: &ToggleLineWrap, window, cx| this.toggle_wrap(window, cx)),
             )
             .on_action(cx.listener(|this, _: &Save, window, cx| this.save_clicked(window, cx)))
+            .on_action(cx.listener(|this, _: &ToggleMarkdownPreview, window, cx| {
+                this.toggle_rendered(window, cx)
+            }))
             .child(
                 h_flex()
                     .w_full()
@@ -473,10 +596,37 @@ impl Render for FileView {
                             .text_color(theme.muted_foreground)
                             .child(detail),
                     )
-                    .when(self.kind.is_none(), |el| {
-                        el.child(wrap_button("file-wrap", self.wrap).on_click(
-                            cx.listener(|this, _, window, cx| this.toggle_wrap(window, cx)),
-                        ))
+                    .when(self.markdown.is_some(), |el| {
+                        el.child(
+                            Button::new("file-rendered")
+                                .debug_selector(|| "file-rendered".into())
+                                .ghost()
+                                .xsmall()
+                                .icon(Icon::new(gpui_kit_assets::IconName::BookOpen))
+                                .selected(rendered)
+                                .toggled(rendered)
+                                .tooltip_with_action(
+                                    if rendered {
+                                        "Show the Markdown source"
+                                    } else {
+                                        "Show rendered Markdown"
+                                    },
+                                    &ToggleMarkdownPreview,
+                                    Some(CONTEXT),
+                                )
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.toggle_rendered(window, cx)
+                                })),
+                        )
+                    })
+                    .when(self.kind.is_none() && !rendered, |el| {
+                        el.child(
+                            wrap_button("file-wrap", self.wrap)
+                                .debug_selector(|| "file-wrap".into())
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.toggle_wrap(window, cx)),
+                                ),
+                        )
                     })
                     .when(editable, |el| {
                         el.child(
@@ -533,18 +683,51 @@ impl Render for FileView {
                     .filter(|_| matches!(self.status, Status::Media { .. })),
                 |el, media| el.child(div().flex_1().min_h_0().child(media)),
             )
-            .when(matches!(self.status, Status::Loaded { .. }), |el| {
-                el.child(
-                    div().flex_1().min_h_0().child(
-                        Editor::new(&self.editor)
-                            .readonly(!editable)
-                            .bordered(false)
-                            .appearance(false)
-                            .h_full()
-                            .small(),
-                    ),
-                )
-            })
+            .when(
+                matches!(self.status, Status::Loaded { .. }) && !rendered,
+                |el| {
+                    el.child(
+                        div().flex_1().min_h_0().child(
+                            Editor::new(&self.editor)
+                                .readonly(!editable)
+                                .bordered(false)
+                                .appearance(false)
+                                .h_full()
+                                .small(),
+                        ),
+                    )
+                },
+            )
+            .when_some(
+                self.markdown
+                    .clone()
+                    .filter(|_| rendered && matches!(self.status, Status::Loaded { .. })),
+                |el, state| {
+                    let view = cx.entity().downgrade();
+                    let file = self.relative.clone();
+                    el.child(
+                        div()
+                            .id("file-markdown")
+                            .debug_selector(|| "file-markdown".into())
+                            .flex_1()
+                            .min_h_0()
+                            .child(
+                                markdown_view(&state)
+                                    .scrollable(true)
+                                    .px_6()
+                                    .py_3()
+                                    .on_link_click({
+                                        let view = view.clone();
+                                        move |url, _, _, cx| {
+                                            let _ = view
+                                                .update(cx, |view, cx| view.link_clicked(url, cx));
+                                        }
+                                    })
+                                    .image_source(move |uri| image_source(&view, &file, uri)),
+                            ),
+                    )
+                },
+            )
     }
 }
 
@@ -582,7 +765,7 @@ mod tests {
         let view = slot.borrow_mut().take().unwrap();
         wait_until(cx, |cx| !matches!(view.read(cx).status, Status::Loading));
         view.update_in(cx, |view, window, cx| {
-            view.editor_focus(cx).focus(window, cx)
+            view.content_focus(cx).focus(window, cx)
         });
         cx.run_until_parked();
         (view, cx)
@@ -808,6 +991,115 @@ mod tests {
         let media = media(&view, cx);
         let error = media.read_with(cx, |media, _| media.error().map(str::to_string));
         assert!(error.is_some_and(|error| error.contains("PDF")));
+    }
+
+    fn rendered_text(view: &Entity<FileView>, cx: &App) -> String {
+        let state = view.read(cx).markdown.as_ref().unwrap().read(cx);
+        state.rendered_text().as_str().to_string()
+    }
+
+    fn editor_focused(view: &Entity<FileView>, cx: &mut VisualTestContext) -> bool {
+        cx.update(|window, cx| {
+            let editor = view.read(cx).editor.read(cx).focus_handle(cx);
+            editor.is_focused(window)
+        })
+    }
+
+    #[gpui::test]
+    fn markdown_files_show_rendered_and_switch_to_the_source(cx: &mut TestAppContext) {
+        let agent = TestAgent::start();
+        agent.write("doc/README.md", "# Title\n\nSome *text*.\n");
+        let (view, cx) = open(&agent, "doc/README.md", cx);
+        assert!(view.read_with(cx, |view, _| view.is_rendered()));
+        wait_until(cx, |cx| rendered_text(&view, cx).contains("Some text."));
+        assert!(cx.debug_bounds("file-markdown").is_some());
+        assert!(cx.debug_bounds("file-rendered").is_some());
+        assert!(cx.debug_bounds("file-wrap").is_none());
+        assert!(!editor_focused(&view, cx));
+        assert!(cx.update(|window, cx| view.read(cx).content_focus(cx).is_focused(window)));
+
+        cx.simulate_keystrokes("ctrl-shift-v");
+        assert!(!view.read_with(cx, |view, _| view.is_rendered()));
+        assert!(cx.debug_bounds("file-markdown").is_none());
+        assert!(cx.debug_bounds("file-wrap").is_some());
+        assert!(editor_focused(&view, cx));
+        cx.simulate_input("More ");
+        assert!(dirty(&view, cx));
+
+        cx.simulate_keystrokes("ctrl-shift-v");
+        assert!(view.read_with(cx, |view, _| view.is_rendered()));
+        wait_until(cx, |cx| {
+            rendered_text(&view, cx).starts_with("More # Title")
+        });
+        cx.simulate_keystrokes("ctrl-s");
+        wait_until(cx, |cx| !view.read(cx).is_dirty());
+        assert_eq!(
+            agent.read("doc/README.md"),
+            b"More # Title\n\nSome *text*.\n"
+        );
+    }
+
+    #[gpui::test]
+    fn other_files_have_no_rendered_view(cx: &mut TestAppContext) {
+        let agent = TestAgent::start();
+        agent.write("a.txt", "# not a title\n");
+        let (view, cx) = open(&agent, "a.txt", cx);
+        assert!(!view.read_with(cx, |view, _| view.is_rendered()));
+        assert!(cx.debug_bounds("file-rendered").is_none());
+        cx.simulate_keystrokes("ctrl-shift-v");
+        assert!(!view.read_with(cx, |view, _| view.is_rendered()));
+        assert!(editor_focused(&view, cx));
+    }
+
+    #[gpui::test]
+    fn links_to_workspace_files_ask_to_open_them(cx: &mut TestAppContext) {
+        let agent = TestAgent::start();
+        agent.write("doc/a.md", "[b](../b.md)\n");
+        let (view, cx) = open(&agent, "doc/a.md", cx);
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = cx.update({
+            let opened = opened.clone();
+            |_, cx| {
+                cx.subscribe(&view, move |_, event: &FileViewEvent, _| match event {
+                    FileViewEvent::OpenFile(path) => opened.borrow_mut().push(path.clone()),
+                })
+            }
+        });
+        view.update(cx, |view, cx| {
+            view.link_clicked("../b.md#top", cx);
+            view.link_clicked("#top", cx);
+            view.link_clicked("../../outside.md", cx);
+        });
+        assert_eq!(*opened.borrow(), ["b.md"]);
+    }
+
+    #[gpui::test]
+    fn images_of_the_workspace_are_read_for_the_rendered_view(cx: &mut TestAppContext) {
+        let agent = TestAgent::start();
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::new(30, 20)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        agent.write("img/shot.png", png.into_inner());
+        agent.write("doc/a.md", "![shot](../img/shot.png)\n");
+        let (view, cx) = open(&agent, "doc/a.md", cx);
+        let image = |path: &'static str, cx: &mut VisualTestContext| {
+            view.update(cx, |view, cx| view.markdown_image(path, cx))
+        };
+        let read = |path: &'static str, cx: &mut VisualTestContext| {
+            image(path, cx);
+            wait_until(cx, |cx| {
+                view.read(cx)
+                    .images
+                    .get(path)
+                    .is_some_and(|image| image.is_some())
+            });
+            image(path, cx).unwrap()
+        };
+        let shot = read("img/shot.png", cx).unwrap();
+        assert_eq!(shot.size(0).width.0, 30);
+        assert!(read("doc/a.md", cx).is_err());
+        assert!(read("img/missing.png", cx).is_err());
     }
 
     #[test]

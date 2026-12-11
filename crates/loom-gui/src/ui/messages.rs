@@ -40,7 +40,7 @@ const OVERDRAW: f32 = 800.;
 
 /// Markdown of a message, with a copy button on each code block and table.
 /// A code block shows its language beside the button.
-fn markdown_view(state: &Entity<TextViewState>) -> TextView {
+pub(crate) fn markdown_view(state: &Entity<TextViewState>) -> TextView {
     TextView::new(state)
         .selectable(true)
         .code_block_actions(|block, _, cx| {

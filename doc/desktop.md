@@ -47,6 +47,7 @@ To open the **About Loom** dialog, click the information button at the right of 
 | `ctrl-k ctrl-t` | Select a theme |
 | `ctrl-s` | Save the file in a file view, or the notes in the Notes tab |
 | `alt-z` | Wrap or unwrap long lines in a file or diff view |
+| `ctrl-shift-v` | Show a Markdown file rendered, or its source |
 
 The tab and panel keys also work in terminals. Thus, a terminal program does not get them, for example `alt-1` in readline. `ctrl-w`, `ctrl-b`, and `ctrl-p` go to the terminal.
 
@@ -243,6 +244,14 @@ The toolbar of the viewer has these functions:
 - Show the image at its own size.
 
 The viewer draws the pages of a PDF file when they scroll into view.
+
+### Markdown files
+
+Markdown files (`.md`, `.markdown`, `.mdown`, `.mkd`, `.mkdn`, and `.mdwn`) open rendered: with headings, lists, tables, code blocks with a copy button, and images. To edit the source, click the book button in the file view, press `ctrl-shift-v`, or run **view: toggle Markdown preview** in the command palette. Do the same again to show the file rendered with your changes. `ctrl-s` saves the changes in both views.
+
+- A link to a web page or a mail address opens in your browser or mail program.
+- A link to a file of the workspace opens the file in a tab. A relative link is relative to the folder of the Markdown file, and a link that starts with `/` is relative to the workspace, as on GitHub. Links outside the workspace and links to other schemes do nothing.
+- Images of the workspace come from the codespace, up to 64 MB each. Images on the web load from the web. The reload button of the file view also reads the images again.
 
 ### Download files
 

@@ -180,3 +180,37 @@ fn new_session_dialog() {
         println!("{}", path.display());
     }
 }
+
+const README: &str = "# Loom\n\n\
+Loom runs coding agents in **codespaces** and lets you follow them from the \
+[desktop client](doc/desktop.md) and the Android app.\n\n\
+![logo](assets/logo.png)\n\n\
+## Build\n\n\
+1. Install Rust.\n\
+2. Run the tests:\n\n\
+```bash\ncargo test -p loom-gui\n```\n\n\
+| Crate | What it does |\n| --- | --- |\n| `loom-gui` | The desktop client |\n\
+| `loom-agent` | The agent |\n\n\
+> Notes are shared by all sessions.\n\n\
+- [x] Rendered Markdown\n- [ ] Something else\n";
+
+#[test]
+#[ignore = "renders with the GPU; run with --ignored to write target/screenshots"]
+fn markdown_file() {
+    for (theme, mode) in [(Theme::Light, "light"), (Theme::Dark, "dark")] {
+        let agent = TestAgent::start();
+        agent.write("README.md", README);
+        agent.write(
+            "assets/logo.png",
+            include_bytes!("../../../../../assets/logo-64.png").as_slice(),
+        );
+        let mut shot = Shot::open(agent, theme);
+        let conn = shot.connection.clone();
+        shot.in_workspace(move |ws, window, cx| ws.new_session(conn, window, cx));
+        shot.settle();
+        let conn = shot.connection.clone();
+        shot.in_workspace(move |ws, window, cx| ws.open_file(conn, "README.md".into(), window, cx));
+        let path = shot.save(&format!("markdown-{mode}"));
+        println!("{}", path.display());
+    }
+}

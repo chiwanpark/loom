@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow = "1.0.104"
+data-url = "0.3.2"
 futures = "0.3.34"
 gpui = { package = "gpui-pre", version = "=0.3.12", default-features = false, features = ["font-kit", "wayland"] }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", default-features = false, features = ["font-kit", "wayland", "runtime_shaders"] }
@@ -25,6 +26,7 @@ loom-update = { path = "../loom-update" }
 loom-version = { path = "../loom-version" }
 loom-view-model = { path = "../loom-view-model" }
 loom-vt = { path = "../loom-vt" }
+percent-encoding = "2.3.2"
 qrcode = { version = "0.14.1", default-features = false }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
