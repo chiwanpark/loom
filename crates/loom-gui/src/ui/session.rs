@@ -834,11 +834,18 @@ fn open_change_directory(
             title: "Change the working directory",
             description: "The session works in this directory from its next turn.",
             start: Some(current),
+            name: false,
             branch: false,
             submit_label: "Change",
         },
-        move |directory, _, window, cx| {
-            change_directory(connection.clone(), session.clone(), directory, window, cx);
+        move |picked, window, cx| {
+            change_directory(
+                connection.clone(),
+                session.clone(),
+                picked.directory,
+                window,
+                cx,
+            );
         },
         window,
         cx,

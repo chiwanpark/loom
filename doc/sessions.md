@@ -67,7 +67,7 @@ If the working directory is deleted, the next message fails until you change the
 
 ### Worktree sessions
 
-On the desktop, the **New session** dialog has a **Worktree branch** field. When you type a branch, the agent makes a new git worktree of the repository in the directory, with a new branch, under `/workspaces/worktrees`. The directory must be the top of a repository. The session works in the worktree and uses the notes of the repository. When you delete the session, the agent removes the worktree if it has no uncommitted changes.
+The **New session** dialog of the desktop client and the Android app has a **Worktree branch** field. When you type a branch, the agent makes a new git worktree of the repository in the directory, with a new branch, under `/workspaces/worktrees`. The directory must be the top of a repository. The session works in the worktree and uses the notes of the repository. When you delete the session, the agent removes the worktree if it has no uncommitted changes.
 
 ## Messages during a turn
 

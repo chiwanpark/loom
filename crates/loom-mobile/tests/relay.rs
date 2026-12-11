@@ -404,7 +404,11 @@ async fn a_phone_pairs_prompts_approves_and_catches_up() {
     let mut app = App::default();
 
     // A prompt streams its answer.
-    let session = conn.clone().create_session(None, None).await.unwrap();
+    let session = conn
+        .clone()
+        .create_session(None, None, None, None)
+        .await
+        .unwrap();
     assert_eq!(session.status, SessionStatus::Idle);
     conn.clone().open_session(session.id.clone()).await.unwrap();
     app.until(&conn, "the opened session", |app| app.last.is_some())
@@ -930,7 +934,11 @@ async fn a_phone_is_told_about_approvals_and_ended_turns() {
 
     // A tool call that waits for approval is a notification.
     let mut app = App::default();
-    let session = conn.clone().create_session(None, None).await.unwrap();
+    let session = conn
+        .clone()
+        .create_session(None, None, None, None)
+        .await
+        .unwrap();
     conn.clone().open_session(session.id.clone()).await.unwrap();
     conn.clone()
         .send_prompt(
@@ -1144,6 +1152,40 @@ fn git(dir: &std::path::Path, args: &[&str]) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_phone_starts_a_named_session_in_a_worktree() {
+    let host = Host::start(Vec::new()).await;
+    let app = host.root.join("ws/app");
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::write(app.join("README.md"), "# App\n").unwrap();
+    git(&app, &["init", "-q", "-b", "main"]);
+    git(&app, &["add", "."]);
+    git(&app, &["commit", "-q", "-m", "init"]);
+    let (_dir, _loom, conn) = phone(&host).await;
+
+    let session = conn
+        .clone()
+        .create_session(
+            None,
+            Some("app".into()),
+            Some("fix-login".into()),
+            Some("Fix the login".into()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(session.title, "Fix the login");
+    assert!(
+        session.directory.contains("/worktrees/"),
+        "{}",
+        session.directory
+    );
+    assert!(
+        std::path::Path::new(&session.directory)
+            .join("README.md")
+            .exists()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_phone_sees_uncommitted_changes_and_what_a_session_changed() {
     let host = Host::start(vec![write_call("src/lib.rs"), text("written")]).await;
     let ws = host.root.join("ws");
@@ -1158,7 +1200,11 @@ async fn a_phone_sees_uncommitted_changes_and_what_a_session_changed() {
     let mut app = App::default();
 
     // The session overwrites src/lib.rs.
-    let session = conn.clone().create_session(None, None).await.unwrap();
+    let session = conn
+        .clone()
+        .create_session(None, None, None, None)
+        .await
+        .unwrap();
     conn.clone().open_session(session.id.clone()).await.unwrap();
     conn.clone()
         .send_prompt(
