@@ -508,6 +508,102 @@ impl Store {
             .ok_or(StoreError::Malformed("environment"))
     }
 
+    pub fn rename_environment(
+        &self,
+        name: &str,
+        new_name: &str,
+    ) -> StoreResult<Option<EnvironmentRow>> {
+        let id = {
+            let mut conn = self.conn();
+            let tx = conn.transaction()?;
+            let Some(id) = tx
+                .query_row("SELECT id FROM environments WHERE name = ?1", [name], |r| {
+                    r.get::<_, i64>(0)
+                })
+                .optional()?
+            else {
+                return Ok(None);
+            };
+            let taken = tx
+                .query_row(
+                    "SELECT 1 FROM environments WHERE name = ?1 AND id != ?2",
+                    params![new_name, id],
+                    |_| Ok(()),
+                )
+                .optional()?;
+            if taken.is_some() {
+                return Err(StoreError::Conflict(format!(
+                    "an environment has the name {new_name} already"
+                )));
+            }
+            tx.execute(
+                "UPDATE environments SET name = ?1, updated_at = ?2 WHERE id = ?3",
+                params![new_name, to_i64(now_unix()), id],
+            )?;
+            tx.commit()?;
+            id
+        };
+        self.environment(to_u64(id))
+    }
+
+    pub fn copy_environment(
+        &self,
+        from: &str,
+        name: &str,
+        notes: bool,
+    ) -> StoreResult<Option<EnvironmentRow>> {
+        {
+            let mut conn = self.conn();
+            let tx = conn.transaction()?;
+            let Some(source) = tx
+                .query_row("SELECT id FROM environments WHERE name = ?1", [from], |r| {
+                    r.get::<_, i64>(0)
+                })
+                .optional()?
+            else {
+                return Ok(None);
+            };
+            let taken = tx
+                .query_row("SELECT 1 FROM environments WHERE name = ?1", [name], |_| {
+                    Ok(())
+                })
+                .optional()?;
+            if taken.is_some() {
+                return Err(StoreError::Conflict(format!(
+                    "an environment has the name {name} already"
+                )));
+            }
+            tx.execute(
+                "INSERT INTO environments (name, host, data, preset, cpus, memory_mib,
+                     startup_script, created_at, updated_at)
+                 SELECT ?1, host, data, preset, cpus, memory_mib, startup_script, ?2, ?2
+                 FROM environments WHERE id = ?3",
+                params![name, to_i64(now_unix()), source],
+            )?;
+            let id = tx.last_insert_rowid();
+            let mut tables = vec![
+                ("environment_volumes", "position, volume, path, read_only"),
+                ("environment_git_credentials", "position, credential"),
+                ("environment_secrets", "variable, secret"),
+                ("environment_secret_files", "path, secret"),
+            ];
+            if notes {
+                tables.push(("notes", "directory, text, updated_at, revision"));
+            }
+            for (table, columns) in tables {
+                tx.execute(
+                    &format!(
+                        "INSERT INTO {table} (environment, {columns})
+                         SELECT ?1, {columns} FROM {table} WHERE environment = ?2"
+                    ),
+                    params![id, source],
+                )?;
+            }
+            tx.commit()?;
+        }
+        self.environment_by_name(name)
+    }
+
     pub fn delete_environment(&self, name: &str) -> StoreResult<bool> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
@@ -536,6 +632,118 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::seal::MasterKey;
+    use loom_oracle_proto::{Role, VolumeKind};
+
+    fn store() -> Store {
+        let store = Store::open_in_memory().unwrap();
+        store.unlock(&MasterKey::generate()).unwrap();
+        store
+    }
+
+    fn full_environment(store: &Store) -> (u64, Environment) {
+        let (host, _) = store.add_peer(Role::Host, "box", &[1; 32], None).unwrap();
+        store
+            .create_volume(host.id, "cache", VolumeKind::Incus, Some(128), None)
+            .unwrap();
+        store.put_secret("token", "abcdefghijkl").unwrap();
+        let mut environment = Environment {
+            image: Image {
+                base_image: Some("images:debian/13".into()),
+                ..Image::default()
+            },
+            volumes: vec![EnvironmentVolume {
+                volume: "cache".into(),
+                path: "/home/dev/.cache".into(),
+                read_only: true,
+            }],
+            defaults: EnvironmentDefaults {
+                preset: None,
+                cpus: Some(3),
+                memory_mib: Some(2048),
+            },
+            startup_script: Some("git clone x".into()),
+            ..Environment::default()
+        };
+        environment
+            .access
+            .secrets
+            .insert("TOKEN".into(), "token".into());
+        environment
+            .access
+            .secret_files
+            .insert("~/.npmrc".into(), "token".into());
+        (host.id, environment)
+    }
+
+    #[test]
+    fn environments_keep_their_id_when_they_get_a_new_name() {
+        let store = store();
+        let (host, environment) = full_environment(&store);
+        let acme = store.set_environment("acme", host, &environment).unwrap();
+        store.set_environment("beta", host, &environment).unwrap();
+        store.set_default_environment(Some("acme")).unwrap();
+        store
+            .set_notes(acme.id, "/workspaces", "notes", None)
+            .unwrap();
+
+        assert!(matches!(
+            store.rename_environment("acme", "beta"),
+            Err(StoreError::Conflict(_))
+        ));
+        assert!(store.rename_environment("none", "other").unwrap().is_none());
+        let renamed = store.rename_environment("acme", "gamma").unwrap().unwrap();
+        assert_eq!(renamed.id, acme.id);
+        assert_eq!(renamed.name, "gamma");
+        assert!(renamed.default);
+        assert_eq!(renamed.environment(), acme.environment());
+        assert!(store.environment_by_name("acme").unwrap().is_none());
+        assert_eq!(
+            store.notes(acme.id, "/workspaces").unwrap().unwrap().text,
+            "notes"
+        );
+    }
+
+    #[test]
+    fn a_copy_of_an_environment_gets_its_fields_and_optionally_its_notes() {
+        let store = store();
+        let (host, environment) = full_environment(&store);
+        let acme = store.set_environment("acme", host, &environment).unwrap();
+        store.set_default_environment(Some("acme")).unwrap();
+        store
+            .set_notes(acme.id, "/workspaces/server", "notes", None)
+            .unwrap();
+
+        assert!(matches!(
+            store.copy_environment("acme", "acme", false),
+            Err(StoreError::Conflict(_))
+        ));
+        assert!(
+            store
+                .copy_environment("none", "copy", false)
+                .unwrap()
+                .is_none()
+        );
+        let plain = store
+            .copy_environment("acme", "plain", false)
+            .unwrap()
+            .unwrap();
+        assert_ne!(plain.id, acme.id);
+        assert_eq!(plain.environment(), acme.environment());
+        assert!(!plain.default);
+        assert!(store.environment_notes(plain.id).unwrap().is_empty());
+
+        let with_notes = store
+            .copy_environment("acme", "noted", true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(with_notes.environment(), acme.environment());
+        let notes = store.environment_notes(with_notes.id).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].directory, "/workspaces/server");
+        assert_eq!(notes[0].text, "notes");
+        assert_eq!(store.environment_notes(acme.id).unwrap().len(), 1);
+    }
 
     #[test]
     fn branches_become_codespace_names() {

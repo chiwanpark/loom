@@ -379,6 +379,8 @@ Commands of devices:
 | `list_environments` | | `environments` |
 | `set_environment` | `name`, `environment` | `environment`, `warnings` |
 | `delete_environment` | `name` | |
+| `rename_environment` | `name`, `new_name` | `environment` |
+| `copy_environment` | `from`, `name`, optional `notes` | `environment`, `warnings` |
 | `set_default_environment` | optional `name` | `environments` |
 | `prebuild_environment` | `name` | `hash`, `built` |
 | `list_features` | | `features` |
@@ -441,6 +443,10 @@ The environment of a host has `ca_certificates` and `docker.registry_mirrors`. B
 One environment can be the default environment. Its `default` is `true` in `list_environments`. The clients select it first in their dialogs for a new codespace. `set_default_environment` with a `name` makes that environment the default environment. Without a `name`, it clears the default environment. `prebuild_environment` builds the image of the environment on its host.
 
 `delete_environment` deletes the environment, its closed codespaces, and its notes. The oracle refuses it while the environment has open codespaces.
+
+`rename_environment` gives an environment a new name. The environment keeps its fields, its codespaces, its notes, its archives, and its place as the default environment. The oracle sends `environment_removed` with the old name, `environment_changed` with the new name, and `codespace_changed` and `session_changed` for the codespaces and sessions of the environment. Open codespaces get `config_changed` with the old name, and read the new name from their bundle. The open codespaces of an earlier agent version keep the old name until they restart.
+
+`copy_environment` makes the environment `name` with the fields of the environment `from`: the host, the image, the volumes, the access, the defaults, and the startup script. With `notes: true`, it also copies the notes of `from`. The copy gets no codespaces, and it is not the default environment. `warnings` tells about a Git provider without a Git email.
 
 A named feature has `setup_script` and `variables`, both optional. `features` of an image is a list of feature names, in the sequence of installation. Each feature must exist, and an image can have each feature one time and up to 32 features. The oracle refuses to delete a feature while an environment uses it. Before the oracle sends an image to a host, it puts the setup scripts of the features and of the image into one setup script, and merges the variables. See [Features](host.md#features).
 

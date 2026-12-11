@@ -229,6 +229,10 @@ impl Link {
                 return;
             }
         };
+        if bundle.environment != self.environment {
+            tracing::info!(environment = %bundle.environment, "the environment has a new name");
+            self.environment = bundle.environment.clone();
+        }
         match sync_devices(&self.data_dir, &bundle.devices) {
             Ok(true) => tracing::info!(devices = bundle.devices.len(), "updated the devices"),
             Ok(false) => {}

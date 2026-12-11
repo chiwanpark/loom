@@ -294,6 +294,12 @@ impl Session {
                 oracle.delete_environment(&name, me).await?;
                 ok(Empty {})
             }),
+            Command::RenameEnvironment { name, new_name } => {
+                Box::pin(async move { ok(oracle.rename_environment(&name, &new_name, me).await?) })
+            }
+            Command::CopyEnvironment { from, name, notes } => {
+                Box::pin(async move { ok(oracle.copy_environment(&from, &name, notes, me).await?) })
+            }
             Command::CreateCodespace {
                 environment,
                 name,

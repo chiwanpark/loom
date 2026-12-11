@@ -2005,6 +2005,150 @@ async fn one_environment_is_the_default_choice() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn environments_get_new_names_and_copies() {
+    let oracle = start_oracle().await;
+    let (laptop, mut events) = oracle.device("laptop").await;
+    let link = laptop.create_host_pairing(None).await.unwrap();
+    let host_key = ClientIdentity::generate().unwrap();
+    let endpoint = pair_oracle(&link.link, &host_key, "box", None)
+        .await
+        .unwrap();
+    let (host, _host_events, mut calls) =
+        OracleClient::connect_with_calls(&endpoint, &host_key, "test-host")
+            .await
+            .unwrap();
+    host.host_report(HostReport {
+        version: "test".into(),
+        driver: "process".into(),
+        cpus: 4,
+        memory_mib: 8192,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    host.host_instances(Vec::new()).await.unwrap();
+    laptop.subscribe().await.unwrap();
+    laptop.set_preset("dev", "{}").await.unwrap();
+    let acme = Environment {
+        startup_script: Some("git clone x".into()),
+        defaults: EnvironmentDefaults {
+            preset: Some("dev".into()),
+            cpus: Some(1),
+            memory_mib: Some(512),
+        },
+        ..on_host("box")
+    };
+    laptop.set_environment("acme", acme.clone()).await.unwrap();
+    laptop
+        .set_environment("beta", on_host("box"))
+        .await
+        .unwrap();
+    laptop
+        .set_notes("acme", "/workspaces/server", "acme notes")
+        .await
+        .unwrap();
+
+    let created = laptop
+        .create_codespace(new_codespace("acme", "main"))
+        .await
+        .unwrap();
+    let (call_id, call) = next_call(&mut calls).await;
+    let HostCall::CreateInstance(create) = call else {
+        panic!("expected a create call, got {call:?}");
+    };
+    host.reply(call_id, Ok(serde_json::json!({})))
+        .await
+        .unwrap();
+    let agent_key = ClientIdentity::generate().unwrap();
+    let agent_endpoint = pair_oracle(&create.bootstrap.link, &agent_key, "agent", None)
+        .await
+        .unwrap();
+    let (agent, mut agent_events) =
+        OracleClient::connect(&agent_endpoint, &agent_key, "test-agent")
+            .await
+            .unwrap();
+    agent.subscribe().await.unwrap();
+    assert_eq!(agent.bundle().await.unwrap().environment, "acme");
+
+    for (from, to, expected) in [
+        ("acme", "Bad", ErrorCode::BadRequest),
+        ("missing", "other", ErrorCode::NotFound),
+        ("acme", "beta", ErrorCode::Conflict),
+    ] {
+        assert_eq!(
+            code(laptop.rename_environment(from, to).await.unwrap_err()),
+            expected,
+            "{from} to {to}"
+        );
+    }
+    let renamed = laptop.rename_environment("acme", "web").await.unwrap();
+    assert_eq!(renamed.name, "web");
+    assert_eq!(renamed.environment, acme);
+    next_event(
+        &mut events,
+        |e| matches!(e, Event::EnvironmentRemoved { name } if name == "acme"),
+    )
+    .await;
+    next_event(&mut events, |e| {
+        matches!(e, Event::CodespaceChanged { codespace } if codespace.id == created.id && codespace.environment == "web")
+    })
+    .await;
+    next_event(
+        &mut agent_events,
+        |e| matches!(e, Event::ConfigChanged { environments, .. } if environments == &["acme"]),
+    )
+    .await;
+    assert_eq!(agent.bundle().await.unwrap().environment, "web");
+    let names: Vec<String> = laptop
+        .environments()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|e| e.name)
+        .collect();
+    assert_eq!(names, ["beta", "web"]);
+    assert_eq!(laptop.notes_list("web").await.unwrap().len(), 1);
+    assert_eq!(
+        code(
+            laptop
+                .create_codespace(new_codespace("web", "main"))
+                .await
+                .unwrap_err()
+        ),
+        ErrorCode::Conflict
+    );
+
+    for (from, to, expected) in [
+        ("web", "Bad", ErrorCode::BadRequest),
+        ("missing", "other", ErrorCode::NotFound),
+        ("web", "beta", ErrorCode::Conflict),
+    ] {
+        assert_eq!(
+            code(laptop.copy_environment(from, to, false).await.unwrap_err()),
+            expected,
+            "{from} to {to}"
+        );
+    }
+    let copy = laptop.copy_environment("web", "copy", true).await.unwrap();
+    assert_eq!(copy.environment.name, "copy");
+    assert_eq!(copy.environment.environment, acme);
+    assert!(!copy.environment.default);
+    let notes = laptop.notes_list("copy").await.unwrap();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].text, "acme notes");
+    let plain = laptop
+        .copy_environment("web", "plain", false)
+        .await
+        .unwrap();
+    assert_eq!(plain.environment.environment, acme);
+    assert!(laptop.notes_list("plain").await.unwrap().is_empty());
+    let codespaces = laptop.codespaces().await.unwrap();
+    assert_eq!(codespaces.len(), 1);
+    assert_eq!(codespaces[0].environment, "web");
+    oracle.shutdown.cancel();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn environments_compose_features_into_the_image_setup() {
     let oracle = start_oracle().await;
     let (laptop, _events) = oracle.device("laptop").await;

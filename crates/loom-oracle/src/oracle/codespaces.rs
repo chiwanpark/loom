@@ -224,6 +224,15 @@ pub(super) fn admitted_agent(row: &CodespaceRow) -> Option<HostId> {
         .flatten()
 }
 
+fn check_environment_name(name: &str) -> Result<(), OracleError> {
+    if valid_name(name) {
+        return Ok(());
+    }
+    Err(bad_request(format!(
+        "{name:?} is not an environment name: use 1 to 40 lowercase letters, digits, and '-', and start with a letter"
+    )))
+}
+
 impl Oracle {
     pub(super) fn lock_links(&self) -> std::sync::MutexGuard<'_, HashMap<u64, HostLink>> {
         self.links.lock().unwrap_or_else(|e| e.into_inner())
@@ -468,11 +477,7 @@ impl Oracle {
         by: Option<u64>,
     ) -> Result<EnvironmentResult, OracleError> {
         let _environment_guard = self.environment_lock.lock().await;
-        if !valid_name(name) {
-            return Err(bad_request(format!(
-                "{name:?} is not an environment name: use 1 to 40 lowercase letters, digits, and '-', and start with a letter"
-            )));
-        }
+        check_environment_name(name)?;
         validate_image(&environment.image)?;
         self.compose_image(&environment.image)?;
         if environment
@@ -559,6 +564,104 @@ impl Oracle {
             name: name.to_owned(),
         });
         Ok(())
+    }
+
+    pub async fn rename_environment(
+        &self,
+        name: &str,
+        new_name: &str,
+        by: Option<u64>,
+    ) -> Result<EnvironmentResult, OracleError> {
+        let _environment_guard = self.environment_lock.lock().await;
+        check_environment_name(new_name)?;
+        if name == new_name {
+            return Ok(EnvironmentResult {
+                environment: NamedEnvironment::from(&self.environment_row(name)?),
+                warnings: Vec::new(),
+            });
+        }
+        let row = self
+            .store
+            .rename_environment(name, new_name)?
+            .ok_or_else(|| not_found(format!("no environment has the name {name}")))?;
+        self.audit(
+            by,
+            "environment_renamed",
+            &format!("environment {name} to {new_name}"),
+        );
+        tracing::info!(from = %name, to = %new_name, "renamed an environment");
+        let env = NamedEnvironment::from(&row);
+        self.emit(Event::EnvironmentRemoved {
+            name: name.to_owned(),
+        });
+        self.emit(Event::EnvironmentChanged {
+            environment: env.clone(),
+        });
+        let codespaces: Vec<CodespaceRow> = self
+            .store
+            .codespaces()?
+            .into_iter()
+            .filter(|c| c.environment == row.id)
+            .collect();
+        let limits = self.lifecycle_limits()?;
+        for codespace in &codespaces {
+            self.emit(Event::CodespaceChanged {
+                codespace: self.view_with(codespace, &limits),
+            });
+            for session in self.sessions(Some(&codespace.id))? {
+                self.emit(Event::SessionChanged { session });
+            }
+        }
+        if codespaces.iter().any(|c| c.state != CodespaceState::Closed) {
+            self.emit(Event::ConfigChanged {
+                presets: Vec::new(),
+                environments: vec![name.to_owned()],
+            });
+        }
+        Ok(EnvironmentResult {
+            environment: env,
+            warnings: Vec::new(),
+        })
+    }
+
+    pub async fn copy_environment(
+        &self,
+        from: &str,
+        name: &str,
+        notes: bool,
+        by: Option<u64>,
+    ) -> Result<EnvironmentResult, OracleError> {
+        let _environment_guard = self.environment_lock.lock().await;
+        check_environment_name(name)?;
+        let source = self.environment_row(from)?;
+        let warnings = self.check_access(name, &source.access)?;
+        let row = self
+            .store
+            .copy_environment(from, name, notes)?
+            .ok_or_else(|| not_found(format!("no environment has the name {from}")))?;
+        let what = if notes {
+            format!("environment {name} from {from} with its notes")
+        } else {
+            format!("environment {name} from {from}")
+        };
+        self.audit(by, "environment_copied", &what);
+        let env = NamedEnvironment::from(&row);
+        self.emit(Event::EnvironmentChanged {
+            environment: env.clone(),
+        });
+        if notes {
+            for copied in self.store.environment_notes(row.id)? {
+                self.emit(Event::NotesChanged {
+                    environment: row.name.clone(),
+                    directory: copied.directory,
+                    updated_at: Some(copied.updated_at),
+                });
+            }
+        }
+        Ok(EnvironmentResult {
+            environment: env,
+            warnings,
+        })
     }
 
     pub fn set_default_environment(

@@ -93,6 +93,16 @@ pub enum Command {
     DeleteEnvironment {
         name: String,
     },
+    RenameEnvironment {
+        name: String,
+        new_name: String,
+    },
+    CopyEnvironment {
+        from: String,
+        name: String,
+        #[serde(default)]
+        notes: bool,
+    },
     SetDefaultEnvironment {
         #[serde(default)]
         name: Option<String>,
