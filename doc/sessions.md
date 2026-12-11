@@ -67,7 +67,13 @@ If the working directory is deleted, the next message fails until you change the
 
 ### Worktree sessions
 
-The **New session** dialog of the desktop client and the Android app has a **Worktree branch** field. When you type a branch, the agent makes a new git worktree of the repository in the directory, with a new branch, under `/workspaces/worktrees`. The directory must be the top of a repository. The session works in the worktree and uses the notes of the repository. When you delete the session, the agent removes the worktree if it has no uncommitted changes.
+The **New session** dialog of the desktop client and the Android app has a **Worktree branch** field. When you type a branch, the agent makes a new git worktree of the repository in the directory, with a new branch, under `/workspaces/worktrees`. The directory must be the top of a repository. The session works in the worktree and uses the notes of the repository.
+
+When you archive the session, the agent removes the worktree. The branch and its commits stay in the repository. The agent keeps the worktree when it has uncommitted changes or untracked files, or when a session that is not archived works in it.
+
+When you unarchive or resume the session, the agent makes the worktree again in the same directory, on the same branch. If another worktree took that directory, the agent adds a number to the directory name, for example `app-login-2`.
+
+If the branch was deleted while the session was archived, the agent makes a new branch with the same name from the current branch of the repository. The session shows a warning, and the model gets a message, with the commit that the worktree had before.
 
 ## Messages during a turn
 

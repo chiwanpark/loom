@@ -119,8 +119,12 @@ impl TestAgent {
             notes: String::new(),
             tasks: Default::default(),
         };
-        self.agent.import_session(stored).unwrap();
-        self.agent.set_archived(&id, true).unwrap();
+        let agent = self.agent.clone();
+        let archived = id.clone();
+        self.block_on(async move {
+            agent.import_session(stored).await.unwrap();
+            agent.set_archived(&archived, true).await.unwrap();
+        });
         id
     }
 

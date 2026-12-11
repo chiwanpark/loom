@@ -301,10 +301,10 @@ async fn clearing_archiving_and_deleting_stop_the_jobs_of_the_session() {
     assert_eq!(job.state, JobState::Stopped);
 
     run_turn(&session, &mut sub, "second").await;
-    h.agent.set_archived(session.id(), true).unwrap();
+    h.agent.set_archived(session.id(), true).await.unwrap();
     let job = jobs.wait(2, Duration::from_secs(10)).await.unwrap();
     assert_eq!(job.state, JobState::Stopped);
-    h.agent.set_archived(session.id(), false).unwrap();
+    h.agent.set_archived(session.id(), false).await.unwrap();
 
     run_turn(&session, &mut sub, "third").await;
     assert_eq!(session.running_jobs(), 1);

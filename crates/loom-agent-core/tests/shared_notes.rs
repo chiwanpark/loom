@@ -124,7 +124,7 @@ async fn archiving_a_session_cleans_up_merges_and_saves_the_shared_notes() {
     h.agent.set_notes("# A\n- one\n".into()).unwrap();
     let session = h.agent.create_session(Some(MODEL_REF)).unwrap();
     run_turn(&session, &mut session.subscribe(None), "change A").await;
-    h.agent.set_archived(session.id(), true).unwrap();
+    h.agent.set_archived(session.id(), true).await.unwrap();
 
     let merged = "# A\n- two\n\n# B\n- other\n";
     tokio::time::timeout(Duration::from_secs(5), async {

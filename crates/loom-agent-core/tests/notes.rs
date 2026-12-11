@@ -433,7 +433,7 @@ async fn archiving_a_session_that_wrote_the_notes_cleans_them_up() {
     assert_eq!(h.provider.requests().len(), 2);
 
     let mut notices = h.agent.notices();
-    h.agent.set_archived(session.id(), true).unwrap();
+    h.agent.set_archived(session.id(), true).await.unwrap();
     next_notes_change(&mut notices).await;
     assert_eq!(h.agent.notes(), "# Flags\n- Status: waiting\n");
 
@@ -458,8 +458,8 @@ async fn archiving_a_session_that_wrote_the_notes_cleans_them_up() {
         assert!(sent.contains(part), "{part:?} in {sent}");
     }
 
-    h.agent.set_archived(session.id(), false).unwrap();
-    h.agent.set_archived(session.id(), true).unwrap();
+    h.agent.set_archived(session.id(), false).await.unwrap();
+    h.agent.set_archived(session.id(), true).await.unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     assert_eq!(h.provider.requests().len(), 3);
 }
@@ -477,7 +477,7 @@ async fn no_cleanup_without_notes_changes_or_when_it_is_off() {
     h.agent.set_notes("a".into()).unwrap();
     let session = h.agent.create_session(Some(MODEL_REF)).unwrap();
     run_turn(&session, &mut session.subscribe(None), "go").await;
-    h.agent.set_archived(session.id(), true).unwrap();
+    h.agent.set_archived(session.id(), true).await.unwrap();
 
     config.tools.notes.cleanup = false;
     let off = Harness::new(config, script());
@@ -485,7 +485,7 @@ async fn no_cleanup_without_notes_changes_or_when_it_is_off() {
     let written = off.agent.create_session(Some(MODEL_REF)).unwrap();
     run_turn(&written, &mut written.subscribe(None), "go").await;
     assert_eq!(off.agent.notes(), "b");
-    off.agent.set_archived(written.id(), true).unwrap();
+    off.agent.set_archived(written.id(), true).await.unwrap();
 
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     assert_eq!(h.provider.requests().len(), 1);
