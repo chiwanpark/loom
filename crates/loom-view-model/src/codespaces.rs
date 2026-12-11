@@ -78,6 +78,25 @@ pub fn parse_memory(text: &str) -> Option<u64> {
     number.checked_mul(factor).filter(|mib| *mib > 0)
 }
 
+pub fn format_gib(mib: u64) -> String {
+    let text = format!("{:.3}", mib as f64 / 1024.0);
+    text.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
+pub fn parse_gib(text: &str) -> Option<u64> {
+    let text = text.trim();
+    if text.is_empty() || !text.chars().all(|c| c.is_ascii_digit() || c == '.') {
+        return None;
+    }
+    let gib: f64 = text.parse().ok()?;
+    let mib = (gib * 1024.0).round();
+    (mib >= 1.0 && mib < u64::MAX as f64).then_some(mib as u64)
+}
+
+pub fn whole_gib(mib: u64) -> u64 {
+    (mib / 1024).max(1)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewCodespaceDefaults {
     pub preset: Option<String>,
@@ -210,6 +229,24 @@ mod tests {
         assert_eq!(parse_memory("2 TB"), None);
         assert_eq!(format_memory(4096), "4 GiB");
         assert_eq!(format_memory(1536), "1536 MiB");
+    }
+
+    #[test]
+    fn memory_in_gib_keeps_the_amount() {
+        assert_eq!(format_gib(4096), "4");
+        assert_eq!(format_gib(512), "0.5");
+        assert_eq!(format_gib(1536), "1.5");
+        for mib in [1, 512, 1000, 1536, 4096, 6000, 65536] {
+            assert_eq!(parse_gib(&format_gib(mib)), Some(mib));
+        }
+        assert_eq!(parse_gib(" 8 "), Some(8192));
+        assert_eq!(parse_gib("1.25"), Some(1280));
+        assert_eq!(parse_gib("0"), None);
+        assert_eq!(parse_gib(""), None);
+        assert_eq!(parse_gib("-1"), None);
+        assert_eq!(parse_gib("4 GiB"), None);
+        assert_eq!(whole_gib(16 * 1024 - 300), 15);
+        assert_eq!(whole_gib(300), 1);
     }
 
     #[test]

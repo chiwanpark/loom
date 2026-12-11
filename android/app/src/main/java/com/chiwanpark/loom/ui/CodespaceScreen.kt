@@ -323,27 +323,26 @@ fun CodespaceScreen(app: LoomApplication, loom: Loom, link: AgentLink, session: 
         )
     }
     if (creating) {
-        TextInputDialog(
+        DirectoryPickerSheet(
+            link = link,
             title = "New session",
-            initial = link.workspace ?: "/workspaces",
-            label = "Directory",
+            description = "The session works in the directory.",
+            start = null,
             confirm = "Create",
-            onConfirm = { directory -> newSessionIn(directory.trim().ifEmpty { null }) },
+            onPick = { directory -> newSessionIn(directory.takeIf { it != link.workspace }) },
             onDismiss = { creating = false },
         )
     }
     if (changingDirectory && shownSession != null) {
-        TextInputDialog(
+        DirectoryPickerSheet(
+            link = link,
             title = "Change the working directory",
-            initial = link.sessionDirectory(shownSession) ?: link.workspace.orEmpty(),
-            label = "Directory",
+            description = "The session works in this directory from its next turn.",
+            start = link.sessionDirectory(shownSession),
             confirm = "Change",
-            onConfirm = { directory ->
-                val trimmed = directory.trim()
-                if (trimmed.isNotEmpty()) {
-                    scope.attempt(snackbar) {
-                        link.connection().setSessionDirectory(shownSession, trimmed)
-                    }
+            onPick = { directory ->
+                scope.attempt(snackbar) {
+                    link.connection().setSessionDirectory(shownSession, directory)
                 }
             },
             onDismiss = { changingDirectory = false },

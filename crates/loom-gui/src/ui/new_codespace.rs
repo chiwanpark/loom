@@ -14,12 +14,14 @@ use loom_client::oracle_proto::{
     Codespace, CodespaceState, FirstMessage, Host, Models, NamedEnvironment, Preset, valid_name,
 };
 use loom_view_model::codespaces::{
-    NewCodespaceDefaults, format_memory, new_codespace_defaults, parse_memory, state_label, title,
+    NewCodespaceDefaults, format_gib, format_memory, new_codespace_defaults, parse_gib,
+    state_label, title, whole_gib,
 };
 use loom_view_model::settings::defaults_label;
 
 use crate::backend::Backend;
 use crate::oracle::OracleLink;
+use crate::ui::number::{NumberSpec, number_input, number_state, set_number_max};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewCodespaceRequest {
@@ -46,6 +48,15 @@ pub struct NewCodespaceForm {
 impl NewCodespaceForm {
     fn environment(&self, name: &str) -> Option<&NamedEnvironment> {
         self.environments.iter().find(|e| e.name == name)
+    }
+
+    fn host_limits(&self, environment: Option<&str>) -> (Option<f64>, Option<f64>) {
+        let report = environment
+            .and_then(|name| self.environment(name))
+            .and_then(|e| self.hosts.iter().find(|h| h.name == e.environment.host))
+            .and_then(|h| h.report.as_ref());
+        let cpus = report.map(|r| f64::from(r.cpus.max(1)));
+        (cpus, report.map(|r| whole_gib(r.memory_mib) as f64))
     }
 }
 
@@ -77,7 +88,7 @@ impl NewCodespaceView {
             || self.environment != self.form.environment
             || !self.name.read(cx).value().trim().is_empty()
             || self.cpus.read(cx).value().trim() != self.defaults.cpus.to_string()
-            || self.memory.read(cx).value().trim() != format_memory(self.defaults.memory_mib)
+            || self.memory.read(cx).value().trim() != format_gib(self.defaults.memory_mib)
             || !self.message.read(cx).value().trim().is_empty()
     }
 
@@ -94,11 +105,14 @@ impl NewCodespaceView {
 
     fn choose_environment(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
         let defaults = Self::defaults_of(&self.form, Some(&name));
+        let (max_cpus, max_memory) = self.form.host_limits(Some(&name));
+        set_number_max(&self.cpus, max_cpus, window, cx);
+        set_number_max(&self.memory, max_memory, window, cx);
         self.cpus.update(cx, |input, cx| {
             input.set_value(defaults.cpus.to_string(), window, cx)
         });
         self.memory.update(cx, |input, cx| {
-            input.set_value(format_memory(defaults.memory_mib), window, cx)
+            input.set_value(format_gib(defaults.memory_mib), window, cx)
         });
         if let Some(preset) = defaults
             .preset
@@ -173,9 +187,9 @@ impl NewCodespaceView {
             return;
         };
         let memory = self.memory.read(cx).value().trim().to_owned();
-        let Some(memory_mib) = parse_memory(&memory) else {
+        let Some(memory_mib) = parse_gib(&memory) else {
             self.error = Some(format!(
-                "{memory:?} is not an amount of memory, such as 4 GiB or 512 MiB."
+                "{memory:?} is not an amount of memory in GiB, such as 4 or 0.5."
             ));
             cx.notify();
             return;
@@ -476,14 +490,14 @@ impl Render for NewCodespaceView {
                             .flex_1()
                             .gap_1()
                             .child(label("CPUs"))
-                            .child(Input::new(&self.cpus)),
+                            .child(number_input(&self.cpus, None, cx)),
                     )
                     .child(
                         v_flex()
                             .flex_1()
                             .gap_1()
                             .child(label("Memory"))
-                            .child(Input::new(&self.memory)),
+                            .child(number_input(&self.memory, Some("GiB"), cx)),
                     ),
             )
             .child(
@@ -540,16 +554,21 @@ pub fn open(
     let view = cx.new(|cx| {
         let environment = form.environment.clone();
         let defaults = NewCodespaceView::defaults_of(&form, environment.as_deref());
-        let cpus = cx.new(|cx| {
-            let mut state = InputState::new(window, cx).placeholder("2");
-            state.set_value(defaults.cpus.to_string(), window, cx);
-            state
-        });
-        let memory = cx.new(|cx| {
-            let mut state = InputState::new(window, cx).placeholder("4 GiB");
-            state.set_value(format_memory(defaults.memory_mib), window, cx);
-            state
-        });
+        let (max_cpus, max_memory) = form.host_limits(environment.as_deref());
+        let cpus = number_state(
+            NumberSpec::count(1).max(max_cpus),
+            "2",
+            defaults.cpus.to_string(),
+            window,
+            cx,
+        );
+        let memory = number_state(
+            NumberSpec::decimal(1., 1.).max(max_memory),
+            "4",
+            format_gib(defaults.memory_mib),
+            window,
+            cx,
+        );
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("fix-login"));
         let name_changed = cx
             .subscribe(&name, |_, _, _: &gpui_component::input::InputEvent, cx| {

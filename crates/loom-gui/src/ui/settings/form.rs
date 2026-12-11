@@ -12,8 +12,12 @@ use gpui_component::input::{
     Editor, EditorState, Input, InputEvent, InputState, Textarea, TextareaState,
 };
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
-use gpui_component::{ActiveTheme, Disableable, Sizable, WindowExt, h_flex, v_flex};
+use gpui_component::select::{SearchableVec, Select, SelectItem, SelectState};
+use gpui_component::{ActiveTheme, Disableable, IndexPath, Sizable, WindowExt, h_flex, v_flex};
+use gpui_kit_assets::IconName;
 use loom_view_model::tool_details::language;
+
+use crate::ui::number::{NumberSpec, number_input, number_state};
 
 pub enum Kind {
     Text,
@@ -22,13 +26,37 @@ pub enum Kind {
     Choice(Vec<String>),
     Check,
     Code { path: String, height: f32 },
+    Number(NumberSpec),
+    Search(Vec<(String, String)>),
+    Ordered(Vec<String>),
 }
+
+#[derive(Clone)]
+pub struct Choice {
+    value: String,
+    label: SharedString,
+}
+
+impl SelectItem for Choice {
+    type Value = String;
+
+    fn title(&self) -> SharedString {
+        self.label.clone()
+    }
+
+    fn value(&self) -> &String {
+        &self.value
+    }
+}
+
+type ChoiceState = Entity<SelectState<SearchableVec<Choice>>>;
 
 pub struct Field {
     label: SharedString,
     placeholder: SharedString,
     help: Option<SharedString>,
     half: bool,
+    unit: Option<&'static str>,
     value: String,
     kind: Kind,
 }
@@ -40,6 +68,7 @@ impl Field {
             placeholder: SharedString::default(),
             help: None,
             half: false,
+            unit: None,
             value: String::new(),
             kind,
         }
@@ -60,6 +89,19 @@ impl Field {
     pub fn choice(label: impl Into<SharedString>, options: Vec<String>) -> Self {
         let value = options.first().cloned().unwrap_or_default();
         Self::new(label, Kind::Choice(options)).value(value)
+    }
+
+    pub fn search(label: impl Into<SharedString>, options: Vec<(String, String)>) -> Self {
+        let value = options.first().map(|(v, _)| v.clone()).unwrap_or_default();
+        Self::new(label, Kind::Search(options)).value(value)
+    }
+
+    pub fn number(label: impl Into<SharedString>, spec: NumberSpec) -> Self {
+        Self::new(label, Kind::Number(spec))
+    }
+
+    pub fn ordered(label: impl Into<SharedString>, options: Vec<String>) -> Self {
+        Self::new(label, Kind::Ordered(options))
     }
 
     pub fn check(label: impl Into<SharedString>, checked: bool) -> Self {
@@ -88,6 +130,11 @@ impl Field {
 
     pub fn half(mut self) -> Self {
         self.half = true;
+        self
+    }
+
+    pub fn unit(mut self, unit: &'static str) -> Self {
+        self.unit = Some(unit);
         self
     }
 
@@ -135,6 +182,9 @@ enum Control {
     Choice(Vec<String>, String),
     Check(bool),
     Code(Entity<EditorState>, f32),
+    Number(Entity<InputState>),
+    Search(ChoiceState),
+    Ordered(Vec<String>, Vec<String>),
 }
 
 pub type Submit = Rc<dyn Fn(Values, Done, &mut Window, &mut App)>;
@@ -202,6 +252,13 @@ impl FormView {
                     Control::Choice(_, value) => value.clone(),
                     Control::Check(checked) => if *checked { "true" } else { "" }.to_owned(),
                     Control::Code(editor, _) => editor.read(cx).value().to_string(),
+                    Control::Number(input) => input.read(cx).value().to_string(),
+                    Control::Search(select) => select
+                        .read(cx)
+                        .selected_value()
+                        .cloned()
+                        .unwrap_or_default(),
+                    Control::Ordered(_, selected) => selected.join("\n"),
                 })
                 .collect(),
         )
@@ -224,11 +281,28 @@ impl FormView {
         window.defer(cx, move |window, cx| submit(values, done, window, cx));
     }
 
+    fn change_ordered(
+        &mut self,
+        ix: usize,
+        change: impl FnOnce(&mut Vec<String>),
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((_, Control::Ordered(_, selected))) = self.fields.get_mut(ix) {
+            change(selected);
+        }
+        cx.notify();
+    }
+
     fn render_control(&self, ix: usize, cx: &mut Context<Self>) -> gpui::AnyElement {
         let (field, control) = &self.fields[ix];
         match control {
             Control::Input(input) => Input::new(input).into_any_element(),
             Control::Lines(input) => Textarea::new(input).into_any_element(),
+            Control::Number(input) => number_input(input, field.unit, cx).into_any_element(),
+            Control::Search(select) => Select::new(select)
+                .id(SharedString::from(format!("form-search-{ix}")))
+                .into_any_element(),
+            Control::Ordered(options, selected) => self.render_ordered(ix, options, selected, cx),
             Control::Code(editor, height) => div()
                 .h(px(*height))
                 .child(Editor::new(editor).h_full().small())
@@ -288,6 +362,106 @@ impl FormView {
                     .into_any_element()
             }
         }
+    }
+
+    fn render_ordered(
+        &self,
+        ix: usize,
+        options: &[String],
+        selected: &[String],
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let theme = cx.theme().clone();
+        let last = selected.len().saturating_sub(1);
+        let mut list = v_flex().gap_1();
+        if selected.is_empty() {
+            list = list.child(
+                div()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child("None selected."),
+            );
+        }
+        for (pos, name) in selected.iter().enumerate() {
+            let unknown = !options.contains(name);
+            let button = |action: &str, icon: IconName| {
+                let id = format!("form-ordered-{ix}-{action}-{pos}");
+                Button::new(SharedString::from(id.clone()))
+                    .debug_selector(move || id.clone())
+                    .ghost()
+                    .xsmall()
+                    .icon(icon)
+            };
+            list = list.child(
+                h_flex()
+                    .gap_1()
+                    .items_center()
+                    .debug_selector(move || format!("form-ordered-{ix}-{pos}"))
+                    .child(
+                        div()
+                            .w_6()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("{}.", pos + 1)),
+                    )
+                    .child(div().flex_1().min_w_0().text_sm().child(name.clone()))
+                    .when(unknown, |el| {
+                        el.child(div().text_xs().text_color(theme.danger).child("not found"))
+                    })
+                    .child(button("up", IconName::ArrowUp).disabled(pos == 0).on_click(
+                        cx.listener(move |form, _, _, cx| {
+                            form.change_ordered(ix, |s| s.swap(pos - 1, pos), cx)
+                        }),
+                    ))
+                    .child(
+                        button("down", IconName::ArrowDown)
+                            .disabled(pos == last)
+                            .on_click(cx.listener(move |form, _, _, cx| {
+                                form.change_ordered(ix, |s| s.swap(pos, pos + 1), cx)
+                            })),
+                    )
+                    .child(button("remove", IconName::Close).on_click(cx.listener(
+                        move |form, _, _, cx| {
+                            form.change_ordered(
+                                ix,
+                                |s| {
+                                    s.remove(pos);
+                                },
+                                cx,
+                            )
+                        },
+                    ))),
+            );
+        }
+        let rest: Vec<String> = options
+            .iter()
+            .filter(|o| !selected.contains(o))
+            .cloned()
+            .collect();
+        let this = cx.entity().downgrade();
+        let add = Button::new(SharedString::from(format!("form-ordered-{ix}-add")))
+            .outline()
+            .small()
+            .icon(IconName::Plus)
+            .label("Add")
+            .disabled(rest.is_empty())
+            .dropdown_menu(move |menu, _, _| {
+                let mut menu = menu.scrollable(true);
+                for option in &rest {
+                    let this = this.clone();
+                    let picked = option.clone();
+                    menu = menu.item(PopupMenuItem::new(option.clone()).on_click(
+                        move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                            let picked = picked.clone();
+                            let _ = this.update(cx, |form, cx| {
+                                form.change_ordered(ix, |s| s.push(picked), cx)
+                            });
+                        },
+                    ));
+                }
+                menu
+            });
+        list.child(h_flex().child(add)).into_any_element()
     }
 }
 
@@ -410,6 +584,60 @@ pub fn open(
                     }
                     Kind::Choice(options) => Control::Choice(options.clone(), field.value.clone()),
                     Kind::Check => Control::Check(field.value == "true"),
+                    Kind::Number(spec) => {
+                        let input = number_state(
+                            *spec,
+                            field.placeholder.clone(),
+                            field.value.clone(),
+                            window,
+                            cx,
+                        );
+                        subscriptions.push(cx.subscribe_in(
+                            &input,
+                            window,
+                            |this: &mut FormView, _, event: &InputEvent, window, cx| {
+                                if let InputEvent::PressEnter { .. } = event {
+                                    this.submit(window, cx);
+                                }
+                            },
+                        ));
+                        Control::Number(input)
+                    }
+                    Kind::Search(options) => {
+                        let mut items: Vec<Choice> = options
+                            .iter()
+                            .map(|(value, label)| Choice {
+                                value: value.clone(),
+                                label: label.clone().into(),
+                            })
+                            .collect();
+                        if !field.value.is_empty()
+                            && !options.iter().any(|(v, _)| *v == field.value)
+                        {
+                            items.push(Choice {
+                                value: field.value.clone(),
+                                label: field.value.clone().into(),
+                            });
+                        }
+                        let selected = items
+                            .iter()
+                            .position(|c| c.value == field.value)
+                            .map(IndexPath::new);
+                        Control::Search(cx.new(|cx| {
+                            SelectState::new(SearchableVec::new(items), selected, window, cx)
+                                .searchable(true)
+                        }))
+                    }
+                    Kind::Ordered(options) => Control::Ordered(
+                        options.clone(),
+                        field
+                            .value
+                            .lines()
+                            .map(str::trim)
+                            .filter(|line| !line.is_empty())
+                            .map(str::to_owned)
+                            .collect(),
+                    ),
                     Kind::Code { path, height } => {
                         let language = language(path);
                         let value = field.value.clone();
@@ -442,7 +670,7 @@ pub fn open(
         form
     });
     let first = view.read(cx).fields.iter().find_map(|(_, c)| match c {
-        Control::Input(input) => Some(input.clone()),
+        Control::Input(input) | Control::Number(input) => Some(input.clone()),
         _ => None,
     });
     let width = if view
@@ -478,6 +706,8 @@ pub fn open(
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::cell::RefCell;
+
     use gpui::{TestAppContext, VisualTestContext};
     use gpui_component::Root;
 
@@ -585,5 +815,71 @@ pub(crate) mod tests {
             "the field keeps the text as it is"
         );
         assert!(!has_dialog(cx));
+    }
+
+    fn submitted(fields: Vec<Field>, cx: &mut VisualTestContext) -> Rc<RefCell<Option<Values>>> {
+        let got = Rc::new(RefCell::new(None));
+        cx.update(|window, cx| {
+            let got = got.clone();
+            open(
+                "Form",
+                None,
+                fields,
+                "Save",
+                move |values, done, window, cx| {
+                    *got.borrow_mut() = Some(values);
+                    done.finish(Ok(()), window, cx);
+                },
+                window,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        got
+    }
+
+    fn click(selector: &'static str, cx: &mut VisualTestContext) {
+        let bounds = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("no {selector}"));
+        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn an_ordered_field_moves_and_removes_its_items(cx: &mut TestAppContext) {
+        let cx = blank_window(cx);
+        let options = vec!["git".to_owned(), "rust".to_owned(), "zsh".to_owned()];
+        let got = submitted(
+            vec![Field::ordered("Features", options).value("rust\nzsh\ngit\n")],
+            cx,
+        );
+        assert!(cx.debug_bounds("form-ordered-0-2").is_some());
+        click("form-ordered-0-down-0", cx);
+        click("form-ordered-0-remove-2", cx);
+        click("form-submit", cx);
+        let values = got.borrow_mut().take().expect("no submit");
+        assert_eq!(values.lines(0), ["zsh", "rust"]);
+    }
+
+    #[gpui::test]
+    fn a_number_field_steps_in_its_range(cx: &mut TestAppContext) {
+        let cx = blank_window(cx);
+        let spec = NumberSpec::count(1).max(Some(4.));
+        let got = submitted(
+            vec![
+                Field::number("CPUs", spec).value("3"),
+                Field::number("Other", spec),
+            ],
+            cx,
+        );
+        press("up", cx);
+        press("up", cx);
+        cx.simulate_input("x");
+        cx.run_until_parked();
+        click("form-submit", cx);
+        let values = got.borrow_mut().take().expect("no submit");
+        assert_eq!(values.text(0), "4", "the steps stop at the maximum");
+        assert_eq!(values.optional(1), None);
     }
 }

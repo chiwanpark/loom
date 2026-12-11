@@ -12,8 +12,8 @@ use loom_client::{
 };
 use loom_view_model::codespace_list::{self, Activity};
 use loom_view_model::codespaces::{
-    self, can_stop, format_memory, new_codespace_defaults, parse_memory, session_info, state_label,
-    work_text,
+    self, can_stop, format_gib, format_memory, new_codespace_defaults, parse_gib, session_info,
+    state_label, whole_gib, work_text,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
@@ -197,6 +197,8 @@ pub struct NewCodespaceForm {
     pub preset: Option<String>,
     pub cpus: u32,
     pub memory: String,
+    pub max_cpus: Option<u32>,
+    pub max_memory: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -754,25 +756,26 @@ impl OracleConnection {
             .preset
             .filter(|name| presets.iter().any(|p| &p.name == name))
             .or_else(|| presets.first().map(|p| p.name.clone()));
-        let host_detail = lists
+        let host = lists
             .hosts
             .iter()
-            .find(|h| h.name == found.environment.host)
-            .map(|host| {
-                let state = if host.connected {
-                    "connected"
-                } else {
-                    "not connected"
-                };
-                match &host.report {
-                    Some(report) => format!(
-                        "{state}, {} CPUs, {}",
-                        report.cpus,
-                        format_memory(report.memory_mib)
-                    ),
-                    None => state.to_owned(),
-                }
-            });
+            .find(|h| h.name == found.environment.host);
+        let host_detail = host.map(|host| {
+            let state = if host.connected {
+                "connected"
+            } else {
+                "not connected"
+            };
+            match &host.report {
+                Some(report) => format!(
+                    "{state}, {} CPUs, {}",
+                    report.cpus,
+                    format_memory(report.memory_mib)
+                ),
+                None => state.to_owned(),
+            }
+        });
+        let report = host.and_then(|h| h.report.as_ref());
         Ok(NewCodespaceForm {
             environment: found.name.clone(),
             host: found.environment.host.clone(),
@@ -780,7 +783,9 @@ impl OracleConnection {
             presets,
             preset,
             cpus: defaults.cpus,
-            memory: format_memory(defaults.memory_mib),
+            memory: format_gib(defaults.memory_mib),
+            max_cpus: report.map(|r| r.cpus.max(1)),
+            max_memory: report.map(|r| whole_gib(r.memory_mib)),
         })
     }
 
@@ -824,9 +829,9 @@ impl OracleConnection {
                 "Give the codespace a name of lowercase letters, digits, and dashes that starts with a letter.",
             ));
         }
-        let memory_mib = parse_memory(&request.memory).ok_or_else(|| {
+        let memory_mib = parse_gib(&request.memory).ok_or_else(|| {
             LoomError::invalid(format!(
-                "{:?} is not an amount of memory, such as 4 GiB or 512 MiB",
+                "{:?} is not an amount of memory in GiB, such as 4 or 0.5",
                 request.memory
             ))
         })?;

@@ -827,20 +827,18 @@ fn open_change_directory(
     window: &mut Window,
     cx: &mut App,
 ) {
-    dialogs::open_form(
-        "Change the working directory",
-        Some(
-            "The session works in this directory from its next turn. Give an absolute path, or a \
-             path relative to the workspace."
-                .into(),
-        ),
-        vec![dialogs::FormField::new("Directory", "/workspaces").value(current)],
-        "Change",
-        move |values, window, cx| {
-            let directory = values.into_iter().next().unwrap_or_default();
-            if !directory.is_empty() {
-                change_directory(connection.clone(), session.clone(), directory, window, cx);
-            }
+    let conn = connection.clone();
+    crate::ui::directory_picker::open(
+        conn,
+        crate::ui::directory_picker::DirectoryRequest {
+            title: "Change the working directory",
+            description: "The session works in this directory from its next turn.",
+            start: Some(current),
+            branch: false,
+            submit_label: "Change",
+        },
+        move |directory, _, window, cx| {
+            change_directory(connection.clone(), session.clone(), directory, window, cx);
         },
         window,
         cx,

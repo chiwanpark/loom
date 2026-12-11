@@ -20,7 +20,9 @@ private val sampleForm = NewCodespaceForm(
     presets = listOf(OraclePreset("dev", listOf("anthropic: work"))),
     preset = "dev",
     cpus = 4u,
-    memory = "8 GiB",
+    memory = "8",
+    maxCpus = 16u,
+    maxMemory = 64uL,
 )
 
 private val sampleModels = OracleModels(

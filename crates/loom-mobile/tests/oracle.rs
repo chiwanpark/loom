@@ -139,7 +139,8 @@ async fn the_app_pairs_with_an_oracle_and_follows_its_lists() {
 
     let form = connection.new_codespace_form("acme".into()).unwrap();
     assert_eq!(form.preset.as_deref(), Some("dev"));
-    assert_eq!((form.cpus, form.memory.as_str()), (2, "4 GiB"));
+    assert_eq!((form.cpus, form.memory.as_str()), (2, "4"));
+    assert_eq!((form.max_cpus, form.max_memory), (None, None));
     assert_eq!(form.host, "box");
     assert_eq!(form.host_detail.as_deref(), Some("not connected"));
     assert!(connection.new_codespace_form("nope".into()).is_err());
@@ -220,7 +221,7 @@ async fn the_app_names_a_new_codespace_and_follows_the_environments() {
     let lists = wait_lists(&connection, |l| !l.environments.is_empty()).await;
     assert_eq!(lists.environments[0].name, "web");
     let form = connection.new_codespace_form("web".into()).unwrap();
-    assert_eq!((form.cpus, form.memory.as_str()), (1, "2 GiB"));
+    assert_eq!((form.cpus, form.memory.as_str()), (1, "2"));
     assert_eq!(form.environment, "web");
 
     let request = |name: &str, memory: &str| NewCodespaceRequest {
@@ -232,7 +233,12 @@ async fn the_app_names_a_new_codespace_and_follows_the_environments() {
         first_message: None,
         model: None,
     };
-    for (name, memory) in [("", "2 GiB"), ("Fix Login", "2 GiB"), ("fix", "lots")] {
+    for (name, memory) in [
+        ("", "2"),
+        ("Fix Login", "2"),
+        ("fix", "lots"),
+        ("fix", "2 GiB"),
+    ] {
         assert!(matches!(
             connection
                 .clone()
@@ -243,7 +249,7 @@ async fn the_app_names_a_new_codespace_and_follows_the_environments() {
     }
     let err = connection
         .clone()
-        .create_codespace(request(" fix-login ", "2 GiB"))
+        .create_codespace(request(" fix-login ", "0.5"))
         .await
         .unwrap_err();
     assert!(err.to_string().contains("not connected"), "{err}");

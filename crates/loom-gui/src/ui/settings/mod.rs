@@ -721,7 +721,12 @@ mod tests {
         );
         assert!(form.read_with(cx, |form, _| form.error("environment.set").is_some()));
         form.update_in(cx, |form, window, cx| {
-            form.set_text("tools.read.max_lines", "many", window, cx);
+            form.set_text(
+                "tools.read.max_lines",
+                "99999999999999999999999",
+                window,
+                cx,
+            );
         });
         assert!(cx.debug_bounds("settings-agent-form").is_some());
         let problem = view.read_with(cx, |view, cx| {

@@ -2575,30 +2575,20 @@ impl Workspace {
     ) {
         let root = conn.read(cx).info.workspace.display().to_string();
         let workspace = cx.entity().downgrade();
-        open_form(
-            "New session",
-            Some(
-                "The session works in the directory. With a branch, it works in a new git \
-                 worktree of the repository in the directory, under worktrees/."
-                    .into(),
-            ),
-            vec![
-                FormField::new("Directory", "The workspace").value(root.clone()),
-                FormField::new("Worktree branch", "None"),
-            ],
-            "Create",
-            move |values, window, cx| {
-                let directory = values
-                    .first()
-                    .filter(|dir| !dir.is_empty() && **dir != root)
-                    .cloned();
-                let worktree = values
-                    .get(1)
-                    .filter(|branch| !branch.is_empty())
-                    .map(|branch| NewWorktree {
-                        branch: branch.clone(),
-                        base: None,
-                    });
+        crate::ui::directory_picker::open(
+            conn.clone(),
+            crate::ui::directory_picker::DirectoryRequest {
+                title: "New session",
+                description: "The session works in the directory. With a branch, it works in a \
+                              new git worktree of the repository in the directory, under \
+                              worktrees/.",
+                start: None,
+                branch: true,
+                submit_label: "Create",
+            },
+            move |directory, branch, window, cx| {
+                let directory = Some(directory).filter(|dir| *dir != root);
+                let worktree = branch.map(|branch| NewWorktree { branch, base: None });
                 let conn = conn.clone();
                 let _ = workspace.update(cx, |ws, cx| {
                     ws.start_session(conn, directory, worktree, window, cx)
@@ -4105,7 +4095,7 @@ impl Workspace {
         crate::ui::settings::open_form(
             "Client settings",
             Some(description),
-            form.fields(&themes),
+            form.fields(&themes, &crate::ui::client_settings::installed_fonts(cx)),
             "Save",
             move |values, done, window, cx| {
                 let form = ClientForm::from_values(&values);
@@ -5653,6 +5643,47 @@ mod tests {
         assert!(cx.update(|_, cx| file_view(&ws, cx)).is_some());
     }
 
+    fn wait_for(selector: &'static str, cx: &mut VisualTestContext) {
+        cx.executor().allow_parking();
+        for _ in 0..1000 {
+            cx.run_until_parked();
+            if cx.debug_bounds(selector).is_some() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("no {selector}");
+    }
+
+    #[gpui::test]
+    fn a_new_session_works_in_the_directory_picked_in_the_dialog(cx: &mut TestAppContext) {
+        let agent = TestAgent::start();
+        std::fs::create_dir_all(agent.workspace.join("app/src")).unwrap();
+        std::fs::create_dir_all(agent.workspace.join(".cache")).unwrap();
+        agent.write("notes.txt", "one\n");
+        let (ws, conn, cx) = connected(&agent, cx);
+        ws.update_in(cx, |ws, window, cx| {
+            ws.ask_new_session(conn.clone(), window, cx)
+        });
+        wait_for("directory-0", cx);
+        assert!(
+            cx.debug_bounds("directory-1").is_none(),
+            "only app is a visible directory"
+        );
+        click("directory-0", cx);
+        wait_for("directory-0", cx);
+        click("directory-0", cx);
+        wait_for("directory-up", cx);
+        click("directory-submit", cx);
+        let expected = agent.workspace.join("app/src").display().to_string();
+        wait_until(cx, |cx| {
+            conn.read(cx)
+                .sessions
+                .iter()
+                .any(|s| s.directory == expected)
+        });
+    }
+
     #[gpui::test]
     fn a_codespace_group_has_a_tab_for_each_session_across_restarts(cx: &mut TestAppContext) {
         let agent = TestAgent::start();
@@ -6395,7 +6426,8 @@ mod tests {
         let (ws, _, cx) = connected(&agent, cx);
         click("client-settings", cx);
         assert!(has_dialog(cx));
-        cx.simulate_input("Inter");
+        cx.simulate_keystrokes("up");
+        cx.run_until_parked();
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         assert!(cx.debug_bounds("dialog-1").is_some(), "no question");
@@ -6407,15 +6439,12 @@ mod tests {
         assert!(!has_dialog(cx));
         let path = ws.read_with(cx, |ws, _| ws.config_path.clone());
         let saved = ClientConfig::load(&path).unwrap();
-        assert_eq!(saved.appearance.ui_font.as_deref(), Some("Inter"));
+        assert_eq!(saved.appearance.ui_font_size, 16.0);
         assert_eq!(
             saved.hosts,
             ws.read_with(cx, |ws, _| ws.config.hosts.clone())
         );
-        assert_eq!(
-            cx.update(|_, cx| cx.theme().font_family.clone()),
-            SharedString::from("Inter")
-        );
+        assert_eq!(cx.update(|_, cx| cx.theme().font_size), px(16.));
 
         cx.dispatch_action(ClientSettings);
         cx.run_until_parked();
