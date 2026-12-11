@@ -22,6 +22,7 @@ pub enum PushKind {
     Finished,
     /// A turn failed.
     Failed,
+    Seen,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,6 +36,9 @@ pub struct PushNotice {
     /// The tool call that waits, the start of the answer, or the error.
     pub detail: Option<String>,
     /// Seconds since the Unix epoch.
+    /// A [`PushKind::Seen`] notice, sent when a person saw the session or the
+    /// approval was decided, has the time of the last notice of the session:
+    /// the client takes down the notification when it is from then or earlier.
     pub at: u64,
     pub call: Option<ToolCallId>,
 }

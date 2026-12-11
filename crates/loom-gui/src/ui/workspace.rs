@@ -771,6 +771,7 @@ pub struct Workspace {
     /// Restored terminal tabs still waiting for the agent, with what they
     /// were saved as.
     restoring: HashMap<EntityId, SavedTab>,
+    seen: Option<(EntityId, SessionId)>,
 }
 
 impl Workspace {
@@ -826,6 +827,7 @@ impl Workspace {
             pending_active: saved_layout.active.clone(),
             saved_layout,
             restoring: HashMap::new(),
+            seen: None,
             ports: HashMap::new(),
             jobs: HashMap::new(),
         };
@@ -2059,17 +2061,29 @@ impl Workspace {
 
     /// Tells the agent that the user sees the session of the active tab,
     /// while the window is active, so that a completed session becomes idle.
+    /// When the user opens the session or comes back to the window, the agent
+    /// also takes down the session's push notifications.
     fn see_active_session(&mut self, window: &Window, cx: &mut Context<Self>) {
         if !window.is_window_active() {
+            self.seen = None;
             return;
         }
-        if let Some(group) = self.active_group()
+        let active = if let Some(group) = self.active_group()
             && let Some(Panel::Chat(view)) = group.active_panel()
         {
-            let session = view.read(cx).session_id(cx);
-            group
-                .connection
-                .update(cx, |conn, cx| conn.mark_seen(&session, cx));
+            Some((group.connection.clone(), view.read(cx).session_id(cx)))
+        } else {
+            None
+        };
+        let Some((connection, session)) = active else {
+            self.seen = None;
+            return;
+        };
+        let seen = Some((connection.entity_id(), session.clone()));
+        let opened = self.seen != seen;
+        let told = connection.update(cx, |conn, cx| conn.mark_seen(&session, opened, cx));
+        if told {
+            self.seen = seen;
         }
     }
 

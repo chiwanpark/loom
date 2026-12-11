@@ -18,6 +18,8 @@ pub trait SessionObserver: Send + Sync {
     /// An event of a live session, in order. Events replayed from storage are
     /// not reported.
     fn event(&self, session: &SessionId, event: &SessionEvent);
+
+    fn seen(&self, _session: &SessionId) {}
 }
 
 /// Several observers that see the same events, in order.
@@ -33,6 +35,12 @@ impl SessionObserver for Observers {
     fn event(&self, session: &SessionId, event: &SessionEvent) {
         for observer in &self.0 {
             observer.event(session, event);
+        }
+    }
+
+    fn seen(&self, session: &SessionId) {
+        for observer in &self.0 {
+            observer.seen(session);
         }
     }
 }

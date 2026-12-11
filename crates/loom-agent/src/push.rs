@@ -1,7 +1,8 @@
 //! Notifications to paired phones: when a tool call waits for approval and
 //! when a turn completes or fails, the agent seals a notice for every
 //! client of the host that registered a push token, and its relay sends it
-//! through the client's push service.
+//! through the client's push service. When a person sees the session or
+//! decides the approval, a [`PushKind::Seen`] notice takes the notification down.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -27,6 +28,7 @@ pub struct PushEvent {
     pub kind: PushKind,
     pub detail: Option<String>,
     pub call: Option<ToolCallId>,
+    pub at: u64,
 }
 
 /// What a session's events said so far that a notification needs.
@@ -36,6 +38,7 @@ struct Track {
     tools: HashMap<ToolCallId, String>,
     answer: Option<String>,
     error: Option<String>,
+    shown: Option<PushEvent>,
 }
 
 /// Turns session events into [`PushEvent`]s.
@@ -59,17 +62,34 @@ impl PushObserver {
             tracing::debug!("dropped a notification: too many wait");
         }
     }
+
+    fn notify(&self, track: &mut Track, event: PushEvent) {
+        track.shown = Some(event.clone());
+        self.send(event);
+    }
+
+    fn take_down(&self, session: &SessionId, shown: PushEvent) {
+        self.send(PushEvent {
+            session: session.clone(),
+            kind: PushKind::Seen,
+            detail: None,
+            call: None,
+            at: shown.at,
+        });
+    }
 }
 
 impl SessionObserver for PushObserver {
     fn event(&self, session: &SessionId, event: &SessionEvent) {
         let mut tracks = self.tracks.lock().unwrap_or_else(|e| e.into_inner());
         let track = tracks.entry(session.clone()).or_default();
+        let at = now();
         let push = |kind, detail, call| PushEvent {
             session: session.clone(),
             kind,
             detail,
             call,
+            at,
         };
         match event {
             SessionEvent::ToolCallRequested { call } => {
@@ -80,19 +100,32 @@ impl SessionObserver for PushObserver {
             }
             SessionEvent::ApprovalRequired { call_id, .. } => {
                 let detail = track.tools.get(call_id).cloned();
-                self.send(push(PushKind::Approval, detail, Some(call_id.clone())));
+                self.notify(
+                    track,
+                    push(PushKind::Approval, detail, Some(call_id.clone())),
+                );
+            }
+            SessionEvent::ApprovalResolved { call_id, .. } => {
+                let decided = track.shown.as_ref().is_some_and(|shown| {
+                    shown.kind == PushKind::Approval && shown.call.as_ref() == Some(call_id)
+                });
+                if decided && let Some(shown) = track.shown.take() {
+                    self.take_down(session, shown);
+                }
             }
             SessionEvent::AssistantMessage { text, .. } if !text.trim().is_empty() => {
                 track.answer = Some(text.clone());
             }
             SessionEvent::Error { message } => track.error = Some(message.clone()),
             SessionEvent::TurnFinished { outcome } => {
-                let track = std::mem::take(track);
+                track.tools.clear();
+                let answer = track.answer.take();
+                let error = track.error.take();
                 match outcome {
                     TurnOutcome::Completed => {
-                        self.send(push(PushKind::Finished, track.answer, None))
+                        self.notify(track, push(PushKind::Finished, answer, None))
                     }
-                    TurnOutcome::Failed => self.send(push(PushKind::Failed, track.error, None)),
+                    TurnOutcome::Failed => self.notify(track, push(PushKind::Failed, error, None)),
                     // The user stopped it.
                     TurnOutcome::Interrupted => {}
                 }
@@ -103,6 +136,20 @@ impl SessionObserver for PushObserver {
             _ => {}
         }
     }
+
+    fn seen(&self, session: &SessionId) {
+        let mut tracks = self.tracks.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(shown) = tracks.get_mut(session).and_then(|track| track.shown.take()) {
+            self.take_down(session, shown);
+        }
+    }
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or_default()
 }
 
 /// A tool call as a notification names it: the tool, and its command or
@@ -135,7 +182,7 @@ fn notice(agent: &Agent, info: &AgentInfo, event: PushEvent) -> PushNotice {
         .and_then(|s| s.info().title);
     let detail = event.detail.map(|detail| match event.kind {
         PushKind::Finished => push_text(first_line(&detail)),
-        PushKind::Approval | PushKind::Failed => push_text(&detail),
+        PushKind::Approval | PushKind::Failed | PushKind::Seen => push_text(&detail),
     });
     PushNotice {
         version: PUSH_NOTICE_VERSION,
@@ -145,10 +192,7 @@ fn notice(agent: &Agent, info: &AgentInfo, event: PushEvent) -> PushNotice {
         title: title.as_deref().map(push_text),
         kind: event.kind,
         detail,
-        at: SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or_default(),
+        at: event.at,
         call: event.call,
     }
 }
@@ -295,6 +339,7 @@ mod tests {
                     Some("shell: cargo test".into()),
                     Some("1".into())
                 ),
+                (PushKind::Seen, None, None),
                 (
                     PushKind::Finished,
                     Some("\nAll tests pass.\nDetails follow.".into()),
@@ -304,6 +349,56 @@ mod tests {
             ]
         );
         assert_eq!(first_line("\n  All tests pass.\nmore"), "All tests pass.");
+    }
+
+    #[test]
+    fn seen_sessions_and_decided_approvals_take_the_notice_down() {
+        let (observer, mut events) = PushObserver::new();
+        let session = SessionId("s".into());
+        let event = |e: SessionEvent| observer.event(&session, &e);
+        let kinds = |events: &mut mpsc::Receiver<PushEvent>| {
+            let mut got = Vec::new();
+            while let Ok(event) = events.try_recv() {
+                got.push(event.kind);
+            }
+            got
+        };
+
+        observer.seen(&session);
+        assert_eq!(kinds(&mut events), []);
+
+        event(SessionEvent::ApprovalRequired {
+            call_id: "1".into(),
+            reason: "ask".into(),
+        });
+        event(SessionEvent::ApprovalResolved {
+            call_id: "2".into(),
+            decision: Decision::Allow,
+        });
+        event(SessionEvent::ApprovalResolved {
+            call_id: "1".into(),
+            decision: Decision::Allow,
+        });
+        observer.seen(&session);
+        assert_eq!(kinds(&mut events), [PushKind::Approval, PushKind::Seen]);
+
+        event(SessionEvent::TurnFinished {
+            outcome: TurnOutcome::Completed,
+        });
+        let finished = events.try_recv().unwrap();
+        event(SessionEvent::ApprovalResolved {
+            call_id: "1".into(),
+            decision: Decision::Allow,
+        });
+        observer.seen(&session);
+        observer.seen(&session);
+        let seen = events.try_recv().unwrap();
+        assert_eq!(
+            (finished.kind, seen.kind, seen.at),
+            (PushKind::Finished, PushKind::Seen, finished.at)
+        );
+        assert_eq!(seen.session, session);
+        assert_eq!(kinds(&mut events), []);
     }
 
     #[test]

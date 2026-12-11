@@ -142,6 +142,12 @@ impl EventHub {
         seq
     }
 
+    pub fn seen(&self) {
+        if let Some((session, observer)) = self.observer.get() {
+            observer.seen(session);
+        }
+    }
+
     pub fn set_state(&self, state: SessionState) {
         if self.state() != state {
             self.emit(SessionEvent::StateChanged { state });
