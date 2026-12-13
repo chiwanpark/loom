@@ -2,6 +2,12 @@
 
 All notable changes to Loom are listed here, newest first. Versions follow [Semantic Versioning](https://semver.org). While Loom is on 0.x, a minor version may include breaking changes.
 
+## 0.17.1
+
+### Fixed
+
+- **llm:** Send a real Codex version when listing Codex models ([82739fc](https://github.com/chiwanpark/loom/commit/82739fc795f17b876fb7cbca32f2412b77af9676))
+
 ## 0.17.0
 
 ### New features
