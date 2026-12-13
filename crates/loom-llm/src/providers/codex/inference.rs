@@ -17,7 +17,7 @@ use crate::types::{CompletionRequest, ModelInfo};
 use crate::usage::{USAGE_TIMEOUT, UsageLimits, parse_codex};
 
 const DEFAULT_BASE_URL: &str = "https://chatgpt.com/backend-api";
-const CLIENT_VERSION: &str = "1.0.0";
+const CLIENT_VERSION: &str = "0.177.4";
 
 pub(crate) struct CodexProvider {
     shared: Shared,
