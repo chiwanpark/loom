@@ -110,6 +110,8 @@ When you open a session, the client loads its latest 50 messages and tool calls.
 
 Each code block in an answer has a copy button. It copies the code without the fences. Each table has a copy button below it. It copies the table as Markdown. The Android app has the same buttons.
 
+Each of your messages has a copy button beside its rewind button. It copies the text of the message. In the Android app, long-press the message and choose **Copy**.
+
 ### Resume a session
 
 1. Click **Resume** below the prompt box, run `/resume`, or run **session: resume** from the command palette.

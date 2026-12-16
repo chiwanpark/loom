@@ -2,6 +2,12 @@
 
 All notable changes to Loom are listed here, newest first. Versions follow [Semantic Versioning](https://semver.org). While Loom is on 0.x, a minor version may include breaking changes.
 
+## Unreleased
+
+### Changes
+
+- **Copy your messages in the desktop client.** Each of your messages in a conversation has a copy button beside its rewind button. It copies the text of the message. See [Tabs of a codespace](doc/desktop.md#tabs-of-a-codespace).
+
 ## 0.17.0
 
 ### New features

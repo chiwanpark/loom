@@ -452,6 +452,15 @@ impl MessageList {
                             cx.listener(move |_, _, _, cx| cx.emit(MessagesEvent::Rewind { seq })),
                         ),
                 );
+                let copy = (!text.is_empty()).then(|| {
+                    div()
+                        .debug_selector(move || format!("copy-prompt-{ix}"))
+                        .child(
+                            Clipboard::new(("copy-prompt", ix))
+                                .value(text.clone())
+                                .tooltip("Copy prompt"),
+                        )
+                });
                 v_flex()
                     .w_full()
                     .p(CARD_PADDING)
@@ -473,7 +482,7 @@ impl MessageList {
                                     .whitespace_normal()
                                     .child(text.clone()),
                             )
-                            .child(rewind),
+                            .child(h_flex().flex_none().gap_1().children(copy).child(rewind)),
                     )
                     .when(!images.is_empty(), |el| {
                         el.child(h_flex().flex_wrap().gap_2().children(
@@ -1961,6 +1970,27 @@ mod view_tests {
         let table = copy("copy-table", cx);
         assert!(table.contains("| a | b |"), "{table}");
         assert!(table.contains("| 1 | 2 |"), "{table}");
+    }
+
+    #[gpui::test]
+    fn the_copy_button_of_a_prompt_copies_its_text(cx: &mut TestAppContext) {
+        let (conversation, _, _, cx) = open(0, cx);
+        feed(
+            &conversation,
+            vec![SessionEvent::UserMessage {
+                content: vec![ContentPart::text("fix the build\nand run the tests")],
+            }],
+            cx,
+        );
+        let bounds = cx.debug_bounds("copy-prompt-0").expect("copy-prompt-0");
+        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .unwrap_or_default(),
+            "fix the build\nand run the tests"
+        );
     }
 
     #[gpui::test]
