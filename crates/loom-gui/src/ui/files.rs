@@ -208,7 +208,8 @@ impl FileTreeView {
     }
 
     fn update_marks(&mut self, cx: &App) {
-        let git = &self.connection.read(cx).git;
+        let connection = self.connection.read(cx);
+        let git = &connection.git;
         if self.marks.revision == Some(git.revision) {
             return;
         }
@@ -216,16 +217,29 @@ impl FileTreeView {
             revision: Some(git.revision),
             ..GitMarks::default()
         };
-        if let Some(changes) = git.changes.as_ref().filter(|c| c.repository) {
+        let root = connection.git_root();
+        let prefix = root
+            .strip_prefix(&connection.info.workspace)
+            .ok()
+            .map(|dir| {
+                dir.components()
+                    .map(|part| part.as_os_str().to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join("/")
+            });
+        if let (Some(changes), Some(prefix)) =
+            (git.changes.as_ref().filter(|c| c.repository), prefix)
+        {
             for file in &changes.files {
-                marks.files.insert(file.path.clone(), file.status);
-                let mut dir = file.path.as_str();
+                let path = join(&prefix, &file.path);
+                let mut dir = path.as_str();
                 while let Some((parent, _)) = dir.rsplit_once('/') {
                     if !marks.dirs.insert(parent.to_string()) {
                         break;
                     }
                     dir = parent;
                 }
+                marks.files.insert(path, file.status);
             }
         }
         self.marks = marks;
@@ -473,5 +487,60 @@ impl Render for FileTreeView {
                 .py_1()
                 .track_scroll(&self.scroll),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+
+    use super::*;
+    use crate::state::SessionStart;
+    use crate::test_agent::{TestAgent, wait_until};
+
+    #[gpui::test]
+    fn changes_in_the_sessions_directory_are_marked_from_the_workspace(cx: &mut TestAppContext) {
+        let agent = TestAgent::start();
+        let repo = agent.workspace.join("repo");
+        agent.write("repo/src/a.txt", "one\n");
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .current_dir(&repo)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+        };
+        git(&["init", "-q"]);
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "init"]);
+        agent.write("repo/src/a.txt", "one\ntwo\n");
+
+        cx.update(gpui_component::init);
+        let conn = agent.connect(cx);
+        let (tree, cx) = cx.add_window_view(|_, cx| FileTreeView::new(conn.clone(), cx));
+        wait_until(cx, |cx| conn.read(cx).sessions_loaded);
+        let create = conn.read_with(cx, |conn, _| {
+            conn.create_session(SessionStart {
+                directory: Some("repo".into()),
+                ..Default::default()
+            })
+        });
+        let info = futures::executor::block_on(create).unwrap().unwrap();
+        conn.update(cx, |conn, cx| {
+            conn.update_session_info(info.clone(), cx);
+            conn.focus_session(Some(info.id.clone()), cx);
+        });
+        wait_until(cx, |cx| conn.read(cx).git.changes.is_some());
+        tree.update(cx, |tree, cx| tree.update_marks(cx));
+        tree.read_with(cx, |tree, _| {
+            let files: Vec<_> = tree.marks.files.keys().collect();
+            assert_eq!(files, ["repo/src/a.txt"]);
+            assert!(tree.marks.dirs.contains("repo"));
+            assert!(tree.marks.dirs.contains("repo/src"));
+        });
     }
 }
