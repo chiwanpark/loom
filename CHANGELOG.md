@@ -8,6 +8,10 @@ All notable changes to Loom are listed here, newest first. Versions follow [Sema
 
 - **Copy your messages in the desktop client.** Each of your messages in a conversation has a copy button beside its rewind button. It copies the text of the message. See [Tabs of a codespace](doc/desktop.md#tabs-of-a-codespace).
 
+### Fixes
+
+- **The New session sheet of the Android app with the keyboard.** When the keyboard is open, the list of directories gets shorter, so the **Worktree branch** field and the **Create** button stay above the keyboard. Before, the keyboard hid them.
+
 ## 0.17.0
 
 ### New features
