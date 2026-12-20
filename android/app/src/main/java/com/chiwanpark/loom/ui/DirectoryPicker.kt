@@ -3,6 +3,7 @@ package com.chiwanpark.loom.ui
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -156,7 +157,7 @@ fun NewSessionFields(
 }
 
 @Composable
-fun DirectoryChoices(
+fun ColumnScope.DirectoryChoices(
     title: String,
     description: String,
     path: String,
@@ -187,7 +188,11 @@ fun DirectoryChoices(
         )
     }
     HorizontalDivider(Modifier.padding(top = 4.dp))
-    Box(Modifier.fillMaxWidth().height(if (fields == null) 320.dp else 240.dp)) {
+    Box(
+        Modifier.fillMaxWidth()
+            .weight(1f, fill = false)
+            .height(if (fields == null) 320.dp else 240.dp),
+    ) {
         when {
             error != null -> CenteredMessage(error, error = true) {
                 LoomButton("Retry", onRetry, style = ButtonStyle.Plain)
