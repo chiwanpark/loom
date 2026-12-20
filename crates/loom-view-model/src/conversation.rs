@@ -511,7 +511,7 @@ impl<I> Conversation<I> {
                     match item {
                         Item::Tool(tool)
                             if tool.status == ToolStatus::Running
-                                && tool.call.name == "job_wait" =>
+                                && tool.call.name == "job_status" =>
                         {
                             serde_json::from_str::<serde_json::Value>(&tool.call.arguments)
                                 .ok()?
@@ -1939,7 +1939,7 @@ mod tests {
                     },
                 },
                 SessionEvent::ToolCallRequested {
-                    call: call("c3", "job_wait", r#"{"id":"3"}"#),
+                    call: call("c3", "job_status", r#"{"id":"3","wait":60}"#),
                 },
                 SessionEvent::ToolCallStarted {
                     call_id: "c3".into(),

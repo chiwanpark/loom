@@ -14,51 +14,47 @@ const CHANGES_CHARS: usize = 12_000;
 const CONVERSATION_CHARS: usize = 12_000;
 
 const INTRO: &str = "\
-You keep the notes of a coding agent short and current. The notes are a \
-Markdown text with the knowledge about a workspace that all sessions of the \
-agent and the user share: how to set up, build, test, and run the project; \
-the conventions, the user's preferences, and the decisions that stay true; \
-and known problems with their causes and workarounds. Each fact is under a \
-heading for its topic. The notes do not keep the progress or the history of \
-the work.";
+You keep the notes of an agent short and current. The notes are Markdown \
+with what later sessions in a workspace need to know, such as traps and their \
+workarounds, conventions, and the user's preferences. Each bullet has one \
+short fact, under a heading for its topic. The notes do not keep the progress \
+of the work.";
 
 const CLEANUP: &str = "\
-The user archived a session, so its work is \
-finished, abandoned, or paused. Change the notes so that they keep only what \
-later work needs:
-- Find the lines that the archived session added or changed from its changes \
-to the notes, its tasks, and its conversation.
-- Of those lines, remove the progress and the history of the work: statuses, \
-plans, branches, commits, pull requests, CI results, and records of what was \
-done or when. Also remove what the code, git, or a pull request records, and \
-facts that its conversation shows are no longer true.
-- Keep the facts that stay true and that later work in the workspace needs. \
-When such a fact is under a heading for a task or a request, move it under \
-the heading for its topic, and remove the headings that become empty.
-- Remove lines that repeat a fact that the notes already have.
-- Do not change other lines, except to remove lines that repeat other lines. \
-Do not add new facts.";
+The user archived a session, so its work is finished, abandoned, or paused. \
+Find the lines that it added or changed in the notes, from its changes, \
+tasks, and conversation. In those lines:
+- Remove the progress of the work, such as statuses, plans, branches, \
+commits, pull requests, CI results, and what was done when.
+- Remove the results of single runs, such as times, costs, scores, and \
+settings. Keep only their lessons.
+- Remove what the code, git, or a pull request already records, and facts \
+that are no longer true.
+- Split lines with several facts into short lines.
+- Move facts under a heading for a task or a request to the heading of their \
+topic, and remove headings that become empty.
+- Remove facts that the notes already have.
+Do not change other lines, except to remove repeated facts. Do not add new \
+facts.";
 
 const MERGE: &str = "\
-The agents of other codespaces of the same workspace share the notes too, \
-through a shared copy. This agent's notes started from the shared notes in \
-<base_shared_notes>; since then, others changed the shared notes to \
-<latest_shared_notes>. Change the notes so that they also have the changes \
-from the base to the latest shared notes:
-- Add the lines that the others added or changed, in the sections where \
-they belong.
-- Remove the lines that the others removed, unless this agent changed them.
-- When this agent and the others changed the same facts, keep the newest \
-facts of both and remove the facts that they replace.
+The agents of other codespaces share the notes through a shared copy. This \
+agent's notes started from <base_shared_notes>, and the others have since \
+changed the shared notes to <latest_shared_notes>. Add their changes to the \
+notes:
+- Add the lines that they added or changed, in the sections where they belong.
+- Remove the lines that they removed, unless this agent changed them.
+- When both changed the same facts, keep the newest facts, and remove the \
+facts that they replace.
 - Keep this agent's own changes.";
 
 const ANSWER: &str = "\
-Answer with the hunks of a patch to the notes in unified diff format, without \
-file headers. Each hunk starts with an `@@ -<line>,<count> +<line>,<count> @@` \
-line, and each of its lines starts with ' ' (unchanged), '-' (removed) or '+' \
-(added). Copy the unchanged and removed lines exactly from the notes, and \
-include a few unchanged lines around each change. When the notes need no \
-change, answer NO CHANGES. Do not write anything else.";
+Answer with a patch to the notes in unified diff format, without file \
+headers. Each hunk starts with `@@ -<line>,<count> +<line>,<count> @@`, and \
+each of its lines starts with ' ' (unchanged), '-' (removed), or '+' (added). \
+Copy the unchanged and removed lines exactly, and include a few unchanged \
+lines around each change. When the notes need no change, answer NO CHANGES. \
+Write nothing else.";
 
 #[derive(Debug, Clone)]
 pub(crate) struct CleanupInput {

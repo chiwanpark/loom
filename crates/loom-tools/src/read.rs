@@ -43,7 +43,7 @@ impl Tool for ReadTool {
         ToolSpec {
             name: "read".into(),
             description: format!(
-                "Read a text file or an image (PNG, JPEG, GIF, or WebP). Text output is limited to {} lines or {} (whichever is reached first). Use offset and limit to page through large text files. Images larger than {max}x{max} pixels are resized to fit.",
+                "Read a text file or an image (PNG, JPEG, GIF, or WebP). Text is limited to {} lines or {}; use `offset` and `limit` to read more. Images larger than {max}x{max} pixels are scaled down.",
                 self.limits.max_lines,
                 format_size(self.limits.max_bytes as u64),
                 max = image_file::MAX_DIMENSION,
@@ -53,17 +53,17 @@ impl Tool for ReadTool {
                 "properties": {
                     "path": {
                         "type": "string",
-                        "description": "Path to the file, relative to the workspace root or absolute"
+                        "description": "The path, relative to the workspace root or absolute"
                     },
                     "offset": {
                         "type": "integer",
                         "minimum": 1,
-                        "description": "Line number to start reading from (1-indexed)"
+                        "description": "The first line to read, counted from 1"
                     },
                     "limit": {
                         "type": "integer",
                         "minimum": 1,
-                        "description": "Maximum number of lines to read"
+                        "description": "The maximum number of lines"
                     }
                 },
                 "required": ["path"]
@@ -87,11 +87,11 @@ impl Tool for ReadTool {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
                 return Err(ToolError::NotFound(PathBuf::from(display)));
             }
-            Err(err) => return Err(ToolError::io(format!("cannot read {display}"), err)),
+            Err(err) => return Err(ToolError::io(format!("cannot read `{display}`"), err)),
         };
         if metadata.is_dir() {
             return Err(ToolError::failed(format!(
-                "{display} is a directory; use the shell tool to list it"
+                "`{display}` is a directory; use the `shell` tool to list it"
             )));
         }
 
@@ -106,7 +106,7 @@ impl Tool for ReadTool {
             let format = tokio::task::spawn_blocking(move || image_file::sniff(&sniff_path))
                 .await
                 .map_err(|err| ToolError::failed(format!("read task failed: {err}")))?
-                .map_err(|err| ToolError::io(format!("cannot read {display}"), err))?;
+                .map_err(|err| ToolError::io(format!("cannot read `{display}`"), err))?;
             if let Some(format) = format {
                 let output = read_image(&path, &display, metadata.len(), format).await?;
                 ctx.files.record(&path, FileStamp::from_metadata(&metadata));
@@ -135,15 +135,15 @@ impl Tool for ReadTool {
         .await
         .map_err(|err| ToolError::failed(format!("read task failed: {err}")))?
         .map_err(|err| match err {
-            PageError::Binary => ToolError::failed(format!("{display} looks like a binary file")),
-            PageError::Io(err) => ToolError::io(format!("cannot read {display}"), err),
+            PageError::Binary => ToolError::failed(format!("`{display}` looks like a binary file")),
+            PageError::Io(err) => ToolError::io(format!("cannot read `{display}`"), err),
         })?;
 
         ctx.files.record(&path, FileStamp::from_metadata(&metadata));
 
         if page.total_lines > 0 && start > page.total_lines {
             return Err(ToolError::InvalidArguments(format!(
-                "offset {start} is beyond the end of {display} ({} lines)",
+                "offset {start} is beyond the end of `{display}` ({} lines)",
                 page.total_lines
             )));
         }
@@ -154,7 +154,7 @@ impl Tool for ReadTool {
             || page.lines > 0 && end_line < page.total_lines;
         if let Some((line, size)) = page.oversized_line {
             content.push_str(&format!(
-                "[Line {line} is {}, which exceeds the {} read limit. Use the shell tool to read part of it, for example: sed -n '{line}p' {display} | head -c {}]",
+                "[Line {line} is {}, which exceeds the {} read limit. Use the `shell` tool to read part of it, for example: `sed -n '{line}p' {display} | head -c {}`]",
                 format_size(size as u64),
                 format_size(self.limits.max_bytes as u64),
                 self.limits.max_bytes
@@ -195,7 +195,7 @@ async fn read_image(
 ) -> Result<ToolOutput> {
     if size > image_file::MAX_FILE_BYTES {
         return Err(ToolError::failed(format!(
-            "{display} is an image of {}, which exceeds the {} image limit",
+            "`{display}` is an image of {}, which exceeds the {} image limit",
             format_size(size),
             format_size(image_file::MAX_FILE_BYTES)
         )));
@@ -207,11 +207,11 @@ async fn read_image(
     })
     .await
     .map_err(|err| ToolError::failed(format!("read task failed: {err}")))?
-    .map_err(|err| ToolError::failed(format!("cannot read the image {display}: {err}")))?;
+    .map_err(|err| ToolError::failed(format!("cannot read the image `{display}`: {err}")))?;
 
     let mime_type = prepared.mime_type();
     let mut content = format!(
-        "[Image {display}: {mime_type}, {}x{} pixels",
+        "[Image `{display}`: {mime_type}, {}x{} pixels",
         prepared.original_width, prepared.original_height
     );
     if prepared.resized() {
@@ -486,7 +486,7 @@ mod tests {
             .call(&ctx, json!({"path": "a.dat", "offset": 5}))
             .await
             .unwrap();
-        assert_eq!(output.content, "[Image a.dat: image/png, 4x3 pixels]");
+        assert_eq!(output.content, "[Image `a.dat`: image/png, 4x3 pixels]");
         assert_eq!(
             output.images,
             vec![ToolImage {
@@ -514,7 +514,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             output.content,
-            "[Image a.png: image/png, 3000x1500 pixels, resized to 2000x1000 pixels]"
+            "[Image `a.png`: image/png, 3000x1500 pixels, resized to 2000x1000 pixels]"
         );
         let image = &output.images[0];
         assert!(image.data.len() <= image_file::MAX_IMAGE_BYTES);
@@ -534,7 +534,7 @@ mod tests {
             .call(&ctx, json!({"path": "a.png"}))
             .await;
         assert!(
-            matches!(result, Err(ToolError::Failed(ref message)) if message.contains("cannot read the image a.png"))
+            matches!(result, Err(ToolError::Failed(ref message)) if message.contains("cannot read the image `a.png`"))
         );
     }
 }

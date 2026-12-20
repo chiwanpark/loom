@@ -157,21 +157,21 @@ fn output_schema() -> Value {
 
 fn instructions(query: &WebSearchQuery) -> String {
     [
-        "You are performing web research for a coding agent.",
-        "Search the public web and answer the user's query using current online sources.",
+        "You do web research for an agent.",
+        "Answer the query with current sources from the public web.",
         match query.freshness {
-            Freshness::Live => "Prioritize the most recent and up-to-date information available.",
-            Freshness::Cached => "Cached results are fine; prioritize accuracy over recency.",
+            Freshness::Live => "Prefer the most recent information.",
+            Freshness::Cached => "Cached results are fine. Prefer accuracy over recency.",
         },
-        "Return ONLY a JSON object matching this schema:",
+        "Return only a JSON object that matches this schema:",
         &output_schema().to_string(),
-        "Do not wrap the JSON in markdown fences or add any extra commentary.",
+        "Do not wrap the JSON in Markdown fences, and add no other text.",
         &format!(
-            "Keep the summary concise and useful. Limit sources to at most {} items.",
+            "Keep the summary short and useful, with at most {} sources.",
             query.max_sources
         ),
-        "Prefer primary or official sources when available.",
-        "Each source snippet should be short and directly relevant.",
+        "Prefer primary or official sources.",
+        "Keep each source snippet short and relevant.",
         "",
         &format!("User query: {}", query.query),
     ]
@@ -298,8 +298,8 @@ mod tests {
         );
         assert!(body.get("reasoning").is_none());
         let instructions = body["instructions"].as_str().unwrap();
-        assert!(instructions.contains("at most 3 items"));
-        assert!(instructions.contains("prioritize accuracy over recency"));
+        assert!(instructions.contains("at most 3 sources"));
+        assert!(instructions.contains("Prefer accuracy over recency"));
         assert!(instructions.ends_with("User query: rust 2024 edition"));
 
         let settings = WebSearchSettings {
@@ -315,7 +315,7 @@ mod tests {
             body["instructions"]
                 .as_str()
                 .unwrap()
-                .contains("most recent and up-to-date")
+                .contains("Prefer the most recent information")
         );
     }
 

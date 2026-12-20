@@ -79,23 +79,23 @@ impl Tool for SearchWebTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: SEARCH_WEB_TOOL.into(),
-            description: "Search the public web with OpenAI and return a concise summary with sources. Use cached freshness for stable topics and live freshness for time-sensitive queries.".into(),
+            description: "Search the web, and return a short summary with sources.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "query": {
                         "type": "string",
-                        "description": "What to search for on the web"
+                        "description": "What to search for"
                     },
                     "maxSources": {
                         "type": "integer",
                         "minimum": 1,
-                        "description": "Maximum number of sources to return"
+                        "description": "The maximum number of sources"
                     },
                     "freshness": {
                         "type": "string",
                         "enum": ["cached", "live"],
-                        "description": "Use 'cached' for stable topics, 'live' for time-sensitive queries."
+                        "description": "'cached' for stable topics, 'live' for recent information"
                     }
                 },
                 "required": ["query"]

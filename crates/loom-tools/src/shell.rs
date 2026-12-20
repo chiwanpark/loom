@@ -149,7 +149,7 @@ impl ShellTool {
             }
             None => (
                 format!(
-                    "{JOB_STARTED_PREFIX}{id} in the background. Its output goes to {}.",
+                    "{JOB_STARTED_PREFIX}{id} in the background. Its output goes to `{}`.",
                     started.log.display()
                 ),
                 false,
@@ -192,7 +192,7 @@ impl ShellTool {
             max_output: self.config.max_saved_output,
         })?;
         let mut content = format!(
-            "{JOB_MOVED_PREFIX}{}: the command ran longer than {}s, so it continues in the background. Its output goes to {}.",
+            "{JOB_MOVED_PREFIX}{}: the command ran longer than {}s, so it continues in the background. Its output goes to `{}`.",
             info.id,
             ran_for.as_secs(),
             info.log.display()
@@ -216,28 +216,26 @@ impl Tool for ShellTool {
     fn spec(&self) -> ToolSpec {
         let limits = self.config.limits;
         let mut description = format!(
-            "Run a shell command with {} in the workspace root. Returns combined stdout and stderr. Output is limited to the last {} lines or {}; when it is cut, the full output is saved to a file. {}",
+            "Run a command with {} in the workspace root, and return its stdout and stderr. Output is limited to the last {} lines or {}; a longer output is saved to a file. {}",
             self.config.shell.display(),
             limits.max_lines,
             format_size(limits.max_bytes as u64),
             if self.config.pty {
-                "Commands run in a terminal but get no input (stdin is at end of file), so avoid interactive programs."
+                "Commands run in a terminal without input, so avoid interactive programs."
             } else {
-                "Commands do not get a terminal or stdin, so avoid interactive programs."
+                "Commands get no terminal and no input, so avoid interactive programs."
             }
         );
         let limit = self.config.foreground_limit.map(|limit| limit.as_secs());
         let timeout = match (self.config.background.is_some(), limit) {
-            (true, Some(limit)) => format!(
-                "Stop the command after this many seconds. A command that runs longer than {limit}s moves to the background as a job"
-            ),
+            (true, Some(_)) => "Stop the command after this many seconds".to_string(),
             (false, Some(limit)) => format!("Timeout in seconds (default and maximum {limit})"),
             (_, None) => "Timeout in seconds".to_string(),
         };
         let mut properties = json!({
             "command": {
                 "type": "string",
-                "description": "Shell command to run"
+                "description": "The command"
             },
             "timeout": {
                 "type": "integer",
@@ -251,10 +249,12 @@ impl Tool for ShellTool {
                     " A command that runs longer than {limit}s moves to the background as a job."
                 ));
             }
-            description.push_str(" With background, the command starts as a job, and the call returns at once with the job's ID and the file its output goes to.");
+            description.push_str(
+                " With `background`, the call returns at once with the job's ID and output file.",
+            );
             properties["background"] = json!({
                 "type": "boolean",
-                "description": "Run the command in the background as a job; a timeout then limits how long the job runs"
+                "description": "Start the command as a background job; a timeout then limits how long the job runs"
             });
         }
         ToolSpec {
@@ -332,7 +332,7 @@ impl Tool for ShellTool {
             .process_group(0)
             .kill_on_drop(true)
             .spawn()
-            .map_err(|err| ToolError::io(format!("cannot start {}", program.display()), err))?;
+            .map_err(|err| ToolError::io(format!("cannot start `{}`", program.display()), err))?;
         let mut group = ProcessGroup::new(child.id());
         let mut stdout = child.stdout.take();
         let mut stderr = child.stderr.take();
@@ -451,7 +451,10 @@ impl ShellTool {
             rows: PTY_ROWS,
         })
         .map_err(|err| {
-            ToolError::io(format!("cannot start {}", self.config.shell.display()), err)
+            ToolError::io(
+                format!("cannot start `{}`", self.config.shell.display()),
+                err,
+            )
         })?;
         let _ = process.write(&[EOF_CHAR]);
         let mut text = PlainText::new();
@@ -563,7 +566,7 @@ fn build_output(run: Run) -> ToolOutput {
             .as_ref()
             .map(|path| {
                 format!(
-                    " Full output: {} (inspect it with the shell tool)",
+                    " Full output: `{}` (inspect it with the `shell` tool)",
                     path.display()
                 )
             })

@@ -14,8 +14,8 @@ use loom_proto::{
     ToolResult, TurnOutcome,
 };
 use loom_tools::jobs::{
-    JOB_NOTICE_PREFIX, JOB_WAIT_TOOL, JobScope, Jobs, NOTICE_LIMITS, job_notice, job_reminder,
-    job_report,
+    JOB_NOTICE_PREFIX, JobScope, Jobs, NOTICE_LIMITS, job_notice, job_reminder, job_report,
+    waits_for_job,
 };
 use loom_tools::{FileTracker, TasksAccess, ToolContext, ToolError, ToolSpec, Workspace};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
@@ -1202,17 +1202,17 @@ async fn prompt_and_tools(core: &Core, runtime: &Runtime) -> (SystemPrompt, Vec<
         specs.retain(|spec| spec.name != SKILL_TOOL);
     }
     let environment = core.environment.snapshot(&runtime.config.environment);
-    let comment_guard = core.lock().comment_guard;
+    let git_branch = crate::git::branch(workspace.dir()).await;
     let prompt = build_system_prompt(&PromptInputs {
         system_agents_md: &core.system_agents_md,
         workspace_root: workspace.root(),
         working_dir: workspace.dir(),
+        git_branch: git_branch.as_deref(),
         repository_dirs: repositories.as_slice(),
         max_bytes: runtime.config.instructions.max_bytes.as_usize(),
         tools: &specs,
         skills: Some(&catalog),
         environment: Some(&environment),
-        comment_guard,
         parallel_calls: runtime.config.tools.parallel_calls,
     })
     .await;
@@ -1720,7 +1720,7 @@ async fn run_tool_call(
     });
     states.set(
         index,
-        Some(if call.name == JOB_WAIT_TOOL {
+        Some(if waits_for_job(&call.name, &call.arguments) {
             SessionState::WaitingForJob
         } else {
             SessionState::RunningTool

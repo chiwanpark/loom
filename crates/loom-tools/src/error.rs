@@ -8,13 +8,13 @@ pub enum ToolError {
     #[error("invalid arguments: {0}")]
     InvalidArguments(String),
 
-    #[error("path {0} is outside the workspace")]
+    #[error("path `{0}` is outside the workspace")]
     OutsideWorkspace(PathBuf),
 
-    #[error("file not found: {0}")]
+    #[error("file not found: `{0}`")]
     NotFound(PathBuf),
 
-    #[error("{path} was modified since it was last read; read it again before changing it")]
+    #[error("`{path}` was modified since it was last read; read it again before changing it")]
     StaleFile { path: PathBuf },
 
     #[error("{context}: {source}")]
@@ -46,7 +46,7 @@ impl ToolError {
     /// The error for a change to a file with the environment's secrets.
     pub fn protected(display: &str) -> Self {
         Self::Failed(format!(
-            "{display} holds secret values, so you cannot change it. \
+            "`{display}` holds secret values, so you cannot change it. \
              Ask the user to change it."
         ))
     }
