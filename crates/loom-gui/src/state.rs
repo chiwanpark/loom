@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -598,6 +599,13 @@ impl AgentConnection {
         self.directory_moved(cx);
         cx.emit(ConnectionEvent::SessionChanged(id));
         cx.notify();
+    }
+
+    pub fn git_root(&self) -> PathBuf {
+        match &self.git_directory {
+            Some(directory) => PathBuf::from(directory),
+            None => self.info.workspace.clone(),
+        }
     }
 
     pub fn directory(&self) -> Option<String> {

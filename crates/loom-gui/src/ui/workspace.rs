@@ -3016,7 +3016,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let path = conn.read(cx).info.workspace.join(&change.path);
+        let path = conn.read(cx).git_root().join(&change.path);
         if self.active_group().is_none() {
             notify::info(window, cx, "Open a codespace to view diffs.");
             return;
@@ -3560,7 +3560,7 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> Vec<gpui::Stateful<gpui::Div>> {
         let theme = cx.theme();
-        let workspace = conn.read(cx).info.workspace.clone();
+        let workspace = conn.read(cx).git_root();
         let kind = if committed {
             DiffKind::Committed
         } else {
