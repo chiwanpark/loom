@@ -4,9 +4,20 @@ All notable changes to Loom are listed here, newest first. Versions follow [Sema
 
 ## Unreleased
 
+### Upgrade notes
+
+- **`job_wait` is now part of `job_status`.** The `job_wait` tool is removed. To wait for a background job, the model calls `job_status` with `wait`, the longest time to wait in seconds. When the time runs out, the tool shows the state of the job and the end of its output. The system prompt tells the model to end its turn instead of waiting when it has nothing else to do, because the message about the ended job starts a new turn. A policy rule for `job_wait` no longer matches any tool. See [Background jobs](doc/sessions.md#background-jobs).
+
+### New features
+
+- **The system prompt shows the git branch.** When the working directory of a session is in a git repository, the environment section of the system prompt shows its branch, or the commit when no branch is checked out.
+
 ### Changes
 
 - **Copy your messages in the desktop client.** Each of your messages in a conversation has a copy button beside its rewind button. It copies the text of the message. See [Tabs of a codespace](doc/desktop.md#tabs-of-a-codespace).
+- **Shorter, more readable notes.** The instructions of the agent are shorter. They tell it to write only what is hard to find again, one short fact per bullet, and no results of single runs. The cleanup after an archive also removes the results of single runs and splits lines with several facts. See [Notes](doc/sessions.md#notes).
+- **No comments section in the system prompt.** The system prompt no longer tells the model not to add comments when the comment guard is on. The guard still checks each change of the `edit` and `write` tools and tells the model which comments to remove. See [Comment guard](doc/comment-guard.md).
+- **Shorter system prompt and tool descriptions.** The system prompt, the descriptions of the tools, and the prompts for summaries, notes cleanup, and web search are shorter and simpler. The system prompt describes Loom as an agent for any work in the workspace, such as software development, data analysis, research, and the operation of systems and services, not only as a coding agent. The system prompt and the tool results put paths, tool names, and the git branch in backticks.
 
 ### Fixes
 

@@ -3,7 +3,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use loom_config::AGENTS_MD;
 use loom_tools::ToolSpec;
-use loom_tools::jobs::JOB_WAIT_TOOL;
+use loom_tools::jobs::JOB_STATUS_TOOL;
 
 use crate::environment::EnvSnapshot;
 use crate::notes::NOTES_READ_TOOL;
@@ -11,39 +11,33 @@ use crate::skills::Catalog;
 use crate::tasks::{self, TASKS_READ_TOOL};
 
 pub const BUILTIN_INSTRUCTIONS: &str = "\
-You are Loom, a coding agent working in a software project on the user's machine.
+You are Loom, an agent that works for the user in their workspace, on tasks such as software development, data analysis, research, and the operation of systems and services.
 
 Work carefully and efficiently:
-- Use the available tools to inspect files and run commands instead of guessing.
-- Read a file before editing it, and keep edits minimal and focused on the request.
-- Change files with the edit tool: one patch can change, create, delete, or move several files. Use the write tool
-  to write a whole file. Do not change files with scripts or shell commands such as sed.
-- Run builds and tests when they help verify a change, and report failures honestly.
+- Look at files and run commands instead of guessing.
+- Read a file before you edit it. Keep edits small and focused on the request.
+- Change files with the `edit` tool, and write whole files with the `write` tool. Do not change files with scripts or commands such as `sed`.
+- Check your work when you can, for example with a build, a test, or a look at the result. Report failures honestly.
 - Do not run destructive commands unless the user asked for them.
-- Keep responses concise. Show file paths clearly when referring to files.";
-
-pub const COMMENTS_SECTION: &str = "\
-# Comments
-
-Do not add comments to code unless the user asks for them. The edit and write tools check each change for new comments. You may change existing comments and add lines next to them, and you may add tool directives such as `eslint-disable`.";
+- Keep answers short, and show file paths clearly.";
 
 pub const JOBS_SECTION: &str = "\
 # Background jobs
 
-A shell command can run in the background as a job, so the user can send you requests while it runs.
-- Set `background` at the start for a command that can take long or does not end, such as a build, a test run, a data generation, or a server. Do not end a command with `&`.
-- While a job runs, go on with work that does not need its result.
-- When your next step needs the result of a job, call `job_wait`. Do not wait with `sleep`, and do not call `job_status` again and again.
-- `job_wait` stops early when the user sends a steering message or when another job ends. Then answer the message or read the report, and call `job_wait` again if you still need the result.
-- When a job ends and you do not wait for it, you get a message with its report. If your turn ended, this message starts a new turn.
-- Use `job_status` to look at a job and `job_stop` to stop it.";
+A shell command can run in the background as a job. The user can send you messages while it runs.
+- Set `background` from the start for a command that takes long or does not end, such as a build, a test run, or a server. Do not end a command with `&`.
+- While a job runs, do other work that does not need its result. When the job ends, you get a message with its report.
+- When you have nothing else to do, end your turn instead of waiting. The report of the job starts a new turn.
+- Use `job_status` to look at a job, and `job_stop` to stop it. Set `wait` only for a short job whose result you need right away. Do not wait with `sleep`, and do not call `job_status` again and again.
+- A wait stops early when the user sends a message or another job ends. Handle that first.";
 
 pub const PARALLEL_CALLS_SECTION: &str = "\
 # Tool calls
 
-The tool calls of one response run at the same time.
-- Make independent calls in one response, such as reading several files or searching for several things.
-- When a call needs the result or the effect of another call, such as a command that uses a file you change, make it in a later response.";
+Parallel tool calls are enabled: the tool calls of one response run at the same time.
+- Make all independent calls in one response, such as reading several files or running several searches.
+- Make a call in a later response only when it needs the result or the effect of another call.
+- Do not put calls that change the same file, or that must run in order, in one response.";
 
 const KST_OFFSET_SECS: u64 = 9 * 3600;
 
@@ -57,6 +51,7 @@ pub struct PromptInputs<'a> {
     pub system_agents_md: &'a Path,
     pub workspace_root: &'a Path,
     pub working_dir: &'a Path,
+    pub git_branch: Option<&'a str>,
     pub repository_dirs: &'a [PathBuf],
     pub max_bytes: usize,
     pub tools: &'a [ToolSpec],
@@ -65,7 +60,6 @@ pub struct PromptInputs<'a> {
     /// The environment of commands, whose variable names the prompt lists
     /// and whose problems it reports.
     pub environment: Option<&'a EnvSnapshot>,
-    pub comment_guard: bool,
     pub parallel_calls: bool,
 }
 
@@ -114,7 +108,7 @@ pub async fn build_system_prompt(inputs: &PromptInputs<'_>) -> SystemPrompt {
                 }
                 if !text.trim().is_empty() {
                     sections.push(format!(
-                        "# {label} ({})\n\n{}",
+                        "# {label} (`{}`)\n\n{}",
                         path.display(),
                         text.trim_end()
                     ));
@@ -137,18 +131,10 @@ pub async fn build_system_prompt(inputs: &PromptInputs<'_>) -> SystemPrompt {
     {
         sections.push(tasks::PROMPT_SECTION.to_owned());
     }
-    if inputs.comment_guard
-        && inputs
-            .tools
-            .iter()
-            .any(|tool| tool.name == "edit" || tool.name == "write")
-    {
-        sections.push(COMMENTS_SECTION.to_owned());
-    }
     if inputs.parallel_calls && !inputs.tools.is_empty() {
         sections.push(PARALLEL_CALLS_SECTION.to_owned());
     }
-    if inputs.tools.iter().any(|tool| tool.name == JOB_WAIT_TOOL) {
+    if inputs.tools.iter().any(|tool| tool.name == JOB_STATUS_TOOL) {
         sections.push(JOBS_SECTION.to_owned());
     }
     if let Some(environment) = inputs.environment {
@@ -160,7 +146,11 @@ pub async fn build_system_prompt(inputs: &PromptInputs<'_>) -> SystemPrompt {
             sections.push(section);
         }
     }
-    sections.push(runtime_section(inputs.workspace_root, inputs.working_dir));
+    sections.push(runtime_section(
+        inputs.workspace_root,
+        inputs.working_dir,
+        inputs.git_branch,
+    ));
     SystemPrompt {
         text: sections.join("\n\n"),
         warnings,
@@ -180,19 +170,21 @@ fn variables_section(names: &[(String, bool)]) -> Option<String> {
             .collect::<Vec<_>>()
     };
     let (secret, plain) = (list(true), list(false));
-    let mut text =
-        String::from("# Environment variables\n\nThe user set these variables for shell commands.");
+    let mut lines = Vec::new();
     if !secret.is_empty() {
-        text.push_str(&format!(
-            "\n\n- Secret: {}. You cannot see their values: they show as `[REDACTED:<NAME>]` in tool output. Use them only as `$NAME` in commands, for example in the arguments of a CLI. Do not try to print, encode, or send their values anywhere.",
+        lines.push(format!(
+            "- Secret: {}. Their values show as `[REDACTED:<NAME>]` in tool output. Use them only as `$NAME` in commands. Do not print, encode, or send their values.",
             secret.join(", ")
         ));
     }
     if !plain.is_empty() {
-        text.push_str(&format!("\n- Not secret: {}.", plain.join(", ")));
+        lines.push(format!("- Not secret: {}.", plain.join(", ")));
     }
-    text.push_str("\n- The env file holds their values. Only the user changes it.");
-    Some(text)
+    lines.push("- Only the user changes their values, in the env file.".to_owned());
+    Some(format!(
+        "# Environment variables\n\nThe user set these variables for shell commands.\n{}",
+        lines.join("\n")
+    ))
 }
 
 fn secret_files_section(files: &[(String, bool)]) -> Option<String> {
@@ -205,11 +197,11 @@ fn secret_files_section(files: &[(String, bool)]) -> Option<String> {
         .collect::<Vec<_>>()
         .join(", ");
     let mut text = format!(
-        "# Secret files\n\nThe user put credentials for CLIs in these files: {list}. The CLIs read them, for example `kubectl` reads `~/.kube/config`."
+        "# Secret files\n\nThese files have credentials that CLIs read: {list}. For example, `kubectl` reads `~/.kube/config`."
     );
     if files.iter().any(|(_, hidden)| *hidden) {
         text.push_str(
-            "\n\n- You cannot see their secret values: they show as `[REDACTED:<PATH>]` in tool output. Do not try to print, encode, or send the secret values anywhere.\n- You cannot change these files with the write and edit tools. Only the user changes them.",
+            "\n- Their secret values show as `[REDACTED:<PATH>]` in tool output. Do not print, encode, or send them.\n- Only the user changes these files. The `edit` and `write` tools refuse them.",
         );
     }
     Some(text)
@@ -233,17 +225,24 @@ async fn read_capped(path: &PathBuf, max_bytes: usize) -> std::io::Result<Option
     Ok(Some((text, truncated)))
 }
 
-fn runtime_section(workspace_root: &Path, working_dir: &Path) -> String {
+fn runtime_section(workspace_root: &Path, working_dir: &Path, git_branch: Option<&str>) -> String {
     let working = if working_dir == workspace_root {
         String::new()
     } else {
         format!(
-            "\n- Working directory: {}. Commands start in it, and relative paths are relative to it.",
+            "\n- Working directory: `{}`. Commands start in it, and relative paths are relative to it.",
             working_dir.display()
         )
     };
+    let branch = match git_branch {
+        Some(branch) => match branch.strip_prefix("detached at ") {
+            Some(commit) => format!("\n- Git branch: none, detached at `{commit}`"),
+            None => format!("\n- Git branch: `{branch}`"),
+        },
+        None => String::new(),
+    };
     format!(
-        "# Environment\n\n- Date: {}\n- Workspace: {}{working}\n- OS: {}",
+        "# Environment\n\n- Date: {}\n- Workspace: `{}`{working}{branch}\n- OS: {}",
         today(),
         workspace_root.display(),
         os_description(),
@@ -321,12 +320,12 @@ mod tests {
                     system_agents_md: &missing,
                     workspace_root: &dir,
                     working_dir: &dir,
+                    git_branch: None,
                     repository_dirs: &[],
                     max_bytes: 1024,
                     tools: &tools,
                     skills: None,
                     environment: None,
-                    comment_guard: false,
                     parallel_calls: false,
                 })
                 .await
@@ -342,14 +341,13 @@ mod tests {
             let env = with.find("# Environment").unwrap();
             assert!(ws < section && section < env, "{read}");
         }
-        assert!(!without.contains("# Comments"));
     }
 
     #[tokio::test]
-    async fn explains_the_comment_guard_jobs_and_parallel_calls_when_they_apply() {
+    async fn explains_jobs_and_parallel_calls_when_they_apply() {
         let dir = tempfile::tempdir().unwrap();
         let missing = dir.path().join("missing.md");
-        let prompt = |tools: Vec<ToolSpec>, comment_guard, parallel_calls| {
+        let prompt = |tools: Vec<ToolSpec>, parallel_calls| {
             let dir = dir.path().to_path_buf();
             let missing = missing.clone();
             async move {
@@ -357,12 +355,12 @@ mod tests {
                     system_agents_md: &missing,
                     workspace_root: &dir,
                     working_dir: &dir,
+                    git_branch: None,
                     repository_dirs: &[],
                     max_bytes: 1024,
                     tools: &tools,
                     skills: None,
                     environment: None,
-                    comment_guard,
                     parallel_calls,
                 })
                 .await
@@ -370,41 +368,26 @@ mod tests {
             }
         };
         assert!(
-            prompt(vec![tool("edit")], true, false)
-                .await
-                .contains("# Comments")
-        );
-        assert!(
-            !prompt(vec![tool("edit")], false, false)
-                .await
-                .contains("# Comments")
-        );
-        assert!(!prompt(tools(), true, false).await.contains("# Comments"));
-        assert!(
-            prompt(vec![tool("shell"), tool(JOB_WAIT_TOOL)], false, false)
+            prompt(vec![tool("shell"), tool(JOB_STATUS_TOOL)], false)
                 .await
                 .contains(JOBS_SECTION)
         );
         assert!(
-            !prompt(vec![tool("shell")], false, false)
+            !prompt(vec![tool("shell")], false)
                 .await
                 .contains("# Background jobs")
         );
         assert!(
-            prompt(vec![tool("read")], false, true)
+            prompt(vec![tool("read")], true)
                 .await
                 .contains(PARALLEL_CALLS_SECTION)
         );
         assert!(
-            !prompt(vec![tool("read")], false, false)
+            !prompt(vec![tool("read")], false)
                 .await
                 .contains("# Tool calls")
         );
-        assert!(
-            !prompt(Vec::new(), false, true)
-                .await
-                .contains("# Tool calls")
-        );
+        assert!(!prompt(Vec::new(), true).await.contains("# Tool calls"));
     }
 
     #[test]
@@ -421,6 +404,17 @@ mod tests {
         assert_eq!(kst_date(15 * 3600), "1970-01-02 (KST)");
         assert_eq!(kst_date(1_796_396_399), "2026-12-04 (KST)");
         assert_eq!(kst_date(1_796_396_400), "2026-12-05 (KST)");
+    }
+
+    #[test]
+    fn shows_the_git_branch_in_backticks() {
+        let root = Path::new("/ws");
+        assert!(runtime_section(root, root, Some("main")).contains("\n- Git branch: `main`\n"));
+        assert!(
+            runtime_section(root, root, Some("detached at 1a2b3c4"))
+                .contains("\n- Git branch: none, detached at `1a2b3c4`\n")
+        );
+        assert!(!runtime_section(root, root, None).contains("Git branch"));
     }
 
     #[tokio::test]
@@ -457,12 +451,12 @@ mod tests {
             system_agents_md: &system,
             workspace_root: &workspace,
             working_dir: &workspace,
+            git_branch: None,
             repository_dirs: &repositories,
             max_bytes: 1024,
             tools: &tools,
             skills: Some(&catalog),
             environment: Some(&environment),
-            comment_guard: false,
             parallel_calls: false,
         })
         .await;
@@ -479,12 +473,12 @@ mod tests {
         assert!(skills < vars && vars < files && files < env);
         assert_eq!(text.matches("WORKSPACE RULE").count(), 1);
         assert!(text.contains(&format!(
-            "# Repository instructions ({})",
+            "# Repository instructions (`{}`)",
             api.join("AGENTS.md").display()
         )));
         assert!(text.contains("- Secret: `LAKECTL_SECRET`."));
         assert!(text.contains("- Not secret: `AWS_REGION`."));
-        assert!(text.contains("in these files: `~/.kube/config`."));
+        assert!(text.contains("that CLIs read: `~/.kube/config`."));
         assert!(text.contains("`[REDACTED:<PATH>]`"));
         assert!(text.contains("\n- pdf: PDF files."));
         assert!(!text.contains("- Tools:"));
@@ -497,21 +491,23 @@ mod tests {
             system_agents_md: &system,
             workspace_root: &workspace,
             working_dir: &workspace,
+            git_branch: None,
             repository_dirs: &[],
             max_bytes: 1024,
             tools: &tools,
             skills,
             environment: None,
-            comment_guard: false,
             parallel_calls: false,
         };
         let without = build_system_prompt(&inputs(Some(&empty))).await;
         assert!(!without.text.contains("# Skills"));
         assert!(without.warnings.is_empty());
         assert!(!without.text.contains("Working directory"));
+        assert!(!without.text.contains("Git branch"));
 
         let in_api = build_system_prompt(&PromptInputs {
             working_dir: &api,
+            git_branch: Some("feature/x"),
             repository_dirs: &repositories,
             ..inputs(None)
         })
@@ -520,14 +516,18 @@ mod tests {
         let repository = in_api.text.find("REPOSITORY RULE").unwrap();
         assert!(ws < repository);
         assert!(in_api.text.contains(&format!(
-            "# Directory instructions ({})",
+            "# Directory instructions (`{}`)",
             api.join("AGENTS.md").display()
         )));
         assert!(
             in_api
                 .text
-                .contains(&format!("- Working directory: {}.", api.display()))
+                .contains(&format!("- Working directory: `{}`.", api.display()))
         );
+        assert!(in_api.text.contains(&format!(
+            "- Working directory: `{}`. Commands start in it, and relative paths are relative to it.\n- Git branch: `feature/x`\n- OS: ",
+            api.display()
+        )));
     }
 
     #[tokio::test]
@@ -539,12 +539,12 @@ mod tests {
             system_agents_md: &dir.path().join("missing.md"),
             workspace_root: dir.path(),
             working_dir: dir.path(),
+            git_branch: None,
             repository_dirs: &[],
             max_bytes: 7,
             tools: &tools,
             skills: None,
             environment: None,
-            comment_guard: false,
             parallel_calls: false,
         })
         .await;

@@ -199,7 +199,6 @@ async fn text_turn_streams_and_builds_request() {
             "edit",
             "job_status",
             "job_stop",
-            "job_wait",
             "notes_edit",
             "notes_read",
             "notes_write",
@@ -301,7 +300,7 @@ async fn skills_are_listed_and_loaded_and_their_files_read() {
         content.starts_with("<skill_content name=\"pdf\">\nUse pdftotext.\n"),
         "{content}"
     );
-    assert!(content.contains(&format!("Skill directory: {}", skill_dir.display())));
+    assert!(content.contains(&format!("Skill directory: `{}`", skill_dir.display())));
     assert_eq!(results[1], ("PDF REFERENCE\n".to_owned(), false));
 }
 
@@ -463,22 +462,16 @@ async fn the_comment_guard_follows_the_session_setting() {
     );
     let session = h.agent.create_session(None).unwrap();
     let mut sub = session.subscribe(None);
-    let prompt = || {
-        h.provider
-            .requests()
-            .last()
-            .unwrap()
-            .system
-            .clone()
-            .unwrap_or_default()
-    };
 
     let events = run_turn(&session, &mut sub, "write").await;
     let results = finished_results(&events);
     assert!(results[0].1, "{}", results[0].0);
-    assert!(results[0].0.contains("a.rs:1: // Why."), "{}", results[0].0);
+    assert!(
+        results[0].0.contains("`a.rs:1`: // Why."),
+        "{}",
+        results[0].0
+    );
     assert!(!h.workspace.join("a.rs").exists());
-    assert!(prompt().contains("# Comments"));
     assert!(session.info().comment_guard);
 
     session.set_comment_guard(false);
@@ -486,7 +479,6 @@ async fn the_comment_guard_follows_the_session_setting() {
     let events = run_turn(&session, &mut sub, "write").await;
     assert!(!finished_results(&events)[0].1);
     assert!(h.workspace.join("a.rs").exists());
-    assert!(!prompt().contains("# Comments"));
 }
 
 // The model thinks until it streams reasoning or an answer, responds while
@@ -1068,7 +1060,7 @@ async fn the_read_tool_sends_images_to_the_model() {
     assert_eq!(outcome(&events), Some(TurnOutcome::Completed));
     assert_eq!(
         finished_results(&events),
-        [("[Image dot.png: image/png, 1x1 pixels]".to_owned(), false)]
+        [("[Image `dot.png`: image/png, 1x1 pixels]".to_owned(), false)]
     );
 
     let requests = h.provider.requests();

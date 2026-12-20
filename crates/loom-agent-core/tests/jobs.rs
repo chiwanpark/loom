@@ -103,12 +103,12 @@ async fn a_job_that_ends_during_a_turn_is_told_at_the_next_step() {
 }
 
 #[tokio::test]
-async fn job_wait_returns_the_report_and_no_notice_follows() {
+async fn a_wait_returns_the_report_and_no_notice_follows() {
     let h = Harness::new(
         test_config(PolicyAction::Allow),
         vec![
             background("c1", "sleep 2.5; echo built"),
-            calls(&[("c2", "job_wait", json!({"id": 1}))]),
+            calls(&[("c2", "job_status", json!({"id": 1, "wait": 60}))]),
             text("built"),
         ],
     );
@@ -126,7 +126,7 @@ async fn job_wait_returns_the_report_and_no_notice_follows() {
     let requests = h.provider.requests();
     assert_eq!(requests.len(), 3);
     let Some(Message::ToolResult { content, .. }) = requests[2].messages.last() else {
-        panic!("the last message is not the result of job_wait");
+        panic!("the last message is not the result of the wait");
     };
     let InputContent::Text { text: report } = &content[0] else {
         panic!("the result is not text");
@@ -138,12 +138,12 @@ async fn job_wait_returns_the_report_and_no_notice_follows() {
 }
 
 #[tokio::test]
-async fn a_steering_message_stops_job_wait_and_a_queued_one_does_not() {
+async fn a_steering_message_stops_a_wait_and_a_queued_one_does_not() {
     let h = Harness::new(
         test_config(PolicyAction::Allow),
         vec![
             background("c1", "sleep 30"),
-            calls(&[("c2", "job_wait", json!({"id": 1}))]),
+            calls(&[("c2", "job_status", json!({"id": 1, "wait": 60}))]),
             text("an answer"),
             text("the queued answer"),
         ],
@@ -181,7 +181,7 @@ async fn a_steering_message_stops_job_wait_and_a_queued_one_does_not() {
     let requests = h.provider.requests();
     let messages = &requests[2].messages;
     let Message::ToolResult { content, .. } = &messages[messages.len() - 2] else {
-        panic!("the result of job_wait is not before the message");
+        panic!("the result of the wait is not before the message");
     };
     let InputContent::Text { text: result } = &content[0] else {
         panic!("the result is not text");

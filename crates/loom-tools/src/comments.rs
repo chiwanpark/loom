@@ -315,7 +315,7 @@ fn report(found: &[NewComment]) -> String {
             } else {
                 comment.text.clone()
             };
-            format!("- {}:{}: {text}", comment.path, comment.line)
+            format!("- `{}:{}`: {text}", comment.path, comment.line)
         })
         .collect();
     if found.len() > MAX_REPORTED {

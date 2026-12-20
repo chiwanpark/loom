@@ -36,9 +36,9 @@ const GENERATED_FILES: &[&str] = &["Thumbs.db"];
 const MAX_SKILL_FILE: u64 = 256 * 1024;
 
 const PROMPT_INTRO: &str = "# Skills\n\n\
-Skills are instructions for special tasks. When a task matches the description of a skill, \
-call the skill tool with the skill's name before you start the task, and then follow the \
-instructions that it returns.";
+Skills are instructions for special tasks. When a task matches a skill, \
+load the skill with the `skill` tool before you start, and follow its \
+instructions.";
 
 /// Where an agent looks for skills.
 #[derive(Debug, Clone)]
@@ -327,7 +327,7 @@ fn list_files(dir: &Path) -> (Vec<String>, bool) {
 /// Reads up to `max_bytes` of a text file, and says whether it was longer.
 fn read_text(path: &Path, max_bytes: usize) -> Result<(String, bool), ToolError> {
     let bytes = std::fs::read(path)
-        .map_err(|err| ToolError::io(format!("cannot read {}", path.display()), err))?;
+        .map_err(|err| ToolError::io(format!("cannot read `{}`", path.display()), err))?;
     let truncated = bytes.len() > max_bytes;
     let mut end = bytes.len().min(max_bytes);
     loop {
@@ -336,7 +336,7 @@ fn read_text(path: &Path, max_bytes: usize) -> Result<(String, bool), ToolError>
             Err(err) if truncated && err.error_len().is_none() => end = err.valid_up_to(),
             Err(_) => {
                 return Err(ToolError::failed(format!(
-                    "{} is not a text file",
+                    "`{}` is not a text file",
                     path.display()
                 )));
             }
@@ -354,13 +354,13 @@ fn instructions(skill: &Skill, max_bytes: usize) -> Result<String, ToolError> {
     let mut out = format!("{CONTENT_START}{}\">\n{body}\n", skill.name);
     if truncated {
         out.push_str(&format!(
-            "\n[{SKILL_FILE} is larger than {max_bytes} bytes; the rest was cut off]\n"
+            "\n[`{SKILL_FILE}` is larger than {max_bytes} bytes; the rest was cut off]\n"
         ));
     }
     out.push_str(&format!(
-        "\nSkill directory: {}\nRelative paths in this skill are relative to the skill directory; \
-         use absolute paths in tool calls. Read its files with the read tool, and run its scripts \
-         with the shell tool.\n",
+        "\nSkill directory: `{}`\nRelative paths in this skill are relative to the skill directory; \
+         use absolute paths in tool calls. Read its files with the `read` tool, and run its scripts \
+         with the `shell` tool.\n",
         skill.dir.display()
     ));
     let (files, more) = list_files(&skill.dir);
@@ -401,7 +401,7 @@ impl Tool for SkillTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: SKILL_TOOL.into(),
-            description: "Load a skill from the list of skills in the system prompt: its instructions, its directory, and its files. Read the files with the read tool when the instructions need them.".into(),
+            description: "Load a skill from the list in the system prompt: its instructions, directory, and files. Read its files with the `read` tool when the instructions need them.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -697,7 +697,7 @@ mod tests {
         let canonical = dir.canonicalize().unwrap();
         assert!(
             out.content
-                .contains(&format!("Skill directory: {}", canonical.display()))
+                .contains(&format!("Skill directory: `{}`", canonical.display()))
         );
         assert!(
             out.content

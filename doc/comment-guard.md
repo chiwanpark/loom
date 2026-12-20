@@ -30,8 +30,6 @@ tools:
 | `warn` | The tool makes the change. It tells the model about the new comments. |
 | `off` | The tool does not examine comments. |
 
-When the guard is on, the system prompt tells the model not to add comments.
-
 ## One session
 
 You can turn the guard on or off for one session:

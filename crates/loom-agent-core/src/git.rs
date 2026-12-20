@@ -134,7 +134,7 @@ async fn base(root: &Path) -> Result<String, ApiError> {
     }
 }
 
-async fn branch(root: &Path) -> Option<String> {
+pub async fn branch(root: &Path) -> Option<String> {
     let text = |output: Output| {
         let name = String::from_utf8_lossy(&output.stdout).trim().to_string();
         (output.status == 0 && !name.is_empty()).then_some(name)

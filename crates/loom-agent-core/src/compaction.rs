@@ -4,7 +4,7 @@ use loom_tools::jobs::{JOB_MOVED_PREFIX, JOB_STARTED_PREFIX};
 use crate::skills::{CONTENT_START, loaded_instructions};
 
 pub(crate) const SUMMARY_PREFIX: &str = "Summary of the earlier conversation:\n";
-const SUMMARY_SYSTEM: &str = "You summarize a coding session so that it can continue with less context. Keep the user's goals and preferences, decisions, file paths, commands, errors, and open questions. Write concise plain text without a preamble.";
+const SUMMARY_SYSTEM: &str = "You summarize a session of an agent so that it can continue with less context. Keep the user's goals and preferences, decisions, file paths, commands, errors, and open questions. Write short plain text without a preamble.";
 const SUMMARY_REQUEST: &str =
     "Summarize the conversation above so that you can continue the work from the summary alone.";
 const SUMMARY_FOCUS: &str = "The user asks the summary to focus on this:";

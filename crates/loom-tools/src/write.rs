@@ -61,17 +61,17 @@ impl Tool for WriteTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "write".into(),
-            description: "Write a file. Creates the file and its parent directories if needed, and replaces the whole file if it exists. Prefer the edit tool for changing part of an existing file.".into(),
+            description: "Write a whole file, and create it and its directories if needed. Use the `edit` tool to change a part of a file.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "path": {
                         "type": "string",
-                        "description": "Path to the file, relative to the workspace root or absolute"
+                        "description": "The path, relative to the workspace root or absolute"
                     },
                     "content": {
                         "type": "string",
-                        "description": "Full content of the file"
+                        "description": "The content of the file"
                     }
                 },
                 "required": ["path", "content"]
@@ -94,7 +94,7 @@ impl Tool for WriteTool {
         let _guard = ctx.lock_file(&path, FileAccess::Write).await;
 
         let stamp = current_stamp(&path)
-            .map_err(|err| ToolError::io(format!("cannot inspect {display}"), err))?;
+            .map_err(|err| ToolError::io(format!("cannot inspect `{display}`"), err))?;
         ctx.files.ensure_fresh(&path, stamp)?;
 
         let write_path = path.clone();
@@ -119,7 +119,7 @@ impl Tool for WriteTool {
                 None => None,
             };
             let (stamp, created) = write_file(&write_path, content.as_bytes())
-                .map_err(|err| ToolError::io(format!("cannot write {diff_display}"), err))?;
+                .map_err(|err| ToolError::io(format!("cannot write `{diff_display}`"), err))?;
             let diff = previous.and_then(|old| write_diff(&diff_display, &old, &content));
             Ok::<_, ToolError>((stamp, created, diff, warning))
         })
@@ -130,7 +130,7 @@ impl Tool for WriteTool {
         let verb = if created { "Created" } else { "Wrote" };
         Ok(ToolOutput {
             content: format!(
-                "{verb} {display} ({}).{}",
+                "{verb} `{display}` ({}).{}",
                 format_size(bytes as u64),
                 warning.unwrap_or_default()
             ),
@@ -173,7 +173,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(output.content, "Created src/new.rs (10B).");
+        assert_eq!(output.content, "Created `src/new.rs` (10B).");
         let ToolDetails::Write { diff, .. } = &output.details else {
             panic!("expected write details");
         };
@@ -234,7 +234,10 @@ mod tests {
             .call(&ctx, json!({"path": path, "content": "x"}))
             .await
             .unwrap();
-        assert_eq!(output.content, format!("Created {} (1B).", path.display()));
+        assert_eq!(
+            output.content,
+            format!("Created `{}` (1B).", path.display())
+        );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "x");
     }
 
@@ -257,7 +260,7 @@ mod tests {
             .await
             .unwrap_err()
             .to_string();
-        assert!(error.contains("a.rs:4: // New."), "{error}");
+        assert!(error.contains("`a.rs:4`: // New."), "{error}");
         assert!(!error.contains("More"), "{error}");
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),

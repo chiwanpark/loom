@@ -162,7 +162,7 @@ fn read_text(path: &Path, display: &str) -> Result<(&'static str, bool, String)>
 fn prepare(workspace: &Workspace, planned: Planned) -> Result<Prepared> {
     let display = |path: &Option<PathBuf>| {
         path.as_deref()
-            .map(|path| workspace.display_path(path))
+            .map(|path| format!("`{}`", workspace.display_path(path)))
             .unwrap_or_default()
     };
     let (bom, crlf, old_text) = match &planned.source {
@@ -273,11 +273,11 @@ fn summary(workspace: &Workspace, file: &PatchedFile) -> String {
     let path = workspace.display_path(&file.path);
     let (added, removed) = count_changes(&file.diff);
     match &file.change {
-        FileChangeKind::Created => format!("created {path} (+{added})"),
-        FileChangeKind::Deleted => format!("deleted {path}"),
-        FileChangeKind::Modified => format!("modified {path} (+{added} -{removed})"),
+        FileChangeKind::Created => format!("created `{path}` (+{added})"),
+        FileChangeKind::Deleted => format!("deleted `{path}`"),
+        FileChangeKind::Modified => format!("modified `{path}` (+{added} -{removed})"),
         FileChangeKind::Moved { from } => format!(
-            "moved {} to {path} (+{added} -{removed})",
+            "moved `{}` to `{path}` (+{added} -{removed})",
             workspace.display_path(from)
         ),
     }
@@ -328,13 +328,13 @@ impl Tool for EditTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "edit".into(),
-            description: "Change files in the workspace with a patch in unified diff format. One patch can change several files: each file starts with `--- a/<path>` and `+++ b/<path>` lines, then its hunks. `--- /dev/null` creates a file, `+++ /dev/null` deletes one, and two different paths move a file. Each hunk starts with an `@@ -<line>,<count> +<line>,<count> @@` line, and each of its lines starts with ' ' (unchanged), '-' (removed) or '+' (added). Hunks are placed by their unchanged and removed lines, which must match the file, so include about 3 unchanged lines around each change and keep a file's hunks in file order; line numbers only help choose between several matching places. Read a file before changing it. Nothing is changed unless the whole patch applies.".into(),
+            description: "Change files with a patch in unified diff format. One patch can change several files. Each file starts with `--- a/<path>` and `+++ b/<path>` lines, then its hunks. `--- /dev/null` creates a file, `+++ /dev/null` deletes one, and two different paths move one. Each hunk starts with `@@ -<line>,<count> +<line>,<count> @@`, and each of its lines starts with ' ' (unchanged), '-' (removed), or '+' (added). The unchanged and removed lines must match the file, so include about 3 unchanged lines around each change, and keep the hunks of a file in order. The counts must be right; the line numbers only help when the lines match in several places. Nothing changes unless the whole patch applies.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "patch": {
                         "type": "string",
-                        "description": "The patch, in unified diff format, for one or more files"
+                        "description": "The patch for one or more files"
                     }
                 },
                 "required": ["patch"]
@@ -375,7 +375,7 @@ impl Tool for EditTool {
             if let Some(source) = &planned.source {
                 let display = workspace.display_path(source);
                 let stamp = current_stamp(source)
-                    .map_err(|err| ToolError::io(format!("cannot inspect {display}"), err))?;
+                    .map_err(|err| ToolError::io(format!("cannot inspect `{display}`"), err))?;
                 if stamp.is_none() {
                     return Err(ToolError::NotFound(PathBuf::from(display)));
                 }
@@ -386,7 +386,7 @@ impl Tool for EditTool {
                 && target.exists()
             {
                 return Err(ToolError::failed(format!(
-                    "{} already exists; change it with `--- a/<path>` and `+++ b/<path>` headers instead",
+                    "`{}` already exists; change it with `--- a/<path>` and `+++ b/<path>` headers instead",
                     workspace.display_path(target)
                 )));
             }
@@ -418,10 +418,10 @@ impl Tool for EditTool {
                         .map(|file| summary(&workspace, &patched_file(&workspace, file)))
                         .collect();
                     let message = if done.is_empty() {
-                        format!("cannot write {display}")
+                        format!("cannot write `{display}`")
                     } else {
                         format!(
-                            "cannot write {display}, after the patch already {}",
+                            "cannot write `{display}`, after the patch already {}",
                             done.join(", ")
                         )
                     };
@@ -531,7 +531,7 @@ mod tests {
         );
         assert_eq!(
             output.content,
-            "Applied the patch: modified main.rs (+1 -1)."
+            "Applied the patch: modified `main.rs` (+1 -1)."
         );
         let files = patched(output);
         assert_eq!(files.len(), 1);
@@ -576,7 +576,7 @@ diff --git a/a.txt b/a.txt
         let output = edit(&ctx, patch).await.unwrap();
         assert_eq!(
             output.content,
-            "Applied the patch: modified a.txt (+1 -1), created src/new.txt (+2), deleted gone.txt, moved old.txt to moved/new.txt (+1 -1)."
+            "Applied the patch: modified `a.txt` (+1 -1), created `src/new.txt` (+2), deleted `gone.txt`, moved `old.txt` to `moved/new.txt` (+1 -1)."
         );
         assert_eq!(
             std::fs::read_to_string(root.join("a.txt")).unwrap(),
@@ -608,7 +608,7 @@ diff --git a/a.txt b/a.txt
         let patch =
             "--- a/a.txt\n+++ b/a.txt\n@@\n-one\n+1\n--- a/b.txt\n+++ b/b.txt\n@@\n-three\n+3\n";
         let error = edit(&ctx, patch).await.unwrap_err().to_string();
-        assert!(error.contains("does not match b.txt"), "{error}");
+        assert!(error.contains("does not match `b.txt`"), "{error}");
         assert_eq!(
             std::fs::read_to_string(root.join("a.txt")).unwrap(),
             "one\n"
@@ -702,7 +702,7 @@ diff --git a/a.txt b/a.txt
         let output = edit(&ctx, &patch).await.unwrap();
         assert_eq!(
             output.content,
-            format!("Applied the patch: modified {header} (+1 -1).")
+            format!("Applied the patch: modified `{header}` (+1 -1).")
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "a\nc\n");
     }
@@ -720,7 +720,7 @@ diff --git a/a.txt b/a.txt
 
         let new = "--- a/a.rs\n+++ b/a.rs\n@@\n fn add() {}\n \n+// Subtracts.\n fn sub() {}\n";
         let error = call(new).await.unwrap_err().to_string();
-        assert!(error.contains("a.rs:4: // Subtracts."), "{error}");
+        assert!(error.contains("`a.rs:4`: // Subtracts."), "{error}");
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
             "/// Adds.\nfn add() {}\n\nfn sub() {}\n"

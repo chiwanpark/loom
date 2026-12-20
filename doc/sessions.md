@@ -90,7 +90,7 @@ The Android app has the same **Queue** and **Steer** buttons.
 
 ## Tool calls
 
-The model can make several tool calls in one response. By default, these calls run at the same time. For example, the model reads several files, or runs a build and a search, without waiting for each call. The system prompt tells the model to make a call that needs the result of a different call in a later response.
+The model can make several tool calls in one response. By default, these calls run at the same time. For example, the model reads several files, or runs a build and a search, without waiting for each call. The system prompt tells the model that parallel tool calls are enabled, to make all of its independent calls in one response, and to make a call that needs the result of a different call in a later response.
 
 Each call goes through the [policy](policy.md) by itself, so several calls can wait for your approval at the same time. While a call waits for approval, the other calls run. The model gets the results in the order of its calls, after all of the calls are complete.
 
@@ -106,16 +106,17 @@ The model starts a job with `background: true` in a call of the `shell` tool. Th
 
 A command that runs in the foreground longer than `tools.shell.timeout` (by default one minute) moves to the background as a job. The command continues, and its earlier output goes to the start of the log file. The call returns the ID of the job, the path of its log file, and the last lines of the output. A move to the background does not count against `max_jobs`. A `timeout` in the tool call still stops the command at its time, in the foreground or as a job.
 
-While a job runs, the model continues with work that does not need the result of the job. When its next step needs the result, the model calls `job_wait`, and the session shows **Waiting for a job**. The turn continues while the model waits, so a message that you send with **Queue** waits until the turn is complete. To ask something during the wait, send the message with **Steer**:
+While a job runs, the model continues with work that does not need the result of the job. When it has nothing else to do, the system prompt tells it to end its turn instead of waiting: the message about the ended job starts a new turn. For a short job whose result it needs right away, the model can call `job_status` with `wait`, the longest time to wait in seconds, and the session shows **Waiting for a job**. The turn continues while the model waits, so a message that you send with **Queue** waits until the turn is complete. To ask something during the wait, send the message with **Steer**:
 
-- When the job ends, `job_wait` returns the exit code and the last lines of the output. The agent does not send a second message about this job.
+- When the job ends, `job_status` returns the exit code and the last lines of the output. The agent does not send a second message about this job.
+- When the time runs out, `job_status` returns the state of the job and the last lines of its output.
 - When you send a steering message, the wait stops, and the model gets your message. The model answers, and then it can wait again.
 - When a different job of the session ends, the wait stops, and the model gets the message about that job.
 - When you stop the turn, the wait stops. The job continues.
 
 When the wait stops before the job ends, the result tells the model that the job still runs and that its result is not available yet.
 
-The system prompt tells the model how to use jobs: when to start a command as a job, how to wait for a job, and that it must not wait with `sleep`.
+The system prompt tells the model how to use jobs: when to start a command as a job, when to wait for a job, and that it must not wait with `sleep`.
 
 The output of a job goes to its log file. The agent hides secret values in the log, as it does in other output. A log file has the same size limit as other saved output (`tools.shell.max_saved_output`).
 
@@ -131,8 +132,7 @@ The model can use these tools for the jobs of its session. The agent allows them
 
 | Tool | Effect |
 | --- | --- |
-| `job_status` | Lists the jobs of the session, or shows one job and the end of its output. It does not wait for the job to end. |
-| `job_wait` | Waits for one job to end, and shows its exit code and the end of its output. A steering message or the end of a different job stops the wait early. To wait for more than one job, the model calls `job_wait` for each job. |
+| `job_status` | Lists the jobs of the session, or shows one job and the end of its output. With `wait`, it first waits up to that many seconds for the job to end. A steering message or the end of a different job stops the wait early. |
 | `job_stop` | Stops a job. Its processes get `SIGTERM`, and `SIGKILL` after three seconds. |
 
 When the agent compacts the context, it keeps the messages that tell which jobs started. A summary also lists the jobs that are running, with their commands and log files.
@@ -231,17 +231,16 @@ The agent uses these tools:
 
 `notes_write` does not replace notes that are not empty if the session did not read all of them after the last change. The last change can be by you, by a different session, by a cleanup, or by a compaction or clear of the conversation. Thus, no change is lost without notice.
 
-The instructions of the agent tell it to keep only lasting knowledge in the notes:
+The instructions of the agent tell it to keep the notes short and readable:
 
-- Each fact is under a heading for its topic, such as "Build", not for a task or a request.
-- A fact goes into the notes only if it stays true after the current work is finished and is difficult to find again.
-- When a fact changes, the agent replaces it. When a fact is no longer true, the agent removes it.
-- The notes do not keep the progress or the history of the work: no statuses, plans, branches, commits, pull requests, or CI results. The state of the work in a session goes into its task list. A later session gets the state of earlier work from git and the pull requests.
-- The notes do not repeat what the code, git, a pull request, or an `AGENTS.md` file records.
+- The notes keep only what is hard to find again, such as a trap and its workaround, or your preference.
+- Each bullet has one short fact, under a heading for its topic.
+- When a fact changes, the agent replaces it. When a fact no longer matters, the agent removes it.
+- The notes do not keep the progress of the work, the results of single runs, or what the code, git, or logs already show. The state of the work in a session goes into its task list.
 
 #### Cleanup after an archive
 
-When you archive a session that changed the notes, the model of the session cleans up the notes in the background. It gets the notes, the title, the tasks, and the changes to the notes of the session, and the end of its conversation. In the lines that the session added or changed, it removes the progress and the history of the work, and the facts that are no longer true. It moves the lasting facts under the headings of their topics. It also removes repeated lines. It does not change other lines. The agent applies the result as a patch, so a change that you or a session makes at the same time is not lost. The cleanup uses one request to the model. If the request or the patch fails, the notes do not change, and the agent writes a warning to its log.
+When you archive a session that changed the notes, the model of the session cleans up the notes in the background. It gets the notes, the title, the tasks, and the changes to the notes of the session, and the end of its conversation. In the lines that the session added or changed, it removes the progress and the history of the work, the results of single runs except their lessons, and the facts that are no longer true. It splits lines with several facts into short lines, and moves the lasting facts under the headings of their topics. It also removes repeated lines. It does not change other lines. The agent applies the result as a patch, so a change that you or a session makes at the same time is not lost. The cleanup uses one request to the model. If the request or the patch fails, the notes do not change, and the agent writes a warning to its log.
 
 To turn off the cleanup, set `tools.notes.cleanup: false` in `agent.yaml`.
 

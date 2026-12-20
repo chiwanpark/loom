@@ -137,7 +137,7 @@ impl Tool for TasksReadTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: TASKS_READ_TOOL.into(),
-            description: "Read this session's task list: the plan of the work, as numbered tasks with a status (created, in_progress, or done). It stays when the conversation is compacted or cleared, and the user may have changed it since you last read it.".into(),
+            description: "Read the task list of this session. The user may have changed it since you last read it.".into(),
             parameters: json!({"type": "object", "properties": {}}),
         }
     }
@@ -236,7 +236,7 @@ impl Tool for TasksUpdateTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: TASKS_UPDATE_TOOL.into(),
-            description: "Change this session's task list: add tasks, change a task's text or status, or remove tasks. The changes apply in order and all together; if one fails, none applies. Returns the new list.".into(),
+            description: "Change the task list of this session, and return the new list. The changes apply in order. If one fails, none applies.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -249,7 +249,7 @@ impl Tool for TasksUpdateTool {
                                 "action": {
                                     "type": "string",
                                     "enum": ["add", "update", "remove"],
-                                    "description": "add a task at the end, update a task's text or status, or remove a task"
+                                    "description": "Add a task at the end, update a task's text or status, or remove a task"
                                 },
                                 "id": {
                                     "type": "integer",
@@ -257,12 +257,12 @@ impl Tool for TasksUpdateTool {
                                 },
                                 "text": {
                                     "type": "string",
-                                    "description": "The task's text, for add (required) and update"
+                                    "description": "The task's text, required for add"
                                 },
                                 "status": {
                                     "type": "string",
                                     "enum": ["created", "in_progress", "done"],
-                                    "description": "The task's status; add defaults to created"
+                                    "description": "The task's status; created by default for add"
                                 }
                             },
                             "required": ["action"]
@@ -298,36 +298,17 @@ impl Tool for TasksUpdateTool {
 pub(crate) const PROMPT_SECTION: &str = "\
 # Notes and tasks
 
-Your working directory has notes, and this session has a task list. Both stay \
-when the conversation is compacted or cleared, and the user can read and \
-change them too.
-- The notes are the knowledge about your working directory that all sessions \
-in it share. Other sessions, the user, and the agents of the other codespaces \
-of the environment read them, so write what they need to work \
-here: how to set up, build, test, and run the project; the conventions, the \
-user's preferences, and the decisions that stay true; and the problems you \
-found, with their causes and workarounds. Read them with notes_read; when \
-they are long, it gives their headings, and you read the sections you need. \
-notes_edit changes a part of them with a patch, notes_write replaces all of \
-them.
-- Put each fact under a `#` heading for its topic, such as \"Build\" or \
-\"Deployment\", not for a task or a request. Write a fact only when it \
-stays true after the current work is finished and is difficult to find \
-again. Write each fact once and keep it current: when a fact changes, \
-replace it, and when it is no longer true, remove it.
-- Do not write the progress or the history of the work in the notes: no \
-statuses, plans, branches, commits, pull requests, or CI results, and no \
-record of what you did or when. A later session gets the state of earlier \
-work from git and the pull requests. Do not write what the code, git, a pull \
-request, or an AGENTS.md file already records.
-- The task list is the plan and the state of the work in this session: \
-numbered tasks with a status of created, in_progress, or done. Read it with \
-tasks_read and change it with tasks_update. For work with several steps, add \
-the steps as tasks, mark a task in_progress when you start it and done when \
-it is finished. Put in the text of a task what you need to continue it, such \
-as its branch or pull request.
-- Read both when you start a task, and again after the earlier conversation \
-was summarized.";
+The notes and the task list stay when the conversation is compacted or cleared. The user can read and change them.
+
+The notes are what later sessions in this directory need to know. Use `notes_read`, `notes_edit`, and `notes_write`.
+- Write only what is hard to find again, such as a trap and its workaround, or a preference of the user.
+- Write one short fact per bullet, under a heading for its topic.
+- Keep the notes short. Replace facts that change, and remove facts that no longer matter.
+- Do not write progress, results of single runs, or what the code, git, or logs already show.
+
+The task list is the plan of this session. Use `tasks_read` and `tasks_update`. For work with several steps, add the steps, and mark each one `in_progress` and then `done`.
+
+Read both when you start a task, and again after the conversation is summarized.";
 
 #[cfg(test)]
 mod tests {

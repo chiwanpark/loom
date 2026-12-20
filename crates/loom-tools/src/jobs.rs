@@ -27,7 +27,6 @@ use crate::vtext::PlainText;
 
 pub const JOB_STATUS_TOOL: &str = "job_status";
 pub const JOB_STOP_TOOL: &str = "job_stop";
-pub const JOB_WAIT_TOOL: &str = "job_wait";
 
 const INDEX_FILE: &str = "jobs.json";
 const KEEP_ENDED: usize = 100;
@@ -35,17 +34,17 @@ const STOP_GRACE: Duration = Duration::from_secs(3);
 const DRAIN_GRACE: Duration = Duration::from_millis(500);
 const READ_BUFFER_BYTES: usize = 8192;
 const DEFAULT_STATUS_LINES: usize = 50;
-const STATUS_LIMITS: Limits = Limits {
-    max_lines: DEFAULT_STATUS_LINES,
-    max_bytes: crate::truncate::DEFAULT_MAX_BYTES,
-};
 pub const NOTICE_LIMITS: Limits = Limits {
     max_lines: 20,
     max_bytes: 4096,
 };
 
 pub fn is_job_tool(name: &str) -> bool {
-    name == JOB_STATUS_TOOL || name == JOB_STOP_TOOL || name == JOB_WAIT_TOOL
+    name == JOB_STATUS_TOOL || name == JOB_STOP_TOOL
+}
+
+pub fn waits_for_job(name: &str, args: &Value) -> bool {
+    name == JOB_STATUS_TOOL && args.get("wait").is_some_and(|wait| !wait.is_null())
 }
 
 pub struct JobSpawn {
@@ -473,7 +472,7 @@ impl Jobs {
             .spawn()
             .map_err(|err| {
                 let _ = std::fs::remove_file(&log);
-                ToolError::io(format!("cannot start {}", spawn.program.display()), err)
+                ToolError::io(format!("cannot start `{}`", spawn.program.display()), err)
             })?;
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
@@ -966,7 +965,7 @@ pub fn describe_state(info: &JobInfo) -> String {
 
 pub fn job_report(info: &JobInfo, output: &str) -> String {
     let mut text = format!(
-        "Job {}: {}\nCommand: {}\nFull output: {}\n",
+        "Job {}: {}\nCommand: {}\nFull output: `{}`\n",
         info.id,
         describe_state(info),
         info.command,
@@ -1018,12 +1017,12 @@ pub const JOB_REMINDER_PREFIX: &str = "[Background jobs still running]";
 pub fn job_reminder(jobs: &[JobInfo]) -> String {
     let mut text = format!(
         "{JOB_REMINDER_PREFIX} These background jobs of this session ran when the context was \
-         compacted. You will hear when each one ends. Check a job with {JOB_STATUS_TOOL}, or \
-         stop it with {JOB_STOP_TOOL}.\n"
+         compacted. You will hear when each one ends. Check a job with `{JOB_STATUS_TOOL}`, or \
+         stop it with `{JOB_STOP_TOOL}`.\n"
     );
     for job in jobs {
         text.push_str(&format!(
-            "\nJob {}: {}\nOutput: {}",
+            "\nJob {}: {}\nOutput: `{}`",
             job.id,
             job.command,
             job.log.display()
@@ -1047,6 +1046,8 @@ struct StatusArgs {
     id: Option<u64>,
     #[serde(default, deserialize_with = "lenient_opt_u64")]
     lines: Option<u64>,
+    #[serde(default, deserialize_with = "lenient_opt_u64")]
+    wait: Option<u64>,
 }
 
 #[async_trait]
@@ -1054,18 +1055,23 @@ impl Tool for JobStatusTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: JOB_STATUS_TOOL.into(),
-            description: "Show the background jobs of this session, or one job with the end of its output. It returns at once and does not wait for a job.".into(),
+            description: "Show the background jobs of this session, or one job with the end of its output. With `wait`, wait up to that many seconds for the job to end first. A wait stops early when the user sends a message or another job ends.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "id": {
                         "type": "integer",
-                        "description": "The job to show; without it, all jobs of this session are listed"
+                        "description": "The job to show; without it, all jobs are listed"
                     },
                     "lines": {
                         "type": "integer",
                         "minimum": 1,
-                        "description": format!("How many of the last output lines to show (default {DEFAULT_STATUS_LINES})")
+                        "description": format!("The number of last output lines to show (default {DEFAULT_STATUS_LINES})")
+                    },
+                    "wait": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Wait up to this many seconds for the job to end; needs `id`"
                     }
                 }
             }),
@@ -1080,6 +1086,9 @@ impl Tool for JobStatusTool {
         let args: StatusArgs = crate::tool::parse_args(args)?;
         let scope = scope(ctx)?;
         let Some(id) = args.id else {
+            if args.wait.is_some() {
+                return Err(ToolError::InvalidArguments("`wait` needs an `id`".into()));
+            }
             let jobs = scope.jobs.list(Some(&scope.session));
             let content = if jobs.is_empty() {
                 "This session has no background jobs.".to_string()
@@ -1096,11 +1105,20 @@ impl Tool for JobStatusTool {
                 images: Vec::new(),
             });
         };
-        let info = scope
-            .jobs
-            .get(id)
-            .filter(|job| job.session == scope.session)
-            .ok_or_else(|| ToolError::failed(format!("this session has no job {id}")))?;
+        let missing = || ToolError::failed(format!("this session has no job {id}"));
+        let mine = |info: &JobInfo| info.session == scope.session;
+        scope.jobs.get(id).filter(mine).ok_or_else(missing)?;
+        if let Some(seconds) = args.wait
+            && let Some(stopped) = wait_for(ctx, scope, id, Duration::from_secs(seconds)).await?
+        {
+            return Ok(ToolOutput {
+                content: stopped,
+                is_error: false,
+                details: ToolDetails::Job { id: Some(id) },
+                images: Vec::new(),
+            });
+        }
+        let info = scope.jobs.get(id).filter(mine).ok_or_else(missing)?;
         if !info.is_running() {
             scope.jobs.claim(id);
         }
@@ -1121,15 +1139,6 @@ impl Tool for JobStatusTool {
             images: Vec::new(),
         })
     }
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct JobWaitTool;
-
-#[derive(Debug, Deserialize)]
-struct WaitArgs {
-    #[serde(deserialize_with = "lenient_u64")]
-    id: u64,
 }
 
 async fn steered(steering: &mut Option<watch::Receiver<bool>>) {
@@ -1156,77 +1165,46 @@ fn stopped_waiting(id: JobId, steered: bool, ended: &[JobId]) -> String {
         (true, _) => "The message and the reports come",
     };
     format!(
-        "Stopped waiting: {}. {next} after this result. Job {id} still runs, so its result is not available yet. Call {JOB_WAIT_TOOL} again when you need it.",
+        "Stopped waiting: {}. {next} after this result. Job {id} still runs, so its result is not available yet. Call {JOB_STATUS_TOOL} with `wait` again when you need it.",
         reasons.join(", and ")
     )
 }
 
-#[async_trait]
-impl Tool for JobWaitTool {
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: JOB_WAIT_TOOL.into(),
-            description: "Wait until a background job of this session ends, and return its report. The wait stops early when the user sends a steering message or when another job of this session ends.".into(),
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "id": {
-                        "type": "integer",
-                        "description": "The job to wait for"
-                    }
-                },
-                "required": ["id"]
-            }),
+async fn wait_for(
+    ctx: &ToolContext,
+    scope: &JobScope,
+    id: JobId,
+    limit: Duration,
+) -> Result<Option<String>> {
+    let done = scope
+        .jobs
+        .ended_signal(id)
+        .ok_or_else(|| ToolError::failed(format!("this session has no job {id}")))?;
+    let mut changes = scope.jobs.subscribe();
+    let mut steering = scope.steering.clone();
+    let deadline = tokio::time::sleep(limit);
+    tokio::pin!(deadline);
+    loop {
+        if done.is_cancelled() {
+            return Ok(None);
         }
-    }
-
-    fn risk(&self, _args: &Value) -> Risk {
-        Risk::ReadOnly
-    }
-
-    async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolOutput> {
-        let args: WaitArgs = crate::tool::parse_args(args)?;
-        let scope = scope(ctx)?;
-        let id = args.id;
-        let missing = || ToolError::failed(format!("this session has no job {id}"));
-        scope
+        let steered_now = scope.steered();
+        let ended: Vec<JobId> = scope
             .jobs
-            .get(id)
-            .filter(|job| job.session == scope.session)
-            .ok_or_else(missing)?;
-        let done = scope.jobs.ended_signal(id).ok_or_else(missing)?;
-        let mut changes = scope.jobs.subscribe();
-        let mut steering = scope.steering.clone();
-        let content = loop {
-            if done.is_cancelled() {
-                let info = scope.jobs.get(id).ok_or_else(missing)?;
-                scope.jobs.claim(id);
-                let output = scope.jobs.tail(id, STATUS_LIMITS);
-                break job_report(&info, &output);
-            }
-            let steered_now = scope.steered();
-            let ended: Vec<JobId> = scope
-                .jobs
-                .ended_unreported(&scope.session)
-                .into_iter()
-                .filter(|&other| other != id)
-                .collect();
-            if steered_now || !ended.is_empty() {
-                break stopped_waiting(id, steered_now, &ended);
-            }
-            tokio::select! {
-                _ = done.cancelled() => {}
-                _ = steered(&mut steering) => {}
-                _ = changes.changed() => {}
-                _ = ctx.cancel.cancelled() => return Err(ToolError::Cancelled),
-            }
-        };
-        Ok(ToolOutput {
-            content,
-            is_error: false,
-            details: ToolDetails::Job { id: Some(id) },
-            images: Vec::new(),
-        })
+            .ended_unreported(&scope.session)
+            .into_iter()
+            .filter(|&other| other != id)
+            .collect();
+        if steered_now || !ended.is_empty() {
+            return Ok(Some(stopped_waiting(id, steered_now, &ended)));
+        }
+        tokio::select! {
+            _ = done.cancelled() => {}
+            _ = steered(&mut steering) => {}
+            _ = changes.changed() => {}
+            _ = &mut deadline => return Ok(None),
+            _ = ctx.cancel.cancelled() => return Err(ToolError::Cancelled),
+        }
     }
 }
 
@@ -1251,7 +1229,8 @@ impl Tool for JobStopTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: JOB_STOP_TOOL.into(),
-            description: "Stop a background job of this session: its processes get SIGTERM, and SIGKILL a few seconds later.".into(),
+            description:
+                "Stop a background job with SIGTERM, and with SIGKILL a few seconds later.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -1503,11 +1482,6 @@ mod tests {
             .call(&ctx, json!({"command": "true", "background": true}))
             .await;
         assert!(matches!(off, Err(ToolError::InvalidArguments(_))));
-        assert!(
-            JobStatusTool.spec().parameters["properties"]
-                .get("wait_seconds")
-                .is_none()
-        );
     }
 
     fn moving_tool(pty: bool) -> crate::ShellTool {
@@ -1603,7 +1577,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn job_wait_returns_the_report_of_its_job_when_it_ends() {
+    async fn a_wait_returns_the_report_of_its_job_when_it_ends() {
         let dir = tempfile::tempdir().unwrap();
         let jobs = Jobs::temporary().unwrap();
         let count = counter(&jobs);
@@ -1611,33 +1585,60 @@ mod tests {
         let job = jobs
             .start(spawn(dir.path(), "a", "sleep 0.5; echo done"))
             .unwrap();
-        let output = JobWaitTool.call(&ctx, json!({"id": job.id})).await.unwrap();
+        let wait = json!({"id": job.id, "wait": 60});
+        let output = JobStatusTool.call(&ctx, wait.clone()).await.unwrap();
         assert!(!output.is_error);
         assert!(output.content.contains("exit code 0"), "{}", output.content);
         assert!(output.content.contains("done"), "{}", output.content);
         assert_eq!(count.load(Ordering::SeqCst), 1);
         assert!(jobs.claim(job.id).is_none());
-        let again = JobWaitTool.call(&ctx, json!({"id": job.id})).await.unwrap();
+        let again = JobStatusTool.call(&ctx, wait).await.unwrap();
         assert!(again.content.contains("done"), "{}", again.content);
         let other = jobs.start(spawn(dir.path(), "b", "true")).unwrap();
         assert!(
-            JobWaitTool
-                .call(&ctx, json!({"id": other.id}))
+            JobStatusTool
+                .call(&ctx, json!({"id": other.id, "wait": 60}))
                 .await
                 .is_err()
         );
-        assert!(JobWaitTool.call(&ctx, json!({"id": 99})).await.is_err());
+        assert!(
+            JobStatusTool
+                .call(&ctx, json!({"id": 99, "wait": 60}))
+                .await
+                .is_err()
+        );
+        assert!(matches!(
+            JobStatusTool.call(&ctx, json!({"wait": 60})).await,
+            Err(ToolError::InvalidArguments(_))
+        ));
+
+        let long = jobs.start(spawn(dir.path(), "a", "sleep 30")).unwrap();
+        let started = std::time::Instant::now();
+        let output = JobStatusTool
+            .call(&ctx, json!({"id": long.id, "wait": 1}))
+            .await
+            .unwrap();
+        assert!(started.elapsed() >= Duration::from_secs(1));
+        assert!(
+            output
+                .content
+                .starts_with(&format!("Job {}: running", long.id)),
+            "{}",
+            output.content
+        );
+        jobs.stop(long.id, None).unwrap();
     }
 
     #[tokio::test]
-    async fn job_wait_stops_for_a_steering_message_another_job_or_a_cancel() {
+    async fn a_wait_stops_for_a_steering_message_another_job_or_a_cancel() {
         let dir = tempfile::tempdir().unwrap();
         let jobs = Jobs::temporary().unwrap();
         let (steer, steering) = watch::channel(false);
         let mut ctx = jobs_context(dir.path(), &jobs);
         ctx.jobs = ctx.jobs.map(|scope| scope.with_steering(steering));
         let long = jobs.start(spawn(dir.path(), "a", "sleep 30")).unwrap();
-        let wait = JobWaitTool.call(&ctx, json!({"id": long.id}));
+        let args = json!({"id": long.id, "wait": 60});
+        let wait = JobStatusTool.call(&ctx, args.clone());
         let steer_later = async {
             tokio::time::sleep(Duration::from_millis(300)).await;
             steer.send_replace(true);
@@ -1647,17 +1648,14 @@ mod tests {
         assert_eq!(
             output.content,
             format!(
-                "Stopped waiting: the user sent a message. The message comes after this result. Job {} still runs, so its result is not available yet. Call job_wait again when you need it.",
+                "Stopped waiting: the user sent a message. The message comes after this result. Job {} still runs, so its result is not available yet. Call job_status with `wait` again when you need it.",
                 long.id
             )
         );
         steer.send_replace(false);
 
         let short = jobs.start(spawn(dir.path(), "a", "sleep 0.3")).unwrap();
-        let output = JobWaitTool
-            .call(&ctx, json!({"id": long.id}))
-            .await
-            .unwrap();
+        let output = JobStatusTool.call(&ctx, args.clone()).await.unwrap();
         assert!(
             output.content.starts_with(&format!(
                 "Stopped waiting: job {} ended. Its report comes after this result. Job {} still runs",
@@ -1672,7 +1670,7 @@ mod tests {
         let cancel = CancellationToken::new();
         let cancelled = ctx.clone().with_cancel(cancel.clone());
         cancel.cancel();
-        let output = JobWaitTool.call(&cancelled, json!({"id": long.id})).await;
+        let output = JobStatusTool.call(&cancelled, args).await;
         assert!(matches!(output, Err(ToolError::Cancelled)));
         jobs.stop(long.id, None).unwrap();
     }
@@ -1684,7 +1682,7 @@ mod tests {
         assert_eq!(job_list(&[3, 5, 7]), "jobs 3, 5, and 7");
         assert_eq!(
             stopped_waiting(3, true, &[5, 7]),
-            "Stopped waiting: the user sent a message, and jobs 5 and 7 ended. The message and the reports come after this result. Job 3 still runs, so its result is not available yet. Call job_wait again when you need it."
+            "Stopped waiting: the user sent a message, and jobs 5 and 7 ended. The message and the reports come after this result. Job 3 still runs, so its result is not available yet. Call job_status with `wait` again when you need it."
         );
     }
 }

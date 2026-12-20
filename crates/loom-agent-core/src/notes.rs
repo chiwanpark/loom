@@ -287,8 +287,8 @@ impl NotesAccess for SessionNotes {
             return Err(ToolError::failed(
                 "the notes have text you have not read: the user or another session changed them, \
                  or this conversation was compacted or cleared, since you last read all of them; \
-                 read them with notes_read {\"all\": true} before replacing them, or change a \
-                 part of them with notes_edit",
+                 read them with `notes_read` {\"all\": true} before replacing them, or change a \
+                 part of them with `notes_edit`",
             ));
         }
         self.notes
@@ -347,17 +347,17 @@ impl Tool for NotesReadTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: NOTES_READ_TOOL.into(),
-            description: "Read the notes: the knowledge about your working directory, such as its setup, conventions, and known problems, which all sessions in this directory share and which stays when the conversation is compacted or cleared. The user or another session may have changed them since you last read them. Without arguments, you get all of the notes when they are 8 KiB or less; when they are longer, you get their headings with the size and first line of each section. Then read the sections you need with `section`, or all of the notes with `all`.".into(),
+            description: "Read the notes of your working directory. The user or another session may have changed them since you last read them. Notes over 8 KiB come as an outline of their headings; then read the sections you need with `section`, or all of the notes with `all`.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "section": {
                         "type": "string",
-                        "description": "A heading of the notes, or a part of it: read only the section under it, with its subsections"
+                        "description": "A heading, or a part of one: read only its section"
                     },
                     "all": {
                         "type": "boolean",
-                        "description": "Read all of the notes, however long they are"
+                        "description": "Read all of the notes, however long"
                     }
                 }
             }),
@@ -380,7 +380,7 @@ impl Tool for NotesReadTool {
             let found = notes_outline::find(&text, &query);
             if found.is_empty() {
                 return Err(ToolError::failed(format!(
-                    "the notes have no heading like {query:?}; call notes_read without arguments for their headings"
+                    "the notes have no heading like {query:?}; call `notes_read` without arguments for their headings"
                 )));
             }
             let content = found.join("\n");
@@ -414,13 +414,13 @@ impl Tool for NotesEditTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: NOTES_EDIT_TOOL.into(),
-            description: "Change a part of the notes, which all sessions in your working directory share, with a patch in unified diff format, without file headers. The notes keep knowledge about the directory that stays true, not the progress of the work. Each hunk starts with an `@@ -<line>,<count> +<line>,<count> @@` line, and each of its lines starts with ' ' (unchanged), '-' (removed) or '+' (added). Hunks are placed by their unchanged and removed lines, which must match the current notes, so include a few unchanged lines around each change; line numbers only help choose between several matching places.".into(),
+            description: "Change a part of the notes with a patch in unified diff format, without file headers. Each hunk starts with `@@ -<line>,<count> +<line>,<count> @@`, and each of its lines starts with ' ' (unchanged), '-' (removed), or '+' (added). The unchanged and removed lines must match the notes, so include a few unchanged lines around each change. Keep the notes short: one fact per bullet, and no progress or results of single runs.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "patch": {
                         "type": "string",
-                        "description": "The hunks to apply to the notes, in unified diff format"
+                        "description": "The hunks of the patch"
                     }
                 },
                 "required": ["patch"]
@@ -455,7 +455,7 @@ impl Tool for NotesWriteTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: NOTES_WRITE_TOOL.into(),
-            description: "Replace all of the notes, which all sessions in your working directory share. The notes keep knowledge about the directory that stays true, not the progress of the work. Read them first: notes with changes you have not read, by the user or another session, are not replaced. Prefer notes_edit for changing a part.".into(),
+            description: "Replace all of the notes. Read them first: notes with changes that you have not read are not replaced. Use `notes_edit` to change a part. Keep the notes short: one fact per bullet, and no progress or results of single runs.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {

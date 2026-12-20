@@ -1450,7 +1450,7 @@ impl CommandAnalyzer {
             return Ok(());
         }
         Err(format!(
-            "Command \"file read\" targets a path outside the working directory: {path}"
+            "Command \"file read\" targets a path outside the working directory: `{path}`"
         ))
     }
 }
