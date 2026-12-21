@@ -9,7 +9,7 @@ The guard allows these comments:
 - Changes to existing comments, for example new words in a comment.
 - New comment lines next to an existing comment, for example one more line in a doc comment.
 - Comments that the change moves. This also applies to a move from one file to a different file in one patch.
-- Tool directives, such as `eslint-disable`, `@ts-expect-error`, `# noqa`, `# type: ignore`, and `#!/usr/bin/env`.
+- Tool directives, such as `eslint-disable`, `@ts-expect-error`, `# noqa`, `# type: ignore`, `# pyright: ignore`, `# ty: ignore`, `-- name: GetUser :one` or `/* name: GetUser :one */` (sqlc), and `#!/usr/bin/env`.
 
 The guard knows the comments of common languages by the file extension, such as `.rs`, `.ts`, `.py`, `.go`, `.sh`, `.yaml`, `.sql`, and `.html`. It does not examine other files.
 
