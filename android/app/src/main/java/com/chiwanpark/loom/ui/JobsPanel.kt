@@ -15,7 +15,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHostState
@@ -23,10 +23,12 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -44,7 +46,6 @@ private const val OUTPUT_LINES = 400
 
 @Composable
 fun JobsPanel(link: AgentLink, selected: ULong?, onSelect: (ULong?) -> Unit, snackbar: SnackbarHostState) {
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val connected = link.state == LinkState.Connected
     var jobs by remember(link) { mutableStateOf(link.jobs) }
@@ -89,6 +90,20 @@ fun JobsPanel(link: AgentLink, selected: ULong?, onSelect: (ULong?) -> Unit, sna
     fun sessionTitle(job: JobSummary): String =
         link.sessions.firstOrNull { it.id == job.session }?.title ?: "Session ${job.session.take(8)}"
 
+    if (shown != null) {
+        key(shown.id) {
+            JobOutput(
+                shown,
+                session = sessionTitle(shown),
+                output = output,
+                stopping = shown.id in stopping,
+                onBack = { onSelect(null) },
+                onStop = { stop(shown) },
+            )
+        }
+        return
+    }
+
     Column(Modifier.fillMaxSize()) {
         PanelHeader(link.workspace, isPath = true) {}
         LazyColumn(Modifier.fillMaxSize()) {
@@ -104,53 +119,80 @@ fun JobsPanel(link: AgentLink, selected: ULong?, onSelect: (ULong?) -> Unit, sna
                 JobRow(
                     job,
                     session = sessionTitle(job),
-                    selected = job.id == selected,
                     stopping = job.id in stopping,
-                    onClick = { onSelect(if (job.id == selected) null else job.id) },
+                    onClick = { onSelect(job.id) },
                     onStop = { stop(job) },
                 )
-            }
-            if (shown != null) {
-                item(key = "output") {
-                    HorizontalDivider(Modifier.padding(top = 8.dp))
-                    PanelHeader("Output of job ${shown.id}") {
-                        IconButton(onClick = {
-                            val text = (output as? Loaded.Ready)?.value.orEmpty()
-                            context.getSystemService(ClipboardManager::class.java)
-                                ?.setPrimaryClip(ClipData.newPlainText("Output", text))
-                        }) { LoomIcon(LoomIcons.Copy, "Copy the output") }
-                    }
-                    JobsNote("Full output: ${shown.log}")
-                    val text = when (val loaded = output) {
-                        Loaded.Loading -> "Reading the output…"
-                        is Loaded.Failed -> "Could not read the output: ${loaded.message}"
-                        is Loaded.Ready -> loaded.value.lines().takeLast(OUTPUT_LINES).joinToString("\n")
-                            .ifEmpty { "No output yet." }
-                    }
-                    Text(
-                        text,
-                        fontFamily = LoomFonts.code,
-                        style = MaterialTheme.typography.bodySmall,
-                        softWrap = false,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = LoomSpacing.edge, vertical = 8.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant)
-                            .horizontalScroll(rememberScrollState())
-                            .padding(8.dp),
-                    )
-                }
             }
         }
     }
 }
 
 @Composable
-private fun JobRow(
+internal fun JobOutput(
     job: JobSummary,
     session: String,
-    selected: Boolean,
+    output: Loaded<String>,
+    stopping: Boolean,
+    onBack: () -> Unit,
+    onStop: () -> Unit,
+) {
+    val context = LocalContext.current
+    val vertical = rememberScrollState()
+    var follow by remember { mutableStateOf(true) }
+    LaunchedEffect(vertical) {
+        snapshotFlow { vertical.value >= vertical.maxValue }.collect { atEnd ->
+            if (vertical.isScrollInProgress) follow = atEnd
+        }
+    }
+    LaunchedEffect(vertical) {
+        snapshotFlow { vertical.maxValue }.collect { if (follow) vertical.scrollTo(it) }
+    }
+    val text = when (output) {
+        Loaded.Loading -> "Reading the output…"
+        is Loaded.Failed -> "Could not read the output: ${output.message}"
+        is Loaded.Ready -> output.value.lines().takeLast(OUTPUT_LINES).joinToString("\n")
+            .ifEmpty { "No output yet." }
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        PanelHeader(
+            job.title,
+            leading = { IconButton(onClick = onBack) { LoomIcon(LoomIcons.Back, "Back to the jobs") } },
+        ) {
+            IconButton(onClick = {
+                val copied = (output as? Loaded.Ready)?.value.orEmpty()
+                context.getSystemService(ClipboardManager::class.java)
+                    ?.setPrimaryClip(ClipData.newPlainText("Output", copied))
+            }) { LoomIcon(LoomIcons.Copy, "Copy the output") }
+            if (job.running) {
+                IconButton(onClick = onStop, enabled = !stopping) { LoomIcon(LoomIcons.Stop, "Stop the job") }
+            }
+        }
+        JobsNote("${job.detail} · $session")
+        JobsNote("Full output: ${job.log}")
+        Text(
+            text,
+            fontFamily = LoomFonts.code,
+            style = MaterialTheme.typography.bodySmall,
+            softWrap = false,
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .padding(horizontal = LoomSpacing.edge, vertical = 8.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .verticalScroll(vertical)
+                .horizontalScroll(rememberScrollState())
+                .padding(8.dp),
+        )
+    }
+}
+
+@Composable
+internal fun JobRow(
+    job: JobSummary,
+    session: String,
     stopping: Boolean,
     onClick: () -> Unit,
     onStop: () -> Unit,
@@ -158,7 +200,7 @@ private fun JobRow(
     Row(
         Modifier
             .fillMaxWidth()
-            .background(if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface)
+            .background(MaterialTheme.colorScheme.surface)
             .clickable(onClick = onClick)
             .padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
