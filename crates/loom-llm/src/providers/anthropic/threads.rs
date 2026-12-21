@@ -36,7 +36,7 @@ impl Mode {
         !matches!(self, Self::Plain)
     }
 
-    pub fn body(&self, full: &Value, text: Option<&str>, version: &str) -> Value {
+    pub fn body(&self, full: &Value, text: Option<&str>, version: &str, entrypoint: &str) -> Value {
         let fields = full.as_object().unwrap();
         let mut fields = match self {
             Self::Continue { .. } => fields
@@ -64,7 +64,7 @@ impl Mode {
             system
                 .as_array_mut()
                 .unwrap()
-                .insert(0, billing_block(text, version));
+                .insert(0, billing_block(text, version, entrypoint));
         }
         let mut body = Value::Object(fields);
         cache_tail(&mut body);

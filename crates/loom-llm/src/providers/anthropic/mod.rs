@@ -39,15 +39,29 @@ struct Settings {
     _auth: AuthMode,
     base_url: Option<String>,
     message_threads: Option<bool>,
+    entrypoint: Option<String>,
 }
 
 impl Settings {
     fn check(&self) -> Result<(), String> {
-        match &self.base_url {
-            Some(url) => check_http_url(url).map_err(|e| format!("base_url: {e}")),
-            None => Ok(()),
+        if let Some(url) = &self.base_url {
+            check_http_url(url).map_err(|e| format!("base_url: {e}"))?;
         }
+        if let Some(label) = &self.entrypoint
+            && !valid_entrypoint(label)
+        {
+            return Err(format!(
+                "entrypoint: must be letters, digits, `.`, `_`, and `-`, and start with a letter or digit, got {label:?}"
+            ));
+        }
+        Ok(())
     }
+}
+
+fn valid_entrypoint(label: &str) -> bool {
+    let mut bytes = label.bytes();
+    bytes.next().is_some_and(|b| b.is_ascii_alphanumeric())
+        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
 fn client(shared: &Shared) -> Client {
@@ -256,5 +270,21 @@ impl ProviderKind for Kind {
             &credential,
             Some(credential.expires_at),
         )?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn entrypoint_labels_are_checked() {
+        let check = |label: &str| Kind.validate(&serde_json::json!({"entrypoint": label}));
+        for label in ["sdk-cli", "cli", "my.tool_2", "9a"] {
+            assert!(check(label).is_ok(), "{label}");
+        }
+        for label in ["", "-cli", ".x", "a b", "a;b", "a\"b", "é"] {
+            assert!(check(label).is_err(), "{label:?}");
+        }
     }
 }

@@ -20,6 +20,7 @@ use crate::usage::{USAGE_TIMEOUT, UsageLimits, parse_anthropic};
 
 const API_ROOT: &str = "https://api.anthropic.com";
 const BETAS: &str = "claude-code-20250219,oauth-2025-04-20,interleaved-thinking-2025-05-14,fine-grained-tool-streaming-2025-05-14";
+const DEFAULT_ENTRYPOINT: &str = "sdk-cli";
 
 fn unauthorized(error: &LlmError) -> bool {
     matches!(error, LlmError::Api { status: 401, .. })
@@ -32,6 +33,7 @@ pub(super) struct AnthropicProvider {
     settings_url: String,
     threads: Option<Arc<Threads>>,
     billing_floor: Floor,
+    entrypoint: String,
 }
 
 impl AnthropicProvider {
@@ -54,6 +56,9 @@ impl AnthropicProvider {
             settings_url,
             threads: threads.then(Arc::default),
             billing_floor: Floor::default(),
+            entrypoint: settings
+                .entrypoint
+                .unwrap_or_else(|| DEFAULT_ENTRYPOINT.into()),
         }
     }
 
@@ -229,7 +234,7 @@ impl LlmProvider for AnthropicProvider {
         let mut retried_version = false;
         let mut replaced_token = false;
         let response = loop {
-            let body = mode.body(&full, first_text, &version.to_string());
+            let body = mode.body(&full, first_text, &version.to_string(), &self.entrypoint);
             let mut error = match self
                 .send_messages(&body, &token, &mode, &request.trace)
                 .await

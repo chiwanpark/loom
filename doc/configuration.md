@@ -55,6 +55,9 @@ If the thread expires, Loom sends the full history again.
 To turn off threads, set `llm.providers.anthropic.message_threads: false`.
 Threads are off by default for custom base URLs. Set `message_threads: true` only if the endpoint supports the Anthropic message-threads beta.
 
+The billing block of the `anthropic` provider reports `cc_entrypoint=sdk-cli`, the label Claude Code sends from `claude -p`. To send a different label, such as `cli` (interactive Claude Code), set `llm.providers.anthropic.entrypoint`. A label may use letters, digits, `.`, `_`, and `-`, and must start with a letter or digit.
+Users have reported that `sdk-*` labels use the 5-hour limit faster than other labels ([anthropics/claude-code#97074](https://github.com/anthropics/claude-code/issues/97074)); Anthropic does not document how it treats this label.
+
 For GitHub Copilot, sign in with a device code and enter the code on the GitHub page that opens.
 After sign-in, select a Copilot model in the model picker.
 To make it the default, set `llm.default_model` to `github-copilot/<model-id>` with a model ID from the picker.
