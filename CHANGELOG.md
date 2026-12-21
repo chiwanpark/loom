@@ -2,6 +2,19 @@
 
 All notable changes to Loom are listed here, newest first. Versions follow [Semantic Versioning](https://semver.org). While Loom is on 0.x, a minor version may include breaking changes.
 
+## 0.19.0
+
+### Added
+
+- Give codespaces the sign-in of the Antigravity CLI ([055b41b](https://github.com/chiwanpark/loom/commit/055b41b1a44cbc0327e20ec22091ec1cde00db49))
+- **llm:** Set the cc_entrypoint label of the Anthropic billing block ([42810c0](https://github.com/chiwanpark/loom/commit/42810c00ec82a06438b955696f24ca6c9d9d27df))
+
+### Fixed
+
+- **android:** Keep a streamed answer in place while its text parses ([4533968](https://github.com/chiwanpark/loom/commit/453396820e419dee21e3cda8bbbf63f1ab9538e2))
+- **telemetry:** Report cost and the request attributes of Claude Code ([0c05802](https://github.com/chiwanpark/loom/commit/0c058020452cab51572f1436e1c749c3e734d1a9))
+- **android:** Show the output of a job in its own view ([6b2e84e](https://github.com/chiwanpark/loom/commit/6b2e84e79321fd63f1f0928e4bccb6d440027144))
+
 ## 0.18.0
 
 ### Upgrade notes
