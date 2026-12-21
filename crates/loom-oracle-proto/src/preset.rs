@@ -16,6 +16,7 @@ pub const MAX_FIRST_MESSAGE: usize = 64 * 1024;
 pub const SKILLS_DIR: &str = "skills";
 pub const SKILL_FILE: &str = "SKILL.md";
 pub const MAX_SKILL_NAME: usize = 64;
+pub const ANTIGRAVITY_PROVIDER: &str = "antigravity";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

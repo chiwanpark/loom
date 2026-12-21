@@ -9,8 +9,8 @@ use gpui_component::{ActiveTheme, h_flex, v_flex};
 use gpui_kit_assets::IconName;
 use loom_client::BrowserCallback;
 use loom_client::oracle_proto::{
-    AccountKind, HostCheckStatus, MAX_SECRET, ModelAccount, ModelLogin, ModelLoginInput,
-    ModelLoginMethod, ModelLoginPrompt,
+    ANTIGRAVITY_PROVIDER, AccountKind, HostCheckStatus, MAX_SECRET, ModelAccount, ModelLogin,
+    ModelLoginInput, ModelLoginMethod, ModelLoginPrompt,
 };
 use loom_client::proto::RedirectSpec;
 use loom_view_model::settings::{
@@ -26,6 +26,9 @@ use super::{SettingsView, card, danger, detail, empty, header, now_unix, small_b
 use crate::ui::notify;
 
 const CALLBACK_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+const AGY_METHOD: &str = "antigravity: agy credential";
+const AGY_HELP: &str = "Sign in with agy login, then paste its sign-in file from ~/.gemini/antigravity-cli/: antigravity-oauth-token-unified, or antigravity-oauth-token.";
+const API_KEY_METHOD: &str = "API key";
 
 pub struct PendingLogin {
     pub login: ModelLogin,
@@ -243,17 +246,18 @@ impl SettingsView {
                 methods.push(format!("{provider}: sign in with a device code"));
             }
         }
-        methods.push("API key".to_owned());
+        methods.push(AGY_METHOD.to_owned());
+        methods.push(API_KEY_METHOD.to_owned());
         form::open(
             "Add model account",
-            Some("The oracle keeps the credentials and refreshes the tokens. Codespaces get short-lived tokens only.".to_owned()),
+            Some("The oracle keeps the credentials and refreshes the tokens. Codespaces get short-lived tokens only, but an agy credential goes to the codespaces whole, and agy refreshes it there.".to_owned()),
             vec![
                 Field::text("Name").placeholder("anthropic-work"),
                 Field::choice("Method", methods),
                 Field::text("Provider")
                     .placeholder("openrouter")
                     .help("Only for an API key: the provider of the key, for example openai, opencode-go, or a provider from llm.providers of a preset."),
-                Field::secret("API key").help("Only for an API key."),
+                Field::secret("API key or credential").help(format!("For an API key or an agy credential. {AGY_HELP}")),
             ],
             "Add",
             move |values, done, window, cx| {
@@ -262,7 +266,17 @@ impl SettingsView {
                     return done.fail("Give a name.", window, cx);
                 }
                 let method = values.text(1);
-                if method == "API key" {
+                if method == AGY_METHOD {
+                    let credential = values.text(3);
+                    if credential.is_empty() {
+                        return done.fail("Paste the agy credential.", window, cx);
+                    }
+                    let task = super::call(&link, cx, move |client| async move {
+                        client.set_model_api_key(&name, ANTIGRAVITY_PROVIDER, &credential).await
+                    });
+                    return done.wait(task, |_, _, _| {}, window, cx);
+                }
+                if method == API_KEY_METHOD {
                     let provider = values.text(2);
                     let key = values.text(3);
                     if provider.is_empty() || key.is_empty() {
@@ -291,15 +305,26 @@ impl SettingsView {
     fn replace_key(&mut self, account: &ModelAccount, window: &mut Window, cx: &mut Context<Self>) {
         let link = self.link.clone();
         let (name, provider) = (account.name.clone(), account.provider.clone());
+        let (title, field) = if provider == ANTIGRAVITY_PROVIDER {
+            (
+                format!("Replace the agy credential of {name}"),
+                Field::secret("Credential").help(AGY_HELP),
+            )
+        } else {
+            (
+                format!("Replace the API key of {name}"),
+                Field::secret("API key"),
+            )
+        };
         form::open(
-            format!("Replace the API key of {name}"),
+            title,
             None,
-            vec![Field::secret("API key")],
+            vec![field],
             "Save",
             move |values, done, window, cx| {
                 let key = values.text(0);
                 if key.is_empty() {
-                    return done.fail("Give the API key.", window, cx);
+                    return done.fail("Give the key.", window, cx);
                 }
                 let (name, provider) = (name.clone(), provider.clone());
                 let task = super::call(&link, cx, move |client| async move {
@@ -439,6 +464,7 @@ impl SettingsView {
         let mut rows = list(cx);
         for (ix, account) in accounts.iter().enumerate() {
             let sign_in = account.kind == AccountKind::SignIn;
+            let agy = account.provider == ANTIGRAVITY_PROVIDER;
             let device = DEVICE_CODE_PROVIDERS.contains(&account.provider.as_str());
             let (renew, key, delete) = (account.clone(), account.clone(), account.name.clone());
             let renew_button = if sign_in {
@@ -457,16 +483,21 @@ impl SettingsView {
                 icon_button(
                     format!("replace-key-{ix}"),
                     IconName::KeyRound,
-                    "Replace the key",
+                    if agy {
+                        "Replace the credential"
+                    } else {
+                        "Replace the key"
+                    },
                 )
                 .on_click(
                     cx.listener(move |this, _, window, cx| this.replace_key(&key, window, cx)),
                 )
             };
-            let (kind_icon, kind) = match account.kind {
-                AccountKind::SignIn => (IconName::LogIn, "Sign-in"),
-                AccountKind::ApiKey => (IconName::KeyRound, "API key"),
-                AccountKind::Unknown => (IconName::CircleQuestionMark, "Unknown"),
+            let (kind_icon, kind) = match (account.kind, agy) {
+                (AccountKind::ApiKey, true) => (IconName::LogIn, "agy sign-in"),
+                (AccountKind::SignIn, _) => (IconName::LogIn, "Sign-in"),
+                (AccountKind::ApiKey, false) => (IconName::KeyRound, "API key"),
+                (AccountKind::Unknown, _) => (IconName::CircleQuestionMark, "Unknown"),
             };
             let who = account.email.clone().or(account.organization.clone());
             rows = rows.child(
