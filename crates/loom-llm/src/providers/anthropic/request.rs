@@ -82,7 +82,7 @@ fn append(messages: &mut Vec<Value>, role: &str, content: Vec<Value>) {
     }
 }
 
-pub(super) fn billing_block(text: &str, version: &str) -> Value {
+pub(super) fn billing_block(text: &str, version: &str, entrypoint: &str) -> Value {
     let cch: String = Sha256::digest(text.as_bytes())
         .iter()
         .take(3)
@@ -100,7 +100,7 @@ pub(super) fn billing_block(text: &str, version: &str) -> Value {
         .map(|b| format!("{b:02x}"))
         .collect();
     let text = format!(
-        "x-anthropic-billing-header: cc_version={version}.{}; cc_entrypoint=sdk-cli; cch={};",
+        "x-anthropic-billing-header: cc_version={version}.{}; cc_entrypoint={entrypoint}; cch={};",
         &suffix[..3],
         &cch[..5]
     );
@@ -306,6 +306,39 @@ fn build_params(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn billing_block_hashes_utf8_and_samples_utf16_units() {
+        let cases = [
+            ("hello world, a test of the billing header", "516", "3b02b"),
+            ("héllo wörld, ça va très bien aujourd'hui", "027", "bddba"),
+            (
+                "日本語のテキストです。請求ヘッダーのテストをします",
+                "7d2",
+                "26f9b",
+            ),
+            ("abc😀 sampled, then more text", "ba3", "d1432"),
+            ("abcd😀 split, then more text", "a05", "bc3f8"),
+            ("nineteen characters😀 and the rest", "d83", "94119"),
+        ];
+        for (text, suffix, cch) in cases {
+            assert_eq!(
+                billing_block(text, "2.1.323", "sdk-cli")["text"],
+                format!(
+                    "x-anthropic-billing-header: cc_version=2.1.323.{suffix}; cc_entrypoint=sdk-cli; cch={cch};"
+                ),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn billing_block_carries_the_entrypoint_label() {
+        assert_eq!(
+            billing_block("Hello world", "2.1.323", "cli")["text"],
+            "x-anthropic-billing-header: cc_version=2.1.323.7c0; cc_entrypoint=cli; cch=64ec8;"
+        );
+    }
 
     #[test]
     fn thinking_budgets_respect_output_limits() {

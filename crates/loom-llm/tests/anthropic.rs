@@ -421,6 +421,25 @@ async fn text_stream_has_chunks_usage_and_oauth_shaping() {
     assert!(!requests[0].headers.contains_key("x-api-key"));
 }
 
+#[tokio::test]
+async fn billing_block_uses_the_configured_entrypoint() {
+    let h = harness().await;
+    credential(&h, now() + 3600).await;
+    serve_stream(&h, &text_events()).await;
+    let provider = h.provider(
+        ID,
+        json!({"base_url": h.server.uri(), "entrypoint": "loom"}),
+    );
+    collect(provider.stream(request()).await.unwrap())
+        .await
+        .unwrap();
+    let requests = h.server.received_requests().await.unwrap();
+    assert_eq!(
+        payload(&requests[0])["system"][0]["text"],
+        "x-anthropic-billing-header: cc_version=2.1.323.7c0; cc_entrypoint=loom; cch=64ec8;"
+    );
+}
+
 fn thread_request() -> CompletionRequest {
     CompletionRequest {
         session_id: Some("session".into()),
