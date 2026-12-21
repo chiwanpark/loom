@@ -125,6 +125,7 @@ import com.mikepenz.markdown.compose.elements.MarkdownTableRow
 import com.mikepenz.markdown.m3.Markdown
 import com.mikepenz.markdown.m3.markdownTypography
 import com.mikepenz.markdown.model.MarkdownTypography
+import com.mikepenz.markdown.model.rememberMarkdownState
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.filter
@@ -890,8 +891,9 @@ private fun AssistantMessage(item: ConversationItem.Assistant) {
         }
         if (item.text.isNotEmpty()) {
             SelectionContainer {
+                val markdown = rememberMarkdownState(item.text, retainState = true)
                 Markdown(
-                    content = item.text,
+                    markdownState = markdown,
                     typography = answerTypography(),
                     components = answerComponents,
                     modifier = Modifier.fillMaxWidth(),
