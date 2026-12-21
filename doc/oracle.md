@@ -232,6 +232,7 @@ llm:
 ```
 
 - `llm.accounts` gives the model account of each provider. A codespace can use only the providers that have an account. The account must be of the same provider.
+- `llm.accounts.antigravity` gives the sign-in of the Antigravity CLI (`agy`) in the codespaces. The agent does not use this account itself. See [Antigravity CLI](#antigravity-cli).
 
 All names must exist when you save the preset. The oracle refuses to delete a model account while a preset uses it.
 
@@ -261,6 +262,33 @@ A model account is a sign-in or an API key for one model provider. It has a name
 A provider with a sign-in, such as `anthropic`, `github-copilot`, or `openai-codex`, can have a sign-in account. A provider such as `opencode-go` or a custom `openai-compatible` provider uses an API key account.
 
 A codespace never gets a refresh token. The agent asks the oracle for an access token that is valid for 30 minutes or more. It asks again before the token expires. The oracle refreshes the token of an account only once at a time, so many codespaces can use one account. In a codespace, the agent cannot sign in or sign out. Its status shows the name of the account.
+
+The `antigravity` provider is the exception. See [Antigravity CLI](#antigravity-cli).
+
+### Antigravity CLI
+
+Loom does not call the models of Google itself. A codespace can call them with the [Antigravity CLI](https://antigravity.google/docs/cli) (`agy`), for example with `agy -p` in a shell command. The oracle keeps the sign-in of `agy` as a model account of the provider `antigravity`, and gives it to the codespaces of the presets that select it.
+
+1. Sign in with `agy` on a Linux machine without a desktop session, for example in a codespace: `agy login --no-browser`. Without a D-Bus session, `agy` keeps the sign-in in a file instead of the keyring.
+2. Copy the sign-in file: `~/.gemini/antigravity-cli/antigravity-oauth-token-unified`, or `~/.gemini/antigravity-cli/antigravity-oauth-token` if the first file does not exist.
+3. On the **Models** page, add an account with the method **antigravity: agy credential**, and paste the file. The oracle checks that the file has a refresh token, and shows the email of the account.
+4. Select the account in the preset:
+
+   ```yaml
+   llm:
+     accounts:
+       antigravity: google
+   ```
+
+The agent of the codespace writes the credential to `~/.gemini/antigravity-cli/antigravity-oauth-token` with mode 0600. Install `agy` in the codespace yourself, for example in the startup script.
+
+Unlike the other accounts, the codespace gets the refresh token. `agy` asks Google for tokens of several scopes with the refresh token, so a short-lived access token alone does not work: `agy` then asks to sign in again when the token expires, and `agy login --status` and the shared `agy` server refuse it. Each codespace refreshes its own access tokens, and `agy` writes them back to its file. Google keeps the same refresh token on a refresh, so many codespaces can use one refresh token at the same time, and the oracle does not refresh anything.
+
+The agent writes the file again only when the credential on the oracle changes, or when `agy` has no sign-in, for example after `agy logout`. When the preset no longer selects an account, the agent deletes the files that it wrote. A sign-in that you make yourself in a codespace without an account in the preset stays.
+
+- The refresh token gives access to the Google account with the scope `cloud-platform` until you revoke it. Every process in the codespace, and the model, can read it. Use a Google account that you can give to the codespaces, and sign in only for Loom, so that the sign-in on your own computer stays apart.
+- To revoke the credential, remove the access of Antigravity in the security settings of the Google account. This also signs out `agy` on your other computers. Then sign in again and replace the credential on the **Models** page.
+- The [terms of Antigravity](https://antigravity.google/terms) allow calling the unmodified `agy` from another tool, also in headless mode. They do not allow the use of its OAuth tokens outside `agy`, or the sharing of one account among several people. Loom only stores and copies the file, and only `agy` uses the tokens. Give an account only to the codespaces of its owner.
 
 ### Git in a codespace
 
@@ -407,7 +435,7 @@ Commands of devices:
 | `start_model_login` | `account`, `provider`, `method` (`browser` with optional `redirect_uri`, or `device_code`) | `login`, `account`, `provider`, `prompt` |
 | `complete_model_login` | `login`, `input` (`redirect` with `url`, or `code` with `code`) | `account` |
 | `cancel_model_login` | `login` | |
-| `set_model_api_key` | `account`, `provider`, `api_key` | `account` |
+| `set_model_api_key` | `account`, `provider`, `api_key`. For `antigravity`, `api_key` is the sign-in file of `agy`. | `account` |
 | `delete_model_account` | `name` | |
 | `list_models` | `preset` | `models`, `default_model`, `errors` |
 | `list_secrets` | | `secrets` |
@@ -494,7 +522,7 @@ Commands of codespace agents:
 | `codespace_ready` | | |
 | `codespace_failed` | `error` | |
 | `git_credential` | `url` | `token` with `username`, `password`, and `expires_at`, or no token |
-| `model_credentials` | | `sections` (the credential of each provider, without refresh tokens), `accounts`, `valid_secs`, `errors` |
+| `model_credentials` | | `sections` (the credential of each provider, without refresh tokens except the sign-in file of `antigravity`), `accounts`, `valid_secs`, `errors` |
 | `codespace_notes` | `directory`, `text`, optional `base` | `saved` and `revision`. With `base`, the oracle refuses the notes if their revision is not `base`. |
 | `codespace_latest_notes` | `directory` | `text` and `revision` of the notes of the directory |
 | `codespace_notes_done` | | The oracle stops waiting for the notes of the codespace. |

@@ -951,14 +951,27 @@ async fn a_codespace_starts_its_first_turn_with_the_model_account_of_its_preset(
     assert_eq!(work.email.as_deref(), Some("work@example.com"));
     assert_eq!(work.organization.as_deref(), Some("org-work"));
     sign_in(device, "personal", "personal-code").await;
+    let agy_credential = json!({
+        "token": {"access_token": "ya29.agy", "refresh_token": "agy-refresh"},
+        "auth_method": "consumer",
+    });
+    device
+        .set_model_api_key("google", "antigravity", &agy_credential.to_string())
+        .await
+        .unwrap();
     device.set_secret("npm-work", "npm-token-1").await.unwrap();
     device
         .set_secret("kube", "users:\n- user:\n    token: kube-token-1\n")
         .await
         .unwrap();
     let preset = |account: &str| {
+        let agy = if account == "work" {
+            "    antigravity: google\n"
+        } else {
+            ""
+        };
         format!(
-            "llm:\n  default_model: anthropic/claude-test\n  accounts:\n    anthropic: {account}\n  providers:\n    anthropic:\n      base_url: {}\n",
+            "llm:\n  default_model: anthropic/claude-test\n  accounts:\n    anthropic: {account}\n{agy}  providers:\n    anthropic:\n      base_url: {}\n",
             llm.uri()
         )
     };
@@ -1072,6 +1085,17 @@ async fn a_codespace_starts_its_first_turn_with_the_model_account_of_its_preset(
         std::os::unix::fs::PermissionsExt::mode(&mode) & 0o777,
         0o600
     );
+    let agy_token = home.join(".gemini/antigravity-cli/antigravity-oauth-token");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&std::fs::read(&agy_token).unwrap()).unwrap(),
+        agy_credential
+    );
+    assert_eq!(
+        std::os::unix::fs::PermissionsExt::mode(
+            &std::fs::metadata(&agy_token).unwrap().permissions()
+        ) & 0o777,
+        0o600
+    );
 
     let agent = connect_agent(url, &ready, laptop).await.unwrap();
     let sessions = agent.list_sessions().await.unwrap();
@@ -1162,6 +1186,11 @@ async fn a_codespace_starts_its_first_turn_with_the_model_account_of_its_preset(
             .is_some_and(|label| label.starts_with("personal"))
             .then_some(())
     })
+    .await;
+    wait_for(
+        "the agent did not take back the Antigravity credential",
+        async || (!agy_token.exists()).then_some(()),
+    )
     .await;
     agent
         .send_text(&sessions[0].id, "Again with personal")

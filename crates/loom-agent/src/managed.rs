@@ -23,6 +23,7 @@ use crate::codespace_agent::{
     OracleArchive, OracleCredentials, PresetPaths, SECRET_FILES_LIST, SECRETS_FILE, first_wait,
     report_activity, report_sessions, start_first_message, write_preset,
 };
+use crate::codespace_antigravity::AntigravityFiles;
 use crate::codespace_git::{GitPaths, apply, serve_credentials};
 use crate::codespace_notes::{OracleNotes, local_directory, save_for_oracle};
 use crate::codespace_repos::{CodespaceRepositories, repository_paths};
@@ -488,7 +489,10 @@ pub async fn serve_managed(options: ManagedOptions) -> anyhow::Result<i32> {
     };
     let loader: loom_agent_core::ConfigLoader =
         Arc::new(move |path: &Path, dirs: &Dirs| managed_config(path, dirs, &settings));
-    let credentials = OracleCredentials::new(client_watch.clone());
+    let credentials = OracleCredentials::new(
+        client_watch.clone(),
+        Some(AntigravityFiles::new(&dirs.home, &data_dir)),
+    );
     let archive = OracleArchive::new(client_watch.clone());
     let fetched = credentials.fetch().await;
     if let Err(err) = &fetched {

@@ -12,7 +12,7 @@ use loom_agent_core::tasks::TaskList;
 use loom_agent_core::{Agent, AgentNotice, SessionArchive};
 use loom_client::OracleClient;
 use loom_client::oracle_proto::{
-    ArchivedSession, CodespaceMetrics, PresetBundle, Secret, SessionSummary,
+    ANTIGRAVITY_PROVIDER, ArchivedSession, CodespaceMetrics, PresetBundle, Secret, SessionSummary,
 };
 use loom_llm::{CredentialLock, CredentialSource, Credentials, LlmError};
 use loom_proto::{
@@ -20,6 +20,8 @@ use loom_proto::{
     SessionInfo, SessionState,
 };
 use tokio::sync::{Notify, broadcast, watch};
+
+use crate::codespace_antigravity::AntigravityFiles;
 
 pub const SECRETS_FILE: &str = "secrets.env";
 pub const SECRET_FILES_LIST: &str = "secret-files";
@@ -39,7 +41,7 @@ pub struct PresetPaths {
     pub home: PathBuf,
 }
 
-fn write_private(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("cannot make {}", parent.display()))?;
@@ -66,7 +68,7 @@ fn write_if_changed(path: &Path, text: &str) -> anyhow::Result<()> {
     write_private(path, text.as_bytes())
 }
 
-fn remove_file(path: &Path) -> anyhow::Result<()> {
+pub(crate) fn remove_file(path: &Path) -> anyhow::Result<()> {
     match std::fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -199,6 +201,7 @@ pub struct OracleCredentials {
     clients: watch::Receiver<OracleClient>,
     state: Mutex<Lent>,
     fetching: tokio::sync::Mutex<()>,
+    antigravity: Option<AntigravityFiles>,
 }
 
 struct Snapshot(Credentials);
@@ -218,16 +221,36 @@ const READ_ONLY: &str =
     "the oracle keeps the model accounts of this codespace; sign in or out at the oracle";
 
 impl OracleCredentials {
-    pub fn new(clients: watch::Receiver<OracleClient>) -> Arc<Self> {
+    pub fn new(
+        clients: watch::Receiver<OracleClient>,
+        antigravity: Option<AntigravityFiles>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             clients,
             state: Mutex::new(Lent::default()),
             fetching: tokio::sync::Mutex::new(()),
+            antigravity,
         })
     }
 
     fn lock_state(&self) -> std::sync::MutexGuard<'_, Lent> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn give_antigravity(&self, credential: Option<&serde_json::Value>, assigned: bool) {
+        let Some(files) = &self.antigravity else {
+            return;
+        };
+        if assigned && credential.is_none() {
+            return;
+        }
+        match files.apply(credential) {
+            Ok(true) => tracing::info!("updated the sign-in of the Antigravity CLI"),
+            Ok(false) => {}
+            Err(err) => {
+                tracing::warn!(error = %format!("{err:#}"), "cannot write the sign-in of the Antigravity CLI")
+            }
+        }
     }
 
     pub async fn fetch(&self) -> anyhow::Result<Option<u64>> {
@@ -240,8 +263,13 @@ impl OracleCredentials {
         for error in &lent.errors {
             tracing::warn!(%error, "the oracle cannot lend a model credential");
         }
+        let mut sections = lent.sections;
+        self.give_antigravity(
+            sections.remove(ANTIGRAVITY_PROVIDER).as_ref(),
+            lent.accounts.contains_key(ANTIGRAVITY_PROVIDER),
+        );
         let mut credentials = Credentials::default();
-        for (provider, section) in lent.sections {
+        for (provider, section) in sections {
             credentials.set_section(&provider, Some(section));
         }
         *self.lock_state() = Lent {

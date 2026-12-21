@@ -899,6 +899,25 @@ async fn model_accounts_secrets_and_presets_reach_the_codespace() {
         .set_model_api_key("mine", "my-llm", "sk-mine")
         .await
         .unwrap();
+    let agy_credential = json!({
+        "token": {"access_token": "ya29.a", "refresh_token": "agy-refresh"},
+        "auth_method": "consumer",
+        "id_token_email": "me@example.com",
+    });
+    let err = laptop
+        .set_model_api_key(
+            "agy",
+            "antigravity",
+            r#"{"token":{"access_token":"ya29.a"}}"#,
+        )
+        .await
+        .unwrap_err();
+    assert!(message(err).contains("no refresh token"));
+    let agy = laptop
+        .set_model_api_key("agy", "antigravity", &agy_credential.to_string())
+        .await
+        .unwrap();
+    assert_eq!(agy.email.as_deref(), Some("me@example.com"));
     let err = laptop
         .set_model_api_key("key", "anthropic", "sk-other")
         .await
@@ -990,7 +1009,7 @@ async fn model_accounts_secrets_and_presets_reach_the_codespace() {
         ErrorCode::BadRequest
     );
 
-    let yaml = "llm:\n  default_model: openai/gpt-test\n  accounts:\n    openai: key\n    my-llm: mine\n  providers:\n    my-llm:\n      type: openai-compatible\n      base_url: http://127.0.0.1:1\n";
+    let yaml = "llm:\n  default_model: openai/gpt-test\n  accounts:\n    openai: key\n    my-llm: mine\n    antigravity: agy\n  providers:\n    my-llm:\n      type: openai-compatible\n      base_url: http://127.0.0.1:1\n";
     let skill_file = SkillFile {
         path: "SKILL.md".into(),
         content: "---\nname: review\ndescription: Review.\n---\n".into(),
@@ -1150,6 +1169,7 @@ async fn model_accounts_secrets_and_presets_reach_the_codespace() {
     assert!(lent.errors.is_empty(), "{:?}", lent.errors);
     assert_eq!(lent.sections["openai"]["api_key"], "sk-test");
     assert_eq!(lent.sections["my-llm"], json!({"api_key": "sk-mine"}));
+    assert_eq!(lent.sections["antigravity"], agy_credential);
     assert_eq!(lent.accounts["openai"], "key");
     assert_eq!(lent.valid_secs, None);
     assert_eq!(

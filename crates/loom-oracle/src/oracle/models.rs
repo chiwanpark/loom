@@ -4,14 +4,17 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use loom_llm::{
     AccountInfo, Auth, CredentialLock, CredentialSource, CredentialStore, Credentials, HttpClient,
     LlmError, LoginInput, LoginMethod, LoginPrompt, ProviderId, ProviderSet, known_providers,
     limit_to_accounts,
 };
 use loom_oracle_proto::{
-    AccountKind, ErrorCode, Event, ModelAccount, ModelCredentials, ModelEntry, ModelLogin,
-    ModelLoginInput, ModelLoginMethod, ModelLoginPrompt, Models, OracleError, Secret, valid_name,
+    ANTIGRAVITY_PROVIDER, AccountKind, ErrorCode, Event, MAX_SECRET, ModelAccount,
+    ModelCredentials, ModelEntry, ModelLogin, ModelLoginInput, ModelLoginMethod, ModelLoginPrompt,
+    Models, OracleError, Secret, valid_name,
 };
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -226,6 +229,44 @@ fn valid_provider(provider: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_'))
 }
 
+fn jwt_email(token: &str) -> Option<String> {
+    let payload = token.split('.').nth(1)?;
+    let bytes = URL_SAFE_NO_PAD.decode(payload.trim_end_matches('=')).ok()?;
+    let claims: Value = serde_json::from_slice(&bytes).ok()?;
+    claims.get("email")?.as_str().map(str::to_owned)
+}
+
+fn antigravity_credential(text: &str) -> Result<(Credentials, Option<String>), OracleError> {
+    let not_a_credential = || {
+        bad_request(
+            "an Antigravity credential is the JSON of the sign-in file of agy, ~/.gemini/antigravity-cli/antigravity-oauth-token",
+        )
+    };
+    if text.len() > MAX_SECRET {
+        return Err(not_a_credential());
+    }
+    let document: Value = serde_json::from_str(text).map_err(|_| not_a_credential())?;
+    let refresh = document
+        .pointer("/token/refresh_token")
+        .and_then(Value::as_str);
+    if refresh.is_none_or(str::is_empty) {
+        return Err(bad_request(
+            "the Antigravity credential has no refresh token, so agy cannot refresh it; sign in with agy again and give its new credential",
+        ));
+    }
+    let email = (document.get("id_token_email").and_then(Value::as_str))
+        .map(str::to_owned)
+        .or_else(|| {
+            document
+                .get("id_token")
+                .and_then(Value::as_str)
+                .and_then(jwt_email)
+        });
+    let mut stored = Credentials::default();
+    stored.set_section(ANTIGRAVITY_PROVIDER, Some(document));
+    Ok((stored, email))
+}
+
 impl Oracle {
     pub fn set_model_auth_base_url(&self, provider: &str, url: &str) {
         self.models
@@ -310,6 +351,11 @@ impl Oracle {
         by: Option<u64>,
     ) -> Result<ModelLogin, OracleError> {
         self.check_account_name(account, provider)?;
+        if provider == ANTIGRAVITY_PROVIDER {
+            return Err(bad_request(
+                "the oracle cannot sign in to antigravity; sign in with agy and give its credential",
+            ));
+        }
         if !is_builtin(provider) {
             return Err(bad_request(format!(
                 "{provider} has no sign-in; give an API key"
@@ -482,6 +528,42 @@ impl Oracle {
     ) -> Result<ModelAccount, OracleError> {
         self.check_account_name(account, provider)?;
         let key = api_key.expose().trim();
+        let (stored, email) = if provider == ANTIGRAVITY_PROVIDER {
+            antigravity_credential(key)?
+        } else {
+            (self.api_key_credentials(provider, key).await?, None)
+        };
+        let bytes = loom_crypto::Zeroizing::new(
+            serde_json::to_vec(&stored).map_err(|e| bad_request(e.to_string()))?,
+        );
+        let row = self.store.put_model_account(&NewModelAccount {
+            name: account,
+            provider,
+            kind: AccountKind::ApiKey,
+            credentials: &bytes,
+            email: email.as_deref(),
+            organization: None,
+            account_id: None,
+        })?;
+        let what = if provider == ANTIGRAVITY_PROVIDER {
+            "an agy credential"
+        } else {
+            "an API key"
+        };
+        self.audit(
+            by,
+            "model_account_set",
+            &format!("model account {account} of {provider} with {what}"),
+        );
+        self.account_changed(&row);
+        self.model_account(&row)
+    }
+
+    async fn api_key_credentials(
+        &self,
+        provider: &str,
+        key: &str,
+    ) -> Result<Credentials, OracleError> {
         if key.is_empty() || key.len() > MAX_API_KEY || key.chars().any(char::is_control) {
             return Err(bad_request(format!(
                 "an API key is one line of 1 to {MAX_API_KEY} bytes"
@@ -502,25 +584,7 @@ impl Oracle {
         } else {
             stored.set_section(provider, Some(json!({"api_key": key})));
         }
-        let bytes = loom_crypto::Zeroizing::new(
-            serde_json::to_vec(&stored).map_err(|e| bad_request(e.to_string()))?,
-        );
-        let row = self.store.put_model_account(&NewModelAccount {
-            name: account,
-            provider,
-            kind: AccountKind::ApiKey,
-            credentials: &bytes,
-            email: None,
-            organization: None,
-            account_id: None,
-        })?;
-        self.audit(
-            by,
-            "model_account_set",
-            &format!("model account {account} of {provider} with an API key"),
-        );
-        self.account_changed(&row);
-        self.model_account(&row)
+        Ok(stored)
     }
 
     pub fn delete_model_account(&self, name: &str, by: Option<u64>) -> Result<(), OracleError> {
@@ -689,6 +753,41 @@ mod tests {
         assert!(!valid_provider(""));
         assert!(is_builtin("openai-codex"));
         assert!(!is_builtin("my-llm"));
+    }
+
+    #[test]
+    fn an_antigravity_credential_needs_a_refresh_token() {
+        let claims = URL_SAFE_NO_PAD.encode(r#"{"email":"me@example.com","sub":"1"}"#);
+        let text = json!({
+            "token": {
+                "access_token": "ya29.a",
+                "token_type": "Bearer",
+                "refresh_token": "refresh-1",
+                "expiry": "2026-12-21T06:00:00Z",
+            },
+            "auth_method": "consumer",
+            "id_token": format!("e30.{claims}.c2ln"),
+        })
+        .to_string();
+        let (stored, email) = antigravity_credential(&text).unwrap();
+        assert_eq!(email.as_deref(), Some("me@example.com"));
+        assert_eq!(
+            stored.section(ANTIGRAVITY_PROVIDER).unwrap()["token"]["refresh_token"],
+            "refresh-1"
+        );
+
+        let unified = r#"{"token":{"refresh_token":"refresh-1"},"unified":true,"id_token_email":"you@example.com"}"#;
+        let (_, email) = antigravity_credential(unified).unwrap();
+        assert_eq!(email.as_deref(), Some("you@example.com"));
+
+        for text in [
+            "sk-not-json",
+            r#"{"token":{"access_token":"ya29.a"}}"#,
+            r#"{"token":{"refresh_token":""}}"#,
+        ] {
+            let err = antigravity_credential(text).unwrap_err();
+            assert_eq!(err.code, ErrorCode::BadRequest, "{text}");
+        }
     }
 
     #[tokio::test]
