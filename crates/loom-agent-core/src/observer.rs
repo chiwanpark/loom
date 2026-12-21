@@ -2,8 +2,43 @@
 //! OpenTelemetry.
 
 use std::sync::Arc;
+use std::time::Duration;
 
-use loom_proto::{SessionEvent, SessionId};
+use loom_llm::TraceData;
+use loom_proto::{SessionEvent, SessionId, Usage};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RequestSource {
+    Main,
+    Compact,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RequestStatus {
+    Completed,
+    Cancelled,
+    Failed {
+        error: String,
+        status_code: Option<u16>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RequestReport {
+    pub model: String,
+    pub source: RequestSource,
+    pub status: RequestStatus,
+    pub usage: Usage,
+    pub duration: Duration,
+    pub first_chunk: Option<Duration>,
+    pub trace: TraceData,
+}
+
+impl RequestReport {
+    pub fn responded(&self) -> bool {
+        self.first_chunk.is_some()
+    }
+}
 
 /// Receives the events of every session of an agent.
 ///
@@ -18,6 +53,8 @@ pub trait SessionObserver: Send + Sync {
     /// An event of a live session, in order. Events replayed from storage are
     /// not reported.
     fn event(&self, session: &SessionId, event: &SessionEvent);
+
+    fn request(&self, _session: &SessionId, _report: &RequestReport) {}
 
     fn seen(&self, _session: &SessionId) {}
 }
@@ -35,6 +72,12 @@ impl SessionObserver for Observers {
     fn event(&self, session: &SessionId, event: &SessionEvent) {
         for observer in &self.0 {
             observer.event(session, event);
+        }
+    }
+
+    fn request(&self, session: &SessionId, report: &RequestReport) {
+        for observer in &self.0 {
+            observer.request(session, report);
         }
     }
 

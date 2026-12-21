@@ -12,9 +12,9 @@ use super::{ID, Settings, access_token, replace_token, request, stream};
 use crate::error::{LlmError, Result};
 use crate::kind::Shared;
 use crate::provider::{ChunkStream, LlmProvider, ProviderId};
-use crate::responses::http::{api_error, send_with_retry};
+use crate::responses::http::{api_error, send_request, send_with_retry};
 use crate::types::{
-    CompletionChunk, CompletionRequest, ModelCapabilities, ModelInfo, ReasoningEffort,
+    CompletionChunk, CompletionRequest, ModelCapabilities, ModelInfo, ReasoningEffort, RequestTrace,
 };
 use crate::usage::{USAGE_TIMEOUT, UsageLimits, parse_anthropic};
 
@@ -87,18 +87,22 @@ impl AnthropicProvider {
         body: &Value,
         token: &str,
         mode: &Mode,
+        trace: &RequestTrace,
     ) -> Result<reqwest::Response> {
         let betas = if mode.threaded() {
             format!("{BETAS},{}", threads::BETA)
         } else {
             BETAS.to_owned()
         };
-        send_with_retry(ID.as_str(), self.shared.retry, || {
+        send_request(ID.as_str(), self.shared.retry, trace, body, || {
+            let client_request_id = uuid::Uuid::new_v4().to_string();
+            trace.update(|data| data.client_request_id = Some(client_request_id.clone()));
             self.headers(
                 self.shared.http.post(format!("{}/messages", self.base)),
                 token,
             )
             .header("anthropic-beta", &betas)
+            .header("x-client-request-id", client_request_id)
             .header("accept", "text/event-stream")
             .json(body)
         })
@@ -226,7 +230,10 @@ impl LlmProvider for AnthropicProvider {
         let mut replaced_token = false;
         let response = loop {
             let body = mode.body(&full, first_text, &version.to_string());
-            let mut error = match self.send_messages(&body, &token, &mode).await {
+            let mut error = match self
+                .send_messages(&body, &token, &mode, &request.trace)
+                .await
+            {
                 Ok(response) => break response,
                 Err(error) => error,
             };
@@ -268,7 +275,8 @@ impl LlmProvider for AnthropicProvider {
             }
         };
         let tools = request.tools.iter().map(|t| t.name.clone()).collect();
-        let stream = stream::chunk_stream(ID, &request.model, tools, response);
+        let stream =
+            stream::chunk_stream(ID, &request.model, tools, response, request.trace.clone());
         if mode.threaded()
             && let Some((threads, id)) = session
             && let Some(prefix) = Prefix::for_request(&token, &full)

@@ -23,6 +23,8 @@ pub const MODEL_REF: &str = "scripted/test-model";
 pub enum Script {
     Reply(AssistantMessage),
     Fail(String),
+    Status(u16),
+    Break(String),
     Hang,
     /// Replies once the gate is opened with `notify_one`.
     Gated(Arc<tokio::sync::Notify>, Box<Script>),
@@ -125,6 +127,11 @@ impl LlmProvider for ScriptedProvider {
     }
 
     async fn stream(&self, request: CompletionRequest) -> loom_llm::Result<ChunkStream> {
+        let number = self.requests.lock().unwrap().len() + 1;
+        request.trace.update(|data| {
+            data.attempts = 1;
+            data.request_id = Some(format!("req_{number}"));
+        });
         self.requests.lock().unwrap().push(request);
         let mut script = self
             .scripts
@@ -145,6 +152,34 @@ impl LlmProvider for ScriptedProvider {
                     message,
                 });
             }
+            Script::Status(status) => {
+                return Err(LlmError::Api {
+                    provider: PROVIDER.into(),
+                    status,
+                    code: None,
+                    message: "overloaded".into(),
+                    retry_after: None,
+                });
+            }
+            Script::Break(message) => futures::stream::iter([
+                Ok(CompletionChunk::Start { response_id: None }),
+                Ok(CompletionChunk::Usage(Usage {
+                    input: 7,
+                    output: 1,
+                    total: 8,
+                    ..Usage::default()
+                })),
+                Ok(CompletionChunk::TextDelta {
+                    index: 0,
+                    delta: "abcdefgh".into(),
+                }),
+                Err(LlmError::Stream {
+                    provider: PROVIDER.into(),
+                    code: None,
+                    message,
+                }),
+            ])
+            .boxed(),
             Script::Hang => futures::stream::pending().boxed(),
             Script::Reply(message) => {
                 let mut chunks = vec![Ok(CompletionChunk::Start { response_id: None })];

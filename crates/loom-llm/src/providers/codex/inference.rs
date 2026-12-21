@@ -9,7 +9,7 @@ use super::{ID, Settings, access_token};
 use crate::error::{LlmError, Result};
 use crate::kind::Shared;
 use crate::provider::{ChunkStream, LlmProvider, ProviderId};
-use crate::responses::http::{api_error, chunk_stream, send_with_retry};
+use crate::responses::http::{api_error, chunk_stream, send_request};
 use crate::responses::models::listed_models;
 use crate::responses::{Flavor, build_body};
 use crate::store::now_unix;
@@ -82,6 +82,7 @@ impl LlmProvider for CodexProvider {
         let provider = id.as_str();
         let (token, account_id) = access_token(&self.shared).await?;
         let body = build_body(provider, Flavor::Codex, &request);
+        request.trace.record_effort(&body);
         if let Some(session) = &request.session_id
             && self.websockets.enabled()
         {
@@ -95,7 +96,7 @@ impl LlmProvider for CodexProvider {
                 Err(reason) => tracing::debug!(provider, %reason, "sending the response over HTTP"),
             }
         }
-        let response = send_with_retry(provider, self.shared.retry, || {
+        let response = send_request(provider, self.shared.retry, &request.trace, &body, || {
             let mut builder = self
                 .shared
                 .http

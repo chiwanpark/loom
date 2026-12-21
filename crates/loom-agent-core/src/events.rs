@@ -6,7 +6,7 @@ use loom_proto::{
     SessionState, UsageSoFar,
 };
 
-use crate::observer::SessionObserver;
+use crate::observer::{RequestReport, SessionObserver};
 use crate::store::EventStore;
 use tokio::sync::broadcast;
 
@@ -145,6 +145,12 @@ impl EventHub {
     pub fn seen(&self) {
         if let Some((session, observer)) = self.observer.get() {
             observer.seen(session);
+        }
+    }
+
+    pub(crate) fn report_request(&self, report: &RequestReport) {
+        if let Some((session, observer)) = self.observer.get() {
+            observer.request(session, report);
         }
     }
 

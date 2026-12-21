@@ -607,7 +607,7 @@ pub enum LogLevel {
 /// Unset connection settings fall back to the standard `OTEL_EXPORTER_OTLP_*`
 /// environment variables, and `OTEL_RESOURCE_ATTRIBUTES` is honoured. Changes
 /// take effect when the agent restarts.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct TelemetryConfig {
     pub enabled: bool,
@@ -657,6 +657,17 @@ pub struct TelemetryConfig {
     pub log_tool_details: bool,
     /// The longest text attribute, in characters, before it is truncated.
     pub content_max_length: usize,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub model_costs: BTreeMap<String, ModelCost>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ModelCost {
+    pub input: f64,
+    pub output: f64,
+    pub cache_write: f64,
+    pub cache_read: f64,
 }
 
 impl Default for TelemetryConfig {
@@ -682,6 +693,7 @@ impl Default for TelemetryConfig {
             log_assistant_responses: false,
             log_tool_details: false,
             content_max_length: 61_440,
+            model_costs: BTreeMap::new(),
         }
     }
 }
@@ -725,6 +737,27 @@ impl TelemetryConfig {
                 return Err(invalid(
                     field,
                     "must not be empty; leave it out to use the sign-in".into(),
+                ));
+            }
+        }
+        for (model, cost) in &self.model_costs {
+            let field = format!("telemetry.model_costs.{model}");
+            if !model
+                .split_once('/')
+                .is_some_and(|(provider, name)| !provider.is_empty() && !name.is_empty())
+            {
+                return Err(invalid(
+                    &field,
+                    "must be named provider/model, such as openai/gpt-5".into(),
+                ));
+            }
+            if [cost.input, cost.output, cost.cache_write, cost.cache_read]
+                .iter()
+                .any(|price| !(price.is_finite() && *price >= 0.0))
+            {
+                return Err(invalid(
+                    &field,
+                    "prices must be zero or more USD per million tokens".into(),
                 ));
             }
         }

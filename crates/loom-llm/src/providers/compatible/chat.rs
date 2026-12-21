@@ -541,6 +541,7 @@ mod tests {
             max_output_tokens: None,
             session_id: None,
             capabilities: Default::default(),
+            trace: Default::default(),
         };
         let body = build_body(&request);
         let messages = body["messages"].as_array().unwrap();
@@ -585,6 +586,7 @@ mod tests {
             max_output_tokens: None,
             session_id: None,
             capabilities: Default::default(),
+            trace: Default::default(),
         };
         let body = build_body(&request);
         let roles: Vec<&str> = body["messages"]

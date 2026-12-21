@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use futures::StreamExt;
 use loom_llm::{
@@ -34,7 +35,7 @@ use crate::instructions::{PromptInputs, SystemPrompt, build_system_prompt};
 use crate::metrics::Metrics;
 use crate::notes::{AgentNotes, NOTES_EDIT_TOOL, NOTES_READ_TOOL, NOTES_WRITE_TOOL, NotesBook};
 use crate::notes_cleanup::CleanupInput;
-use crate::observer::SessionObserver;
+use crate::observer::{RequestReport, RequestSource, RequestStatus, SessionObserver};
 use crate::policy::{self, SessionPolicy};
 use crate::runtime::{Runtime, RuntimeCell};
 use crate::skills::{Catalog, SKILL_TOOL};
@@ -1288,13 +1289,28 @@ async fn turn_loop(core: &Arc<Core>, cancel: &CancellationToken) -> Result<(), T
             max_output_tokens: None,
             session_id: Some(core.id.0.clone()),
             capabilities,
+            trace: Default::default(),
         };
         // Until the first output, the model counts as thinking; the stream
         // then tells reasoning from the answer.
         core.hub.set_state(SessionState::Thinking);
-        let message = tokio::select! {
-            result = stream_response(core, provider.as_ref(), request) => result?,
-            _ = cancel.cancelled() => return Err(TurnError::Interrupted),
+        let mut meter = RequestMeter::new(&model, RequestSource::Main, &request);
+        let result = tokio::select! {
+            result = stream_response(core, provider.as_ref(), request, &mut meter) => Some(result),
+            _ = cancel.cancelled() => None,
+        };
+        let message = match result {
+            Some(Ok(message)) => message,
+            Some(Err(err)) => {
+                if let TurnError::Failed(error) = &err {
+                    meter.failed(core, error.clone());
+                }
+                return Err(err);
+            }
+            None => {
+                meter.cancelled(core);
+                return Err(TurnError::Interrupted);
+            }
         };
         core.emit(SessionEvent::AssistantMessage {
             text: message.text(),
@@ -1304,6 +1320,7 @@ async fn turn_loop(core: &Arc<Core>, cancel: &CancellationToken) -> Result<(), T
         core.emit(SessionEvent::Usage {
             usage: convert::usage(&message.usage),
         });
+        meter.completed(core, &message.usage);
         let cut_off = message.stop_reason == StopReason::Length;
         let calls: Vec<LlmToolCall> = message.tool_calls().cloned().collect();
         {
@@ -1456,13 +1473,22 @@ async fn compact(
             core.hub.set_state(SessionState::Responding);
             let mut request = compaction::summary_request(&model.model, &history[..split], focus);
             request.capabilities = capabilities.clone();
+            let mut meter = RequestMeter::new(model, RequestSource::Compact, &request);
             let summary = tokio::select! {
-                result = async {
-                    let stream = provider.stream(request).await?;
-                    loom_llm::collect(stream).await
-                } => result,
-                _ = cancel.cancelled() => return Err(TurnError::Interrupted),
+                result = collect_metered(provider, request, &mut meter) => Some(result),
+                _ = cancel.cancelled() => None,
             };
+            let Some(summary) = summary else {
+                meter.cancelled(core);
+                return Err(TurnError::Interrupted);
+            };
+            match &summary {
+                Ok(message) => meter.completed(core, &message.usage),
+                Err(err) => {
+                    meter.note_error(err);
+                    meter.failed(core, err.to_string());
+                }
+            }
             match summary {
                 Ok(message) if !message.text().trim().is_empty() => {
                     {
@@ -1496,17 +1522,127 @@ async fn compact(
     }
 }
 
+struct RequestMeter {
+    model: String,
+    source: RequestSource,
+    trace: loom_llm::RequestTrace,
+    started: Instant,
+    first_chunk: Option<Duration>,
+    usage: Option<loom_llm::Usage>,
+    output_chars: u64,
+    status_code: Option<u16>,
+}
+
+impl RequestMeter {
+    fn new(model: &ModelRef, source: RequestSource, request: &CompletionRequest) -> Self {
+        Self {
+            model: model.to_string(),
+            source,
+            trace: request.trace.clone(),
+            started: Instant::now(),
+            first_chunk: None,
+            usage: None,
+            output_chars: 0,
+            status_code: None,
+        }
+    }
+
+    fn chunk(&mut self, chunk: &CompletionChunk) {
+        if self.first_chunk.is_none() {
+            self.first_chunk = Some(self.started.elapsed());
+        }
+        match chunk {
+            CompletionChunk::Usage(usage) => self.usage = Some(*usage),
+            CompletionChunk::TextDelta { delta, .. }
+            | CompletionChunk::ReasoningDelta { delta, .. }
+            | CompletionChunk::ToolCallDelta { delta, .. } => {
+                self.output_chars += delta.chars().count() as u64;
+            }
+            _ => {}
+        }
+    }
+
+    fn note_error(&mut self, error: &loom_llm::LlmError) {
+        if let loom_llm::LlmError::Api { status, .. } = error {
+            self.status_code = Some(*status);
+        }
+    }
+
+    fn completed(&self, core: &Core, usage: &loom_llm::Usage) {
+        self.report(core, RequestStatus::Completed, Some(usage));
+    }
+
+    fn cancelled(&self, core: &Core) {
+        self.report(core, RequestStatus::Cancelled, None);
+    }
+
+    fn failed(&self, core: &Core, error: String) {
+        self.report(
+            core,
+            RequestStatus::Failed {
+                error,
+                status_code: self.status_code,
+            },
+            None,
+        );
+    }
+
+    fn report(&self, core: &Core, status: RequestStatus, usage: Option<&loom_llm::Usage>) {
+        let usage = match usage {
+            Some(usage) => convert::usage(usage),
+            None => {
+                let mut usage = convert::usage(&self.usage.unwrap_or_default());
+                usage.output = usage.output.max(self.output_chars.div_ceil(4));
+                usage.total = usage.context_tokens();
+                usage
+            }
+        };
+        core.hub.report_request(&RequestReport {
+            model: self.model.clone(),
+            source: self.source,
+            status,
+            usage,
+            duration: self.started.elapsed(),
+            first_chunk: self.first_chunk,
+            trace: self.trace.get(),
+        });
+    }
+}
+
+async fn collect_metered(
+    provider: &dyn loom_llm::LlmProvider,
+    request: CompletionRequest,
+    meter: &mut RequestMeter,
+) -> loom_llm::Result<AssistantMessage> {
+    let mut stream = provider.stream(request).await?;
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk?;
+        meter.chunk(&chunk);
+        if let CompletionChunk::Done(message) = chunk {
+            return Ok(message);
+        }
+    }
+    loom_llm::collect(stream).await
+}
+
 async fn stream_response(
     core: &Core,
     provider: &dyn loom_llm::LlmProvider,
     request: CompletionRequest,
+    meter: &mut RequestMeter,
 ) -> Result<AssistantMessage, TurnError> {
-    let mut stream = provider
-        .stream(request)
-        .await
-        .map_err(|e| TurnError::Failed(e.to_string()))?;
+    let failed = |error: loom_llm::LlmError, meter: &mut RequestMeter| {
+        meter.note_error(&error);
+        TurnError::Failed(error.to_string())
+    };
+    let mut stream = match provider.stream(request).await {
+        Ok(stream) => stream,
+        Err(error) => return Err(failed(error, meter)),
+    };
     while let Some(chunk) = stream.next().await {
-        match chunk.map_err(|e| TurnError::Failed(e.to_string()))? {
+        let chunk = chunk.map_err(|error| failed(error, meter))?;
+        meter.chunk(&chunk);
+        match chunk {
             CompletionChunk::ReasoningStart { .. } => core.hub.set_state(SessionState::Thinking),
             CompletionChunk::TextDelta { delta, .. } => {
                 core.hub.set_state(SessionState::Responding);

@@ -590,7 +590,9 @@ mod tests {
         let config = parse(
             "telemetry:\n  enabled: true\n  protocol: grpc\n  endpoint: http://collector:4317\n  \
              headers:\n    authorization: Bearer x\n  metrics_interval: 10s\n  \
-             temporality: delta\n  prefix: claude_code\n",
+             temporality: delta\n  prefix: claude_code\n  model_costs:\n    \
+             openai/gpt-5:\n      input: 1.25\n      output: 10\n      cache_write: 0\n      \
+             cache_read: 0.125\n",
         )
         .unwrap();
         let telemetry = config.telemetry;
@@ -609,7 +611,17 @@ mod tests {
         assert_eq!(telemetry.temporality, crate::Temporality::Delta);
         assert_eq!(telemetry.prefix, "claude_code");
         assert!(!telemetry.log_user_prompts);
+        assert_eq!(
+            telemetry.model_costs["openai/gpt-5"],
+            crate::ModelCost {
+                input: 1.25,
+                output: 10.0,
+                cache_write: 0.0,
+                cache_read: 0.125,
+            }
+        );
         assert!(parse("telemetry:\n  protocol: http\n").is_err());
+        assert!(parse("telemetry:\n  model_costs:\n    openai/gpt-5:\n      input: 1\n").is_err());
     }
 
     #[test]
@@ -657,6 +669,14 @@ mod tests {
                 "telemetry.metrics_interval",
             ),
             ("telemetry:\n  prefix: \"\"\n", "telemetry.prefix"),
+            (
+                "telemetry:\n  model_costs:\n    gpt-5: {input: 1, output: 1, cache_write: 1, cache_read: 1}\n",
+                "telemetry.model_costs.gpt-5",
+            ),
+            (
+                "telemetry:\n  model_costs:\n    openai/gpt-5: {input: -1, output: 1, cache_write: 1, cache_read: 1}\n",
+                "telemetry.model_costs.openai/gpt-5",
+            ),
             (
                 "environment:\n  exclude: [\" \"]\n",
                 "environment.exclude[0]",

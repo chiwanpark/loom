@@ -11,11 +11,37 @@ use crate::error::{LlmError, Result};
 use crate::provider::ChunkStream;
 use crate::retry::RetryPolicy;
 use crate::sse::{SseEvent, decode_sse};
-use crate::types::CompletionChunk;
+use crate::types::{CompletionChunk, RequestTrace};
 
 pub(crate) async fn send_with_retry<F>(
     provider: &str,
     policy: RetryPolicy,
+    build: F,
+) -> Result<reqwest::Response>
+where
+    F: FnMut() -> reqwest::RequestBuilder,
+{
+    send_traced(provider, policy, &RequestTrace::default(), build).await
+}
+
+pub(crate) async fn send_request<F>(
+    provider: &str,
+    policy: RetryPolicy,
+    trace: &RequestTrace,
+    body: &Value,
+    build: F,
+) -> Result<reqwest::Response>
+where
+    F: FnMut() -> reqwest::RequestBuilder,
+{
+    trace.record_effort(body);
+    send_traced(provider, policy, trace, build).await
+}
+
+async fn send_traced<F>(
+    provider: &str,
+    policy: RetryPolicy,
+    trace: &RequestTrace,
     mut build: F,
 ) -> Result<reqwest::Response>
 where
@@ -23,7 +49,10 @@ where
 {
     let mut attempt = 0;
     loop {
+        trace.update(|data| data.attempts += 1);
         let result = build().send().await;
+        let id = result.as_ref().ok().and_then(|r| request_id(r.headers()));
+        trace.update(|data| data.request_id = id);
         let error = match result {
             Ok(response) if response.status().is_success() => return Ok(response),
             Ok(response) => api_error(provider, response).await,
@@ -48,6 +77,13 @@ where
         tokio::time::sleep(delay).await;
         attempt += 1;
     }
+}
+
+fn request_id(headers: &HeaderMap) -> Option<String> {
+    ["request-id", "x-request-id"]
+        .iter()
+        .find_map(|name| headers.get(*name)?.to_str().ok())
+        .map(str::to_owned)
 }
 
 fn is_retryable(error: &LlmError) -> bool {

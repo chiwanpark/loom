@@ -10,7 +10,7 @@ use crate::auth::{LoginMethod, LoginMethodInfo, ProviderStatus};
 use crate::error::{LlmError, Result};
 use crate::kind::{ProviderKind, Shared, StartedLogin, check_http_url};
 use crate::provider::{ChunkStream, LlmProvider, ProviderId};
-use crate::responses::http::{api_error, chunk_stream, send_with_retry};
+use crate::responses::http::{api_error, chunk_stream, send_request};
 use crate::responses::{Flavor, build_body};
 use crate::types::{CompletionRequest, ModelCapabilities, ModelInfo};
 
@@ -263,7 +263,8 @@ impl LlmProvider for CompatibleProvider {
             Api::Responses => {
                 let body = build_body(provider, Flavor::ApiKey, &request);
                 let url = format!("{}/responses", self.base_url);
-                let response = send_with_retry(provider, self.shared.retry, || {
+                let trace = &request.trace;
+                let response = send_request(provider, self.shared.retry, trace, &body, || {
                     self.request(self.shared.http.post(&url), key.as_deref())
                         .header("accept", "text/event-stream")
                         .json(&body)
@@ -274,7 +275,8 @@ impl LlmProvider for CompatibleProvider {
             Api::Chat => {
                 let body = chat::build_body(&request);
                 let url = format!("{}/chat/completions", self.base_url);
-                let response = send_with_retry(provider, self.shared.retry, || {
+                let trace = &request.trace;
+                let response = send_request(provider, self.shared.retry, trace, &body, || {
                     self.request(self.shared.http.post(&url), key.as_deref())
                         .header("accept", "text/event-stream")
                         .json(&body)
