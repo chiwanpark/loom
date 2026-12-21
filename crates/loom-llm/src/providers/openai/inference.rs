@@ -5,7 +5,7 @@ use super::{AuthMode, ID, Settings, chatgpt_access_token, stored_api_key};
 use crate::error::{LlmError, Result};
 use crate::kind::Shared;
 use crate::provider::{ChunkStream, LlmProvider, ProviderId};
-use crate::responses::http::{api_error, chunk_stream, send_with_retry};
+use crate::responses::http::{api_error, chunk_stream, send_request};
 use crate::responses::models::listed_models;
 use crate::responses::{Flavor, build_body};
 use crate::types::{CompletionRequest, ModelInfo};
@@ -69,7 +69,7 @@ impl LlmProvider for OpenAiProvider {
         let (token, flavor) = self.credential().await?;
         let body = build_body(provider, flavor, &request);
         let url = format!("{}/responses", self.base_url);
-        let response = send_with_retry(provider, self.shared.retry, || {
+        let response = send_request(provider, self.shared.retry, &request.trace, &body, || {
             self.shared
                 .http
                 .post(&url)

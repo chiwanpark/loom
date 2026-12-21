@@ -12,7 +12,7 @@ use crate::auth::{LentCredential, LoginMethod, LoginMethodInfo, ProviderStatus};
 use crate::error::{LlmError, Result};
 use crate::kind::{ProviderKind, Shared, StartedLogin, check_http_url, parse_settings};
 use crate::provider::{ChunkStream, LlmProvider, ProviderId};
-use crate::responses::http::{self, api_error, send_with_retry};
+use crate::responses::http::{self, api_error, send_request};
 use crate::responses::{Flavor, build_body};
 use crate::types::{CompletionRequest, ModelCapabilities, ModelInfo, ReasoningEffort};
 
@@ -409,28 +409,35 @@ impl LlmProvider for Provider {
             }
         };
         let url = format!("{}{}", self.base_url, api.path());
-        let response = send_with_retry(ID.as_str(), self.shared.retry, || {
-            let builder = self
-                .shared
-                .http
-                .post(&url)
-                .bearer_auth(&key)
-                .header("accept", "text/event-stream")
-                .header("x-opencode-session", &session)
-                .json(&body);
-            if matches!(api, Api::Messages) {
-                builder.header("anthropic-version", "2023-06-01")
-            } else {
-                builder
-            }
-        })
+        let response = send_request(
+            ID.as_str(),
+            self.shared.retry,
+            &request.trace,
+            &body,
+            || {
+                let builder = self
+                    .shared
+                    .http
+                    .post(&url)
+                    .bearer_auth(&key)
+                    .header("accept", "text/event-stream")
+                    .header("x-opencode-session", &session)
+                    .json(&body);
+                if matches!(api, Api::Messages) {
+                    builder.header("anthropic-version", "2023-06-01")
+                } else {
+                    builder
+                }
+            },
+        )
         .await?;
         Ok(match api {
             Api::Chat => chat::chunk_stream(ID.as_str(), &request.model, response),
             Api::Responses => http::chunk_stream(ID.as_str(), &request.model, response),
             Api::Messages => {
                 let tools = request.tools.into_iter().map(|tool| tool.name).collect();
-                anthropic::stream::chunk_stream(ID, &request.model, tools, response)
+                let trace = request.trace.clone();
+                anthropic::stream::chunk_stream(ID, &request.model, tools, response, trace)
             }
         })
     }

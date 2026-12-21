@@ -275,6 +275,7 @@ mod tests {
             max_output_tokens: Some(1000),
             session_id: Some("s".repeat(100)),
             capabilities: Default::default(),
+            trace: Default::default(),
         }
     }
 

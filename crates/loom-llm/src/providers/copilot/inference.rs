@@ -12,7 +12,7 @@ use crate::error::{LlmError, Result};
 use crate::kind::Shared;
 use crate::provider::{ChunkStream, LlmProvider, ProviderId};
 use crate::providers::{anthropic, compatible::chat};
-use crate::responses::http::send_with_retry;
+use crate::responses::http::{send_request, send_with_retry};
 use crate::responses::{self, Flavor};
 use crate::types::{
     CompletionRequest, InputContent, Message, ModelCapabilities, ModelInfo, ReasoningEffort,
@@ -166,21 +166,31 @@ impl LlmProvider for CopilotProvider {
             }
         };
         let url = format!("{}{}", self.base(&credential), api.path());
-        let response = send_with_retry(ID.as_str(), self.shared.retry, || {
-            let builder =
-                inference_headers(self.shared.http.post(&url), &credential.token, &request);
-            let builder = if api == Api::Messages {
-                builder.header("anthropic-version", "2023-06-01")
-            } else {
-                builder
-            };
-            builder.json(&body)
-        })
+        let response = send_request(
+            ID.as_str(),
+            self.shared.retry,
+            &request.trace,
+            &body,
+            || {
+                let builder =
+                    inference_headers(self.shared.http.post(&url), &credential.token, &request);
+                let builder = if api == Api::Messages {
+                    builder.header("anthropic-version", "2023-06-01")
+                } else {
+                    builder
+                };
+                builder.json(&body)
+            },
+        )
         .await?;
         Ok(match api {
-            Api::Messages => {
-                anthropic::stream::chunk_stream(ID, &request.model, Vec::new(), response)
-            }
+            Api::Messages => anthropic::stream::chunk_stream(
+                ID,
+                &request.model,
+                Vec::new(),
+                response,
+                request.trace.clone(),
+            ),
             Api::Responses => responses::http::chunk_stream(ID.as_str(), &request.model, response),
             Api::Chat => chat::chunk_stream(ID.as_str(), &request.model, response),
         })

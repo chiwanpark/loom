@@ -86,7 +86,12 @@ pub struct Section {
     pub fields: &'static [Field],
 }
 
-pub const YAML_ONLY: &[&str] = &["version", "llm.providers", "relay.cloudflare_access"];
+pub const YAML_ONLY: &[&str] = &[
+    "version",
+    "llm.providers",
+    "relay.cloudflare_access",
+    "telemetry.model_costs",
+];
 
 pub const SECTIONS: &[Section] = &[
     Section {
@@ -453,7 +458,7 @@ pub const SECTIONS: &[Section] = &[
     Section {
         id: "telemetry",
         title: "Telemetry",
-        help: "OpenTelemetry (OTLP) export of metrics and events. Changes apply after the agent restarts.",
+        help: "OpenTelemetry (OTLP) export of metrics and events. Set the prices of models in telemetry.model_costs in the YAML view. Changes apply after the agent restarts.",
         fields: &[
             field("telemetry.enabled", "Export telemetry", Kind::Check, ""),
             field(

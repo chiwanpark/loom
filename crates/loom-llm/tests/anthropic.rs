@@ -386,7 +386,10 @@ async fn text_stream_has_chunks_usage_and_oauth_shaping() {
         matches!(&chunks[0], CompletionChunk::Start { response_id: Some(id) } if id == "msg-1")
     );
     assert!(
-        matches!(&chunks[2], CompletionChunk::TextDelta { index: 0, delta } if delta == "Hello")
+        matches!(&chunks[1], CompletionChunk::Usage(usage) if usage.input == 10 && usage.cache_read == 4)
+    );
+    assert!(
+        matches!(&chunks[3], CompletionChunk::TextDelta { index: 0, delta } if delta == "Hello")
     );
     let CompletionChunk::Done(message) = chunks.last().unwrap() else {
         panic!()
@@ -902,6 +905,79 @@ async fn retries_overload_and_surfaces_api_errors() {
     };
     assert!(matches!(error, LlmError::Api { status: 401, .. }));
     assert_eq!(error.code(), Some("authentication_error"));
+}
+
+#[tokio::test]
+async fn traces_attempts_ids_effort_and_refusals() {
+    let mut h = harness().await;
+    h.auth = h.auth.clone().with_retry(loom_llm::RetryPolicy {
+        max_retries: 1,
+        base_delay: std::time::Duration::from_millis(1),
+        max_delay: std::time::Duration::from_secs(1),
+    });
+    credential(&h, now() + 3600).await;
+    Mock::given(path("/v1/messages"))
+        .respond_with(
+            ResponseTemplate::new(529)
+                .set_body_json(json!({"error": {"type": "overloaded_error", "message": "Busy"}})),
+        )
+        .up_to_n_times(1)
+        .mount(&h.server)
+        .await;
+    let refusal = [
+        json!({"type": "message_start", "message": {"id": "msg-1", "usage": {"input_tokens": 412, "output_tokens": 0}}}),
+        json!({"type": "message_delta", "delta": {"stop_reason": "refusal", "stop_details": {"type": "refusal", "category": "cyber", "explanation": "Declined."}}, "usage": {"output_tokens": 0}}),
+        json!({"type": "message_stop"}),
+    ];
+    Mock::given(path("/v1/messages"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .insert_header("request-id", "req_011")
+                .set_body_string(sse_body(&refusal)),
+        )
+        .mount(&h.server)
+        .await;
+    let provider = h.provider(ID, json!({"base_url": h.server.uri()}));
+    let request = CompletionRequest {
+        reasoning: Some(ReasoningEffort::High),
+        ..request()
+    };
+    let trace = request.trace.clone();
+    let message = collect(provider.stream(request).await.unwrap())
+        .await
+        .unwrap();
+    assert_eq!(message.stop_reason, StopReason::Stop);
+
+    let trace = trace.get();
+    assert_eq!(trace.attempts, 2);
+    assert_eq!(trace.request_id.as_deref(), Some("req_011"));
+    let sent = h.server.received_requests().await.unwrap();
+    let client_ids: Vec<_> = sent
+        .iter()
+        .map(|r| {
+            r.headers["x-client-request-id"]
+                .to_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(client_ids.len(), 2);
+    assert_ne!(client_ids[0], client_ids[1]);
+    assert_eq!(trace.client_request_id.as_ref(), client_ids.last());
+    let body: Value = sent[1].body_json().unwrap();
+    assert_eq!(
+        trace.effort.as_deref(),
+        body.pointer("/output_config/effort")
+            .and_then(Value::as_str)
+    );
+    assert_eq!(
+        trace.refusal,
+        Some(loom_llm::Refusal {
+            category: Some("cyber".into()),
+            explained: true,
+        })
+    );
 }
 
 #[tokio::test]

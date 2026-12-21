@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
+use std::time::Duration;
 
+use loom_agent_core::{Refusal, RequestReport, RequestSource, RequestStatus, TraceData};
 use loom_proto::{
     ContentPart, Decision, SessionEvent, SessionId, SessionState, ToolCall, ToolResult,
     ToolResultDetails, TurnOutcome, Usage,
@@ -187,6 +189,24 @@ fn state(state: SessionState) -> SessionEvent {
     SessionEvent::StateChanged { state }
 }
 
+fn report(
+    model: &str,
+    source: RequestSource,
+    status: RequestStatus,
+    usage: Usage,
+    first_chunk: Option<u64>,
+) -> RequestReport {
+    RequestReport {
+        model: model.into(),
+        source,
+        status,
+        usage,
+        duration: Duration::from_millis(1500),
+        first_chunk: first_chunk.map(Duration::from_millis),
+        trace: TraceData::default(),
+    }
+}
+
 /// A turn that exercises every metric and event: an approved edit, a shell
 /// command allowed by the policy, a write the policy denies, a read the user
 /// denies, and a failed request.
@@ -273,6 +293,44 @@ fn turn(observer: &dyn SessionObserver) {
     observer.session_created(&s);
     for event in events {
         observer.event(&s, &event);
+        match &event {
+            SessionEvent::Usage { usage } => {
+                let mut report = report(
+                    "anthropic/claude-x",
+                    RequestSource::Main,
+                    RequestStatus::Completed,
+                    *usage,
+                    Some(200),
+                );
+                report.trace = TraceData {
+                    attempts: 1,
+                    request_id: Some("req_1".into()),
+                    client_request_id: Some("cid_1".into()),
+                    effort: Some("high".into()),
+                    refusal: None,
+                };
+                observer.request(&s, &report);
+            }
+            SessionEvent::Error { message } => {
+                let mut report = report(
+                    "anthropic/claude-x",
+                    RequestSource::Main,
+                    RequestStatus::Failed {
+                        error: message.clone(),
+                        status_code: Some(529),
+                    },
+                    Usage::default(),
+                    None,
+                );
+                report.trace = TraceData {
+                    attempts: 3,
+                    client_request_id: Some("cid_2".into()),
+                    ..TraceData::default()
+                };
+                observer.request(&s, &report);
+            }
+            _ => {}
+        }
     }
 }
 
@@ -293,6 +351,7 @@ fn records_claude_code_metrics() {
                 ("type", kind),
                 ("model", "claude-x"),
                 ("provider", "anthropic"),
+                ("query_source", "main"),
             ],
         )
     };
@@ -382,6 +441,46 @@ fn records_claude_code_events_with_content_redacted() {
     assert_eq!(request["input_tokens"], "10");
     assert_eq!(request["cache_read_tokens"], "100");
     assert!(request.contains_key("duration_ms"));
+    assert!(request.contains_key("ttft_ms"));
+    assert_eq!(request["speed"], "normal");
+    assert_eq!(request["query_source"], "repl_main_thread");
+    assert_eq!(request["cache_creation_5m_tokens"], "7");
+    assert_eq!(request["cache_creation_1h_tokens"], "0");
+    assert!(!request.contains_key("cost_usd"));
+    assert_eq!(request["request_id"], "req_1");
+    assert_eq!(request["client_request_id"], "cid_1");
+    assert_eq!(request["effort"], "high");
+    assert!(!request.contains_key("attempt"));
+    assert!(!prompt.contains_key("delivery.mode"));
+    let prompt_id = &prompt["prompt.id"];
+    assert!(uuid::Uuid::parse_str(prompt_id).is_ok(), "{prompt_id}");
+    for (body, attrs) in &out.events {
+        assert_eq!(
+            attrs.get("prompt.id"),
+            Some(prompt_id),
+            "the prompt.id of {body}"
+        );
+    }
+    let error = out.event("loom.api_error", 0);
+    assert_eq!(error["query_source"], "repl_main_thread");
+    assert_eq!(error["status_code"], "529");
+    assert_eq!(error["attempt"], "3");
+    assert_eq!(error["client_request_id"], "cid_2");
+    assert!(!error.contains_key("request_id"));
+    assert!(!error.contains_key("effort"));
+    assert!(
+        out.points
+            .iter()
+            .any(|(name, attrs, _)| name == "loom.token.usage"
+                && attrs.get("effort").map(String::as_str) == Some("high")),
+        "token counters carry the effort"
+    );
+    assert!(
+        !out.points
+            .iter()
+            .any(|(_, attrs, _)| attrs.contains_key("prompt.id")),
+        "metrics must not carry prompt.id"
+    );
 
     let decisions: Vec<_> = (0..4)
         .map(|i| {
@@ -422,6 +521,269 @@ fn records_claude_code_events_with_content_redacted() {
         .map(|(_, attrs)| attrs["event.sequence"].parse().unwrap())
         .collect();
     assert_eq!(sequences, (0..10).collect::<Vec<_>>());
+}
+
+#[test]
+fn prompt_ids_link_the_events_of_a_prompt() {
+    let message = |text: &str| SessionEvent::UserMessage {
+        content: vec![ContentPart::text(text)],
+    };
+    let response = || SessionEvent::AssistantMessage {
+        text: "ok".into(),
+        reasoning: None,
+        model: "openai/gpt-5".into(),
+    };
+    let done = || SessionEvent::TurnFinished {
+        outcome: TurnOutcome::Completed,
+    };
+    let out = run(enabled(), |observer| {
+        let s = SessionId("s1".into());
+        observer.session_created(&s);
+        for event in [
+            message("first"),
+            state(SessionState::Thinking),
+            SessionEvent::ReasoningDelta { text: "hm".into() },
+            response(),
+            message("steer"),
+            state(SessionState::Thinking),
+            response(),
+            done(),
+            state(SessionState::Thinking),
+            response(),
+            done(),
+            message("second"),
+            state(SessionState::Thinking),
+            response(),
+            done(),
+            state(SessionState::Idle),
+        ] {
+            observer.event(&s, &event);
+        }
+    });
+    let prompt = |i| out.event("loom.user_prompt", i);
+    let response = |i| &out.event("loom.assistant_response", i)["prompt.id"];
+    let first = &prompt(0)["prompt.id"];
+    assert_eq!(&prompt(1)["prompt.id"], first);
+    assert_eq!(prompt(1)["delivery.mode"], "mid_turn");
+    assert_eq!([response(0), response(1), response(2)], [first; 3]);
+    let second = &prompt(2)["prompt.id"];
+    assert_ne!(second, first);
+    assert!(!prompt(2).contains_key("delivery.mode"));
+    assert_eq!(response(3), second);
+}
+
+#[test]
+fn reports_requests_that_end_early_and_compactions() {
+    let sonnet = "anthropic/claude-sonnet-4-6";
+    let partial = Usage {
+        input: 1_000,
+        output: 40,
+        total: 1_040,
+        ..Usage::default()
+    };
+    let failed = || RequestStatus::Failed {
+        error: "stream broke".into(),
+        status_code: None,
+    };
+    let out = run(enabled(), |observer| {
+        let s = SessionId("s1".into());
+        observer.event(
+            &s,
+            &SessionEvent::UserMessage {
+                content: vec![ContentPart::text("go")],
+            },
+        );
+        let main = RequestSource::Main;
+        for report in [
+            report(sonnet, main, RequestStatus::Cancelled, partial, Some(100)),
+            report(
+                sonnet,
+                main,
+                RequestStatus::Cancelled,
+                Usage::default(),
+                None,
+            ),
+            report(sonnet, main, failed(), partial, Some(100)),
+            report(sonnet, main, failed(), Usage::default(), None),
+            report(
+                "openai/gpt-5",
+                RequestSource::Compact,
+                RequestStatus::Completed,
+                partial,
+                Some(300),
+            ),
+        ] {
+            observer.request(&s, &report);
+        }
+    });
+    assert_eq!(
+        out.names(),
+        [
+            "loom.user_prompt",
+            "loom.api_request",
+            "loom.api_request",
+            "loom.api_request",
+            "loom.api_error",
+            "loom.api_error",
+            "loom.api_request",
+        ]
+    );
+    let prompt_id = &out.event("loom.user_prompt", 0)["prompt.id"];
+    assert!(
+        out.events
+            .iter()
+            .all(|(_, attrs)| &attrs["prompt.id"] == prompt_id)
+    );
+
+    let request = |i| out.event("loom.api_request", i);
+    assert_eq!(request(0)["request_status"], "cancelled");
+    assert_eq!(request(0)["ttft_ms"], "100");
+    assert_eq!(request(0)["duration_ms"], "1500");
+    assert!(request(0).contains_key("cost_usd"));
+    assert_eq!(request(1)["request_status"], "cancelled");
+    assert!(!request(1).contains_key("ttft_ms"));
+    assert_eq!(request(2)["request_status"], "failed");
+    assert_eq!(out.event("loom.api_error", 0)["error"], "stream broke");
+    assert_eq!(out.event("loom.api_error", 1)["duration_ms"], "1500");
+
+    let compaction = request(3);
+    assert!(!compaction.contains_key("request_status"));
+    assert_eq!(compaction["query_source"], "compact");
+    assert_eq!(compaction["ttft_ms"], "300");
+    assert_eq!(compaction["cache_creation_5m_tokens"], "0");
+    assert_eq!(
+        out.value(
+            "loom.token.usage",
+            &[("type", "input"), ("query_source", "auxiliary")]
+        ),
+        1_000.0
+    );
+    assert_eq!(
+        out.value(
+            "loom.token.usage",
+            &[("type", "output"), ("query_source", "main")]
+        ),
+        80.0
+    );
+}
+
+#[test]
+fn estimates_the_cost_of_priced_models() {
+    let config = TelemetryConfig {
+        model_costs: BTreeMap::from([(
+            "openai/gpt-5".to_owned(),
+            loom_config::ModelCost {
+                input: 1.0,
+                output: 10.0,
+                cache_write: 0.0,
+                cache_read: 0.1,
+            },
+        )]),
+        ..enabled()
+    };
+    let out = run(config, |observer| {
+        for (session, model) in [
+            ("s1", "anthropic/claude-sonnet-4-6"),
+            ("s2", "openai/gpt-5"),
+            ("s3", "anthropic/claude-x"),
+        ] {
+            let s = SessionId(session.into());
+            let usage = Usage {
+                input: 2_000,
+                output: 500,
+                cache_read: 10_000,
+                cache_write: 0,
+                reasoning: 0,
+                total: 12_500,
+            };
+            observer.request(
+                &s,
+                &report(
+                    model,
+                    RequestSource::Main,
+                    RequestStatus::Completed,
+                    usage,
+                    None,
+                ),
+            );
+        }
+    });
+    let cost = |model| out.value("loom.cost.usage", &[("model", model)]);
+    assert!((cost("claude-sonnet-4-6") - 0.0165).abs() < 1e-9);
+    assert!((cost("gpt-5") - 0.008).abs() < 1e-9);
+    assert_eq!(cost("claude-x"), 0.0);
+    assert_eq!(
+        out.value(
+            "loom.cost.usage",
+            &[("provider", "anthropic"), ("session.id", "s1")]
+        ),
+        cost("claude-sonnet-4-6")
+    );
+
+    let request = out.event("loom.api_request", 0);
+    let usd: f64 = request["cost_usd"].parse().unwrap();
+    assert!((usd - 0.0165).abs() < 1e-9);
+    assert_eq!(request["cost_usd_micros"], "16500");
+    assert_eq!(out.event("loom.api_request", 1)["cost_usd_micros"], "8000");
+    let unpriced = out.event("loom.api_request", 2);
+    assert!(
+        !unpriced.contains_key("cost_usd") && !unpriced.contains_key("cost_usd_micros"),
+        "{unpriced:?}"
+    );
+}
+
+#[test]
+fn reports_refusals() {
+    let out = run(enabled(), |observer| {
+        let s = SessionId("s1".into());
+        let mut refused = report(
+            "anthropic/claude-x",
+            RequestSource::Main,
+            RequestStatus::Completed,
+            Usage {
+                input: 412,
+                ..Usage::default()
+            },
+            Some(90),
+        );
+        refused.trace = TraceData {
+            attempts: 2,
+            request_id: Some("req_9".into()),
+            client_request_id: Some("cid_9".into()),
+            effort: Some("medium".into()),
+            refusal: Some(Refusal {
+                category: Some("cyber".into()),
+                explained: true,
+            }),
+        };
+        observer.request(&s, &refused);
+        refused.trace.refusal = Some(Refusal::default());
+        observer.request(&s, &refused);
+    });
+    assert_eq!(
+        out.names(),
+        [
+            "loom.api_request",
+            "loom.api_refusal",
+            "loom.api_request",
+            "loom.api_refusal"
+        ]
+    );
+    let refusal = out.event("loom.api_refusal", 0);
+    assert_eq!(refusal["model"], "claude-x");
+    assert_eq!(refusal["request_id"], "req_9");
+    assert_eq!(refusal["query_source"], "repl_main_thread");
+    assert_eq!(refusal["server_fallback_hop"], "false");
+    assert_eq!(refusal["has_category"], "true");
+    assert_eq!(refusal["has_explanation"], "true");
+    assert_eq!(refusal["category"], "cyber");
+    assert_eq!(refusal["attempt"], "2");
+    assert_eq!(refusal["effort"], "medium");
+    assert!(!refusal.contains_key("client_request_id"));
+    let bare = out.event("loom.api_refusal", 1);
+    assert_eq!(bare["has_category"], "false");
+    assert_eq!(bare["has_explanation"], "false");
+    assert!(!bare.contains_key("category"));
 }
 
 #[test]

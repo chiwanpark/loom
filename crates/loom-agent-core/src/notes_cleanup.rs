@@ -225,6 +225,7 @@ pub(crate) fn request(
         max_output_tokens: None,
         session_id: None,
         capabilities: Default::default(),
+        trace: Default::default(),
     }
 }
 

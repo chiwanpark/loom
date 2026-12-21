@@ -21,7 +21,7 @@ const ORIGIN: &str = "Claude Code settings";
 const ENABLE: &str = "CLAUDE_CODE_ENABLE_TELEMETRY";
 const CONTENT_MAX_LENGTH: &str = "CLAUDE_CODE_OTEL_CONTENT_MAX_LENGTH";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ImportedTelemetry {
     pub config: TelemetryConfig,
     /// Settings that were ignored or changed, one sentence each.

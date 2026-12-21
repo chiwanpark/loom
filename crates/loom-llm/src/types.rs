@@ -1,3 +1,5 @@
+use std::sync::{Arc, Mutex};
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -182,6 +184,57 @@ pub struct CompletionRequest {
     /// What the provider reported about the model, when known. Providers
     /// use it to pick request settings the model accepts.
     pub capabilities: ModelCapabilities,
+    pub trace: RequestTrace,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Refusal {
+    pub category: Option<String>,
+    pub explained: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TraceData {
+    pub attempts: u32,
+    pub request_id: Option<String>,
+    pub client_request_id: Option<String>,
+    pub effort: Option<String>,
+    pub refusal: Option<Refusal>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct RequestTrace(Arc<Mutex<TraceData>>);
+
+impl RequestTrace {
+    pub fn get(&self) -> TraceData {
+        self.lock().clone()
+    }
+
+    pub fn update(&self, change: impl FnOnce(&mut TraceData)) {
+        change(&mut self.lock());
+    }
+
+    pub(crate) fn record_effort(&self, body: &Value) {
+        let effort = [
+            "/output_config/effort",
+            "/reasoning/effort",
+            "/reasoning_effort",
+        ]
+        .iter()
+        .find_map(|path| body.pointer(path).and_then(Value::as_str))
+        .map(str::to_owned);
+        self.update(|data| data.effort = effort);
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, TraceData> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl PartialEq for RequestTrace {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) || self.get() == other.get()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -224,6 +277,7 @@ pub enum CompletionChunk {
         index: usize,
         call: ToolCall,
     },
+    Usage(Usage),
     Done(AssistantMessage),
 }
 
@@ -285,5 +339,34 @@ impl ModelCapabilities {
             .filter(|e| *e <= wanted)
             .max()
             .or_else(|| efforts.iter().copied().min())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn traces_record_the_effort_a_body_sends() {
+        let effort = |body: Value| {
+            let trace = RequestTrace::default();
+            trace.record_effort(&body);
+            trace.get().effort
+        };
+        assert_eq!(
+            effort(json!({"output_config": {"effort": "xhigh"}})).as_deref(),
+            Some("xhigh")
+        );
+        assert_eq!(
+            effort(json!({"reasoning": {"effort": "low"}})).as_deref(),
+            Some("low")
+        );
+        assert_eq!(
+            effort(json!({"reasoning_effort": "high"})).as_deref(),
+            Some("high")
+        );
+        assert_eq!(effort(json!({"thinking": {"type": "enabled"}})), None);
     }
 }

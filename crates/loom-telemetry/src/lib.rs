@@ -1,17 +1,19 @@
 //! OpenTelemetry export of Loom session activity: metrics and log events over
 //! OTLP, modelled on Claude Code's telemetry and the pi-enhanced exporter.
 //!
-//! Metrics (`<prefix>.*`): `session.count`, `token.usage`,
+//! Metrics (`<prefix>.*`): `session.count`, `cost.usage`, `token.usage`,
 //! `lines_of_code.count`, `commit.count`, `pull_request.count`,
-//! `code_edit_tool.decision` and `active_time.total`. Loom has no price list,
-//! so there is no `cost.usage`.
+//! `code_edit_tool.decision` and `active_time.total`. Costs are estimates from
+//! built-in prices of Anthropic models and `telemetry.model_costs`; requests
+//! to models without a price add no cost.
 //!
 //! Events (log records whose body is `<prefix>.<name>`): `user_prompt`,
-//! `assistant_response`, `api_request`, `api_error`, `tool_decision` and
-//! `tool_result`. Prompt, response and tool contents are redacted unless the
-//! configuration opts in.
+//! `assistant_response`, `api_request`, `api_error`, `api_refusal`,
+//! `tool_decision` and `tool_result`. Prompt, response and tool contents are
+//! redacted unless the configuration opts in.
 
 mod mappers;
+mod pricing;
 mod recorder;
 mod status;
 

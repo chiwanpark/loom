@@ -1,17 +1,16 @@
-//! Turns session events into OpenTelemetry metrics and log events, named and
-//! shaped like Claude Code's so the same dashboards work.
+//! Turns session events and request reports into OpenTelemetry metrics and
+//! log events, named and shaped like Claude Code's so the same dashboards work.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
-use loom_agent_core::SessionObserver;
 use loom_agent_core::policy::DENIED_BY_POLICY;
+use loom_agent_core::{Refusal, RequestReport, RequestSource, RequestStatus, SessionObserver};
 use loom_config::TelemetryConfig;
 use loom_proto::{
     ContentPart, Decision, SessionEvent, SessionId, SessionState, ToolResult, ToolResultDetails,
-    Usage,
 };
 use opentelemetry::logs::{AnyValue, LogRecord, Logger, Severity};
 use opentelemetry::metrics::{Counter, Meter};
@@ -20,11 +19,19 @@ use opentelemetry_sdk::logs::SdkLogger;
 use serde_json::Value as Json;
 
 use crate::mappers;
+use crate::pricing::Pricing;
 
 pub const REDACTED: &str = "<REDACTED>";
 
+const ANTHROPIC: &str = "anthropic";
+const MAIN_QUERY_SOURCE: &str = "repl_main_thread";
+const MAIN_QUERY_CATEGORY: &str = "main";
+const COMPACT_QUERY_SOURCE: &str = "compact";
+const AUXILIARY_QUERY_CATEGORY: &str = "auxiliary";
+
 pub(crate) struct Counters {
     session: Counter<u64>,
+    cost: Counter<f64>,
     tokens: Counter<u64>,
     lines: Counter<u64>,
     commits: Counter<u64>,
@@ -40,6 +47,11 @@ impl Counters {
             session: meter
                 .u64_counter(name("session.count"))
                 .with_description("Count of sessions started")
+                .build(),
+            cost: meter
+                .f64_counter(name("cost.usage"))
+                .with_description("Cost of the session")
+                .with_unit("USD")
                 .build(),
             tokens: meter
                 .u64_counter(name("token.usage"))
@@ -82,12 +94,10 @@ impl Counters {
 struct Track {
     /// `provider/model` of the last response.
     model: Option<String>,
-    /// When the session last started waiting for the model.
-    request_started: Option<Instant>,
-    /// The length of the request whose usage comes next.
-    request_duration: Option<Duration>,
     /// When the session last left the idle state.
     busy_since: Option<Instant>,
+    prompt_id: Option<String>,
+    in_turn: bool,
     tools: HashMap<String, ToolTrack>,
 }
 
@@ -101,6 +111,7 @@ struct ToolTrack {
 
 pub(crate) struct Recorder {
     config: TelemetryConfig,
+    pricing: Pricing,
     version: String,
     /// Who uses the agent; every metric and event gets these.
     user: Attributes,
@@ -133,6 +144,16 @@ fn millis(duration: Duration) -> i64 {
 
 fn int(value: u64) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
+}
+
+fn new_prompt_id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+fn provider(model: Option<&str>) -> Option<&str> {
+    model
+        .and_then(|m| m.split_once('/'))
+        .map(|(provider, _)| provider)
 }
 
 /// Splits `provider/model` into its parts.
@@ -185,6 +206,7 @@ impl Recorder {
         logger: Option<SdkLogger>,
     ) -> Self {
         Self {
+            pricing: Pricing::new(config.model_costs.clone()),
             config,
             version,
             user,
@@ -223,23 +245,24 @@ impl Recorder {
         }
     }
 
-    fn event(&self, name: &str, mut attributes: Attributes) {
+    fn event(&self, name: &str, prompt: Option<&str>, mut attributes: Attributes) {
         let Some(logger) = &self.logger else {
             return;
         };
         let now = SystemTime::now();
         let sequence = self.sequence.fetch_add(1, Ordering::Relaxed);
-        attributes.splice(
-            0..0,
-            [
-                kv("event.name", name.to_owned()),
-                kv(
-                    "event.timestamp",
-                    humantime::format_rfc3339_millis(now).to_string(),
-                ),
-                kv("event.sequence", int(sequence)),
-            ],
-        );
+        let mut head = vec![
+            kv("event.name", name.to_owned()),
+            kv(
+                "event.timestamp",
+                humantime::format_rfc3339_millis(now).to_string(),
+            ),
+            kv("event.sequence", int(sequence)),
+        ];
+        if let Some(prompt) = prompt {
+            head.push(kv("prompt.id", prompt.to_owned()));
+        }
+        attributes.splice(0..0, head);
         let mut record = logger.create_log_record();
         record.set_body(AnyValue::from(format!("{}.{name}", self.config.prefix)));
         record.set_timestamp(now);
@@ -257,6 +280,7 @@ impl Recorder {
     fn decision(
         &self,
         session: &SessionId,
+        prompt: Option<&str>,
         call_id: &str,
         track: &ToolTrack,
         decision: &'static str,
@@ -275,7 +299,7 @@ impl Recorder {
                 mappers::tool_parameters(&track.name, &track.arguments).to_string(),
             ));
         }
-        self.event("tool_decision", attributes);
+        self.event("tool_decision", prompt, attributes);
 
         if let Some(tool) = mappers::code_edit_tool(&track.name) {
             let mut attributes = self.base(session);
@@ -295,6 +319,7 @@ impl Recorder {
     fn tool_result(
         &self,
         session: &SessionId,
+        prompt: Option<&str>,
         call_id: &str,
         track: &ToolTrack,
         model: Option<&str>,
@@ -334,7 +359,7 @@ impl Recorder {
                 kv("tool_input", mappers::tool_input(&track.arguments)),
             ]);
         }
-        self.event("tool_result", attributes);
+        self.event("tool_result", prompt, attributes);
 
         if result.is_error {
             return;
@@ -364,8 +389,94 @@ impl Recorder {
         }
     }
 
-    fn usage(&self, session: &SessionId, track: &mut Track, usage: &Usage) {
-        let model = model_attributes(track.model.as_deref());
+    fn request_attributes(report: &RequestReport) -> Attributes {
+        let trace = &report.trace;
+        let mut attributes = Vec::new();
+        if let Some(id) = &trace.request_id {
+            attributes.push(kv("request_id", id.clone()));
+        }
+        if let Some(id) = &trace.client_request_id {
+            attributes.push(kv("client_request_id", id.clone()));
+        }
+        attributes.extend(Self::effort(report));
+        attributes
+    }
+
+    fn effort(report: &RequestReport) -> Option<KeyValue> {
+        let effort = report.trace.effort.as_ref()?;
+        Some(kv("effort", effort.clone()))
+    }
+
+    fn attempt(report: &RequestReport) -> Option<KeyValue> {
+        (report.trace.attempts > 0).then(|| kv("attempt", i64::from(report.trace.attempts)))
+    }
+
+    fn api_error(
+        &self,
+        session: &SessionId,
+        prompt: Option<&str>,
+        report: &RequestReport,
+        query_source: &'static str,
+        error: &str,
+        status_code: Option<u16>,
+    ) {
+        let mut attributes = self.base(session);
+        attributes.extend(model_attributes(Some(&report.model)));
+        attributes.extend([
+            kv(
+                "error",
+                mappers::truncate(error, self.config.content_max_length),
+            ),
+            kv("speed", "normal"),
+            kv("query_source", query_source),
+            kv("duration_ms", millis(report.duration)),
+        ]);
+        if let Some(status) = status_code {
+            attributes.push(kv("status_code", i64::from(status)));
+        }
+        attributes.extend(Self::attempt(report));
+        attributes.extend(Self::request_attributes(report));
+        self.event("api_error", prompt, attributes);
+    }
+
+    fn api_refusal(
+        &self,
+        session: &SessionId,
+        prompt: Option<&str>,
+        report: &RequestReport,
+        query_source: &'static str,
+        refusal: &Refusal,
+    ) {
+        let mut attributes = self.base(session);
+        attributes.extend(model_attributes(Some(&report.model)));
+        if let Some(id) = &report.trace.request_id {
+            attributes.push(kv("request_id", id.clone()));
+        }
+        attributes.extend([
+            kv("query_source", query_source),
+            kv("speed", "normal"),
+            kv("server_fallback_hop", false),
+            kv("has_category", refusal.category.is_some()),
+            kv("has_explanation", refusal.explained),
+        ]);
+        if let Some(category) = &refusal.category {
+            attributes.push(kv("category", category.clone()));
+        }
+        attributes.extend(Self::attempt(report));
+        attributes.extend(Self::effort(report));
+        self.event("api_refusal", prompt, attributes);
+    }
+
+    fn api_request(
+        &self,
+        session: &SessionId,
+        prompt: Option<&str>,
+        report: &RequestReport,
+        (query_source, query_category): (&'static str, &'static str),
+    ) {
+        let usage = &report.usage;
+        let model = model_attributes(Some(&report.model));
+        let cost = self.pricing.cost(&report.model, usage);
         let mut attributes = self.base(session);
         attributes.extend(model.iter().cloned());
         attributes.extend([
@@ -374,14 +485,45 @@ impl Recorder {
             kv("cache_read_tokens", int(usage.cache_read)),
             kv("cache_creation_tokens", int(usage.cache_write)),
             kv("reasoning_tokens", int(usage.reasoning)),
+            kv("speed", "normal"),
+            kv("query_source", query_source),
+            kv("duration_ms", millis(report.duration)),
         ]);
-        if let Some(duration) = track.request_duration.take() {
-            attributes.push(kv("duration_ms", millis(duration)));
+        let five_minutes = if provider(Some(&report.model)) == Some(ANTHROPIC) {
+            usage.cache_write
+        } else {
+            0
+        };
+        attributes.extend([
+            kv("cache_creation_5m_tokens", int(five_minutes)),
+            kv("cache_creation_1h_tokens", 0_i64),
+        ]);
+        if let Some(cost) = cost {
+            attributes.extend([
+                kv("cost_usd", cost),
+                kv("cost_usd_micros", (cost * 1_000_000.0).round() as i64),
+            ]);
         }
-        self.event("api_request", attributes);
+        if let Some(first_chunk) = report.first_chunk {
+            attributes.push(kv("ttft_ms", millis(first_chunk)));
+        }
+        match report.status {
+            RequestStatus::Completed => {}
+            RequestStatus::Cancelled => attributes.push(kv("request_status", "cancelled")),
+            RequestStatus::Failed { .. } => attributes.push(kv("request_status", "failed")),
+        }
+        attributes.extend(Self::request_attributes(report));
+        self.event("api_request", prompt, attributes);
 
         let mut base = self.base(session);
         base.extend(model);
+        base.push(kv("query_source", query_category));
+        base.extend(Self::effort(report));
+        if let Some(cost) = cost
+            && let Some(counters) = &self.counters
+        {
+            counters.cost.add(cost, &base);
+        }
         for (kind, tokens) in [
             ("input", usage.input),
             ("output", usage.output),
@@ -409,9 +551,6 @@ impl Recorder {
         } else {
             track.busy_since.get_or_insert(now);
         }
-        if matches!(state, SessionState::Thinking | SessionState::Responding) {
-            track.request_started.get_or_insert(now);
-        }
     }
 }
 
@@ -431,6 +570,12 @@ impl SessionObserver for Recorder {
         match event {
             SessionEvent::UserMessage { content } => {
                 let prompt = prompt_text(content);
+                let mid_turn = track.in_turn && track.prompt_id.is_some();
+                if !mid_turn {
+                    track.prompt_id = Some(new_prompt_id());
+                }
+                track.in_turn = true;
+                let prompt_id = track.prompt_id.as_deref();
                 let mut attributes = self.base(session);
                 attributes.extend([
                     kv("prompt_length", int(prompt.chars().count() as u64)),
@@ -439,12 +584,14 @@ impl SessionObserver for Recorder {
                         self.content(self.config.log_user_prompts, &prompt),
                     ),
                 ]);
-                self.event("user_prompt", attributes);
+                if mid_turn {
+                    attributes.push(kv("delivery.mode", "mid_turn"));
+                }
+                self.event("user_prompt", prompt_id, attributes);
             }
             SessionEvent::StateChanged { state } => self.state(session, track, *state),
             SessionEvent::AssistantMessage { text, model, .. } => {
                 track.model = Some(model.clone());
-                track.request_duration = track.request_started.take().map(|t| t.elapsed());
                 if !text.is_empty() {
                     let mut attributes = self.base(session);
                     attributes.extend(model_attributes(Some(model)));
@@ -455,21 +602,8 @@ impl SessionObserver for Recorder {
                             self.content(self.config.log_assistant_responses, text),
                         ),
                     ]);
-                    self.event("assistant_response", attributes);
+                    self.event("assistant_response", track.prompt_id.as_deref(), attributes);
                 }
-            }
-            SessionEvent::Usage { usage } => self.usage(session, track, usage),
-            SessionEvent::Error { message } => {
-                let mut attributes = self.base(session);
-                attributes.extend(model_attributes(track.model.as_deref()));
-                attributes.push(kv(
-                    "error",
-                    mappers::truncate(message, self.config.content_max_length),
-                ));
-                if let Some(started) = track.request_started.take() {
-                    attributes.push(kv("duration_ms", millis(started.elapsed())));
-                }
-                self.event("api_error", attributes);
             }
             SessionEvent::ToolCallRequested { call } => {
                 let arguments = serde_json::from_str(&call.arguments)
@@ -485,6 +619,7 @@ impl SessionObserver for Recorder {
                 );
             }
             SessionEvent::ApprovalResolved { call_id, decision } => {
+                let prompt = track.prompt_id.as_deref();
                 if let Some(tool) = track.tools.get_mut(call_id) {
                     let (decision, source) = match decision {
                         Decision::Allow => ("accept", "user_temporary"),
@@ -492,15 +627,16 @@ impl SessionObserver for Recorder {
                         Decision::Deny => ("reject", "user_reject"),
                     };
                     tool.decision = Some((decision, source));
-                    self.decision(session, call_id, tool, decision, source);
+                    self.decision(session, prompt, call_id, tool, decision, source);
                 }
             }
             SessionEvent::ToolCallStarted { call_id } => {
+                let prompt = track.prompt_id.as_deref();
                 if let Some(tool) = track.tools.get_mut(call_id) {
                     tool.started = Some(Instant::now());
                     if tool.decision.is_none() {
                         tool.decision = Some(("accept", "config"));
-                        self.decision(session, call_id, tool, "accept", "config");
+                        self.decision(session, prompt, call_id, tool, "accept", "config");
                     }
                 }
             }
@@ -508,18 +644,49 @@ impl SessionObserver for Recorder {
                 let Some(tool) = track.tools.remove(call_id) else {
                     return;
                 };
+                let prompt = track.prompt_id.as_deref();
                 if tool.started.is_some() {
-                    self.tool_result(session, call_id, &tool, track.model.as_deref(), result);
+                    self.tool_result(
+                        session,
+                        prompt,
+                        call_id,
+                        &tool,
+                        track.model.as_deref(),
+                        result,
+                    );
                 } else if tool.decision.is_none() && result.content.starts_with(DENIED_BY_POLICY) {
-                    self.decision(session, call_id, &tool, "reject", "config");
+                    self.decision(session, prompt, call_id, &tool, "reject", "config");
                 }
             }
             SessionEvent::TurnFinished { .. } => {
-                track.request_started = None;
-                track.request_duration = None;
+                track.in_turn = false;
                 track.tools.clear();
             }
             _ => {}
+        }
+    }
+
+    fn request(&self, session: &SessionId, report: &RequestReport) {
+        let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let prompt = sessions
+            .get(session)
+            .and_then(|track| track.prompt_id.as_deref());
+        let source = match report.source {
+            RequestSource::Main => (MAIN_QUERY_SOURCE, MAIN_QUERY_CATEGORY),
+            RequestSource::Compact => (COMPACT_QUERY_SOURCE, AUXILIARY_QUERY_CATEGORY),
+        };
+        let failure = match &report.status {
+            RequestStatus::Failed { error, status_code } => Some((error, *status_code)),
+            RequestStatus::Completed | RequestStatus::Cancelled => None,
+        };
+        if failure.is_none() || report.responded() {
+            self.api_request(session, prompt, report, source);
+        }
+        if let Some(refusal) = &report.trace.refusal {
+            self.api_refusal(session, prompt, report, source.0, refusal);
+        }
+        if let Some((error, status_code)) = failure {
+            self.api_error(session, prompt, report, source.0, error, status_code);
         }
     }
 }

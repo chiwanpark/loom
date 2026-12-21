@@ -7,7 +7,8 @@ use crate::error::{LlmError, Result};
 use crate::provider::{ChunkStream, ProviderId};
 use crate::sse::decode_sse;
 use crate::types::{
-    AssistantContent, AssistantMessage, CompletionChunk, StopReason, ToolCall, Usage,
+    AssistantContent, AssistantMessage, CompletionChunk, Refusal, RequestTrace, StopReason,
+    ToolCall, Usage,
 };
 
 struct Block {
@@ -26,6 +27,7 @@ struct State {
     stop: Option<StopReason>,
     started: bool,
     finished: bool,
+    trace: RequestTrace,
 }
 
 fn string(provider: &ProviderId, value: &Value, key: &str) -> Result<String> {
@@ -59,6 +61,7 @@ impl State {
             stop: None,
             started: false,
             finished: false,
+            trace: RequestTrace::default(),
         }
     }
 
@@ -106,6 +109,7 @@ impl State {
                 chunks.push(CompletionChunk::Start {
                     response_id: self.response_id.clone(),
                 });
+                chunks.push(CompletionChunk::Usage(self.usage));
             }
             Some("content_block_start" | "content_block_delta" | "content_block_stop") => {
                 if !self.started {
@@ -246,6 +250,16 @@ impl State {
                     return Err(protocol("message_delta before message_start"));
                 }
                 if let Some(reason) = event["delta"]["stop_reason"].as_str() {
+                    if reason == "refusal" {
+                        let details = &event["delta"]["stop_details"];
+                        let refusal = Refusal {
+                            category: details["category"].as_str().map(str::to_owned),
+                            explained: details["explanation"]
+                                .as_str()
+                                .is_some_and(|text| !text.is_empty()),
+                        };
+                        self.trace.update(|data| data.refusal = Some(refusal));
+                    }
                     self.stop = Some(match reason {
                         "end_turn" | "stop_sequence" | "pause_turn" | "refusal" => StopReason::Stop,
                         "max_tokens" | "model_context_window_exceeded" => StopReason::Length,
@@ -254,6 +268,7 @@ impl State {
                     });
                 }
                 self.usage(&event["usage"]);
+                chunks.push(CompletionChunk::Usage(self.usage));
             }
             Some("message_stop") => {
                 let stop_reason = self
@@ -310,9 +325,11 @@ pub(crate) fn chunk_stream(
     model: &str,
     tools: Vec<String>,
     response: reqwest::Response,
+    trace: RequestTrace,
 ) -> ChunkStream {
     let events = decode_sse(response.bytes_stream().boxed()).boxed();
-    let state = State::new(provider, model.into(), tools);
+    let mut state = State::new(provider, model.into(), tools);
+    state.trace = trace;
     futures::stream::unfold(
         (events, state, VecDeque::new(), false),
         |(mut events, mut state, mut queue, mut done)| async move {
@@ -359,16 +376,24 @@ mod tests {
             "cache_creation_input_tokens": 1_200,
             "output_tokens": 1
         });
-        state
+        let chunks = state
             .handle(json!({"type": "message_start", "message": {"id": "m", "usage": usage}}))
             .unwrap();
+        let Some(CompletionChunk::Usage(started)) = chunks.last() else {
+            panic!("no usage: {chunks:?}");
+        };
+        assert_eq!((started.input, started.output), (3, 1));
         state.handle(json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}})).unwrap();
         state
             .handle(json!({"type": "content_block_stop", "index": 0}))
             .unwrap();
-        state
+        let chunks = state
             .handle(json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 437}}))
             .unwrap();
+        assert!(
+            matches!(chunks.as_slice(), [CompletionChunk::Usage(u)] if u.output == 437),
+            "{chunks:?}"
+        );
         let chunks = state.handle(json!({"type": "message_stop"})).unwrap();
         let Some(CompletionChunk::Done(message)) = chunks.last() else {
             panic!("no message: {chunks:?}");

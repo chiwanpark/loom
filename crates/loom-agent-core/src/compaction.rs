@@ -150,6 +150,7 @@ pub(crate) fn summary_request(
         max_output_tokens: None,
         session_id: None,
         capabilities: Default::default(),
+        trace: Default::default(),
     }
 }
 

@@ -14,11 +14,11 @@ pub use agent::{
     AgentConfig, BackgroundJobsConfig, CONFIG_VERSION, CloudflareAccessConfig, CommentGuardConfig,
     CommentGuardMode, ContextConfig, DEFAULT_WINDOW_TOKENS, EnvironmentConfig, GitConfig,
     HarmfulConfig, InheritEnvironment, InstructionsConfig, LifecycleConfig, LimitsConfig,
-    LlmConfig, LogLevel, LoggingConfig, NotesToolConfig, OtlpProtocol, PolicyAction, PolicyConfig,
-    PolicyRule, ProviderSetting, ProvidersConfig, ReadToolConfig, ReasoningEffort, RedactionConfig,
-    RelayConfig, ShellToolConfig, SkillsConfig, SocketConfig, StorageConfig, TasksToolConfig,
-    TelemetryConfig, Temporality, TerminalConfig, ToolsConfig, WebSearchToolConfig,
-    secret_file_path, valid_secret_file_path, valid_variable_name,
+    LlmConfig, LogLevel, LoggingConfig, ModelCost, NotesToolConfig, OtlpProtocol, PolicyAction,
+    PolicyConfig, PolicyRule, ProviderSetting, ProvidersConfig, ReadToolConfig, ReasoningEffort,
+    RedactionConfig, RelayConfig, ShellToolConfig, SkillsConfig, SocketConfig, StorageConfig,
+    TasksToolConfig, TelemetryConfig, Temporality, TerminalConfig, ToolsConfig,
+    WebSearchToolConfig, secret_file_path, valid_secret_file_path, valid_variable_name,
 };
 pub use claude_code::{ImportedTelemetry, telemetry_from_claude_code};
 pub use client::{AppearanceConfig, CLIENT_CONFIG_FILE, ClientConfig, HostEntry, Theme};
