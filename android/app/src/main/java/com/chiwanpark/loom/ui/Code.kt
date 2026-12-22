@@ -13,6 +13,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -204,7 +205,7 @@ fun CodeList(
                             .then(if (color != null) Modifier.background(color) else Modifier)
                             .padding(end = 8.dp),
                     ) {
-                        gutter(index)
+                        DisableSelection { gutter(index) }
                         Text(
                             text,
                             style = style,
