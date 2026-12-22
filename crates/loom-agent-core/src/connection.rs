@@ -410,6 +410,18 @@ impl Connection {
                     Ok(())
                 });
             }
+            Command::CreateDirectory { path } => {
+                let workspace = self.agent.workspace().clone();
+                self.reply_later(id, async move {
+                    crate::files::create_directory(workspace.root(), &path).await
+                });
+            }
+            Command::DeletePath { path } => {
+                let workspace = self.agent.workspace().clone();
+                self.reply_later(id, async move {
+                    crate::files::delete_path(&workspace, &path).await
+                });
+            }
             Command::GetSystemPrompt { session } => {
                 let session = self.agent.session(&session);
                 let out = self.out.clone();
@@ -841,6 +853,8 @@ impl Connection {
             | Command::UploadChunk { .. }
             | Command::FinishUpload { .. }
             | Command::CancelUpload { .. }
+            | Command::CreateDirectory { .. }
+            | Command::DeletePath { .. }
             | Command::GetSystemPrompt { .. } => Err(ApiError::new(
                 ErrorCode::Internal,
                 "command routed to the wrong handler",

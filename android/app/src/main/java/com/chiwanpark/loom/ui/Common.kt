@@ -370,6 +370,7 @@ fun TextInputDialog(
     confirm: String,
     onConfirm: (String) -> Unit,
     onDismiss: () -> Unit,
+    valid: (String) -> Boolean = { true },
 ) {
     var text by remember { mutableStateOf(initial) }
     AlertDialog(
@@ -384,10 +385,13 @@ fun TextInputDialog(
             )
         },
         confirmButton = {
-            TextButton(onClick = {
-                onDismiss()
-                onConfirm(text)
-            }) { Text(confirm) }
+            TextButton(
+                onClick = {
+                    onDismiss()
+                    onConfirm(text)
+                },
+                enabled = valid(text),
+            ) { Text(confirm) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )

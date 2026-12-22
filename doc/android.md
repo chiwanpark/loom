@@ -224,10 +224,13 @@ The panels show in a sheet at the bottom of the screen. The sheet covers the low
   - Tap a file to open its diff, with the line numbers of the old file and the new file.
   - In a diff, swipe to the side to go to the previous or the next file of the list. The arrows at the bottom also do this, and show the position of the file, for example **File 3 of 7**.
     If the diff has long lines and does not wrap them, scroll to the end of the lines first.
-- **Files** shows the workspace of the agent.
+- **Files** shows the workspace of the agent. The last item is `/tmp`, the temporary directory of the codespace.
   - Directories come first. Files that git ignores are dimmed.
   - Tap a directory to open it. To go to the parent directory, press the arrow before the path.
   - Tap a file to open it with line numbers. The file viewer is read-only. It shows a maximum of the first 2 MiB of a file.
+  - To save a file on the phone, press its download button.
+  - To make a directory in the directory that shows, press the new directory button at the top.
+  - To delete a file or a directory, touch and hold it, and choose **Delete**. The app asks before it deletes. A directory is deleted with everything in it. You cannot undo this. If you delete a symbolic link, the target of the link stays. You cannot delete `/tmp`.
 
 A diff or a file opens on the full screen. When you go back, the sheet opens again.
 

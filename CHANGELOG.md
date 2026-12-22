@@ -2,6 +2,24 @@
 
 All notable changes to Loom are listed here, newest first. Versions follow [Semantic Versioning](https://semver.org). While Loom is on 0.x, a minor version may include breaking changes.
 
+## Unreleased
+
+### New features
+
+- **Make folders and delete files in the Files panel.** The desktop client and the Android app can make a folder, and delete files and folders. They ask before they delete, and you cannot undo it. The agent of the codespace must have this version too. See [Files panel](doc/desktop.md#files-panel) and [Changes and files](doc/android.md#changes-and-files).
+- **`/tmp` in the Files panel.** The Files panel of the desktop client and the Android app also shows `/tmp` of the codespace, below the workspace. You can open, download, and delete its files. The agent of the codespace must have this version too.
+- **Download files in the Android app.** Each file in the **Files** panel, and the viewers of files, images, and PDF files, have a download button. It asks where to save the file. See [Changes and files](doc/android.md#changes-and-files).
+
+### Changes
+
+- **More tool directives in the comment guard.** The comment guard allows the query annotations of sqlc, such as `-- name: GetUser :one`, and the control comments of ty, Pyrefly, pytype, and Pyre. See [Comment guard](doc/comment-guard.md).
+
+### Fixes
+
+- **The buttons of the right panel in the desktop client.** The buttons of the **Codespaces** and **Files** tabs have their own row below the tabs, and the button that hides the panel always shows. Before, they were cut off when the panel had its default width.
+- **Uploaded files in the Files panel of the desktop client.** An uploaded file shows as soon as the upload is complete. Before, it sometimes showed only after the next refresh.
+- **Line numbers in selected code in the Android app.** When you select all in the file viewer or in a diff, the app no longer copies the line numbers with the code.
+
 ## 0.19.0
 
 ### Added

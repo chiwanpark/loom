@@ -80,7 +80,7 @@ fun PanelSheet(
                     states.SaveableStateProvider(key) {
                         when (panel) {
                             CodespacePanel.CHANGES -> ChangesPanel(app, link, session)
-                            CodespacePanel.FILES -> FilesPanel(app, link, filesPath, onFilesPath)
+                            CodespacePanel.FILES -> FilesPanel(app, link, filesPath, onFilesPath, snackbar)
                             CodespacePanel.PORTS -> PortsPanel(link, snackbar)
                             CodespacePanel.TASKS -> TasksPanel(link, session, snackbar)
                             CodespacePanel.JOBS -> JobsPanel(link, job, onJob, snackbar)

@@ -26,6 +26,7 @@ private val sampleEntries = listOf(
     entry("loom-0.19.0-aarch64-unknown-linux-gnu.tar.gz", EntryKind.FILE, 48_234_496, ignored = true),
     entry("README.md", EntryKind.FILE, 812),
     entry("agent.sock", EntryKind.OTHER),
+    TempEntry,
 )
 
 @Composable
@@ -37,6 +38,7 @@ private fun FileList() = Surface {
                 downloading = entry.name.endsWith(".tar.gz"),
                 onDownload = {},
                 onCancelDownload = {},
+                onDelete = {},
                 onOpen = {},
             )
             HorizontalDivider()

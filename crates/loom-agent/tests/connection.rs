@@ -1095,6 +1095,16 @@ async fn sessions_can_be_renamed_and_files_browsed() {
         .await
         .unwrap_err();
     assert_eq!(err.api().unwrap().code, ErrorCode::Conflict);
+
+    client.create_directory("src/new").await.unwrap();
+    assert!(workspace.join("src/new").is_dir());
+    let err = client.create_directory("src/new").await.unwrap_err();
+    assert_eq!(err.api().unwrap().code, ErrorCode::Conflict);
+    client.delete_path("src").await.unwrap();
+    assert!(!workspace.join("src").exists());
+    let err = client.delete_path("src").await.unwrap_err();
+    assert_eq!(err.api().unwrap().code, ErrorCode::NotFound);
+    assert_eq!(client.list_directory("/tmp").await.unwrap().path, "/tmp");
 }
 
 /// The version of the next `NotesChanged` notice, skipping other

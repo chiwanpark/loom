@@ -235,6 +235,24 @@ Terminals draw box drawing characters (U+2500 to U+257F), block elements (U+2580
 
 ## Files
 
+### Files panel
+
+The **Files** tab of the right panel shows the workspace of the agent. The last item is `/tmp`, the temporary directory of the codespace. The functions of the panel also work in `/tmp`.
+
+Click a folder to open it. Click a file to open it in a tab.
+
+To make a folder, do one of these steps:
+
+- Right-click a folder and choose **New folder…**. The new folder goes into this folder.
+- Right-click a file and choose **New folder…**. The new folder goes next to the file.
+- Click the new folder button above the files. The new folder goes into the selected folder.
+
+To delete a file or a folder, right-click it and choose **Delete…**. The client asks before it deletes. A folder is deleted with everything in it. You cannot undo this. If you delete a symbolic link, the target of the link stays. You cannot delete `/tmp`.
+
+If the deleted file is open in a tab, the tab stays open.
+
+The other buttons above the files upload files, refresh the list, and close all folders.
+
 ### File viewer
 
 Images (PNG, JPEG, WebP, GIF, BMP, TIFF, and icons) and PDF files up to 64 MB open in a viewer, not in the text editor. SVG files open as text.
@@ -252,7 +270,7 @@ The viewer draws the pages of a PDF file when they scroll into view.
 Markdown files (`.md`, `.markdown`, `.mdown`, `.mkd`, `.mkdn`, and `.mdwn`) open rendered: with headings, lists, tables, code blocks with a copy button, and images. To edit the source, click the book button in the file view, press `ctrl-shift-v`, or run **view: toggle Markdown preview** in the command palette. Do the same again to show the file rendered with your changes. `ctrl-s` saves the changes in both views.
 
 - A link to a web page or a mail address opens in your browser or mail program.
-- A link to a file of the workspace opens the file in a tab. A relative link is relative to the folder of the Markdown file, and a link that starts with `/` is relative to the workspace, as on GitHub. Links outside the workspace and links to other schemes do nothing.
+- A link to a file of the workspace opens the file in a tab. A relative link is relative to the folder of the Markdown file, and a link that starts with `/` is relative to the workspace, as on GitHub. Links outside the workspace and links to other schemes do nothing. In a Markdown file in `/tmp`, only links to files in `/tmp` open, and a link that starts with `/` is a full path.
 - Images of the workspace come from the codespace, up to 64 MB each. Images on the web load from the web. The reload button of the file view also reads the images again.
 
 ### Download files
@@ -270,7 +288,7 @@ To copy files from your machine to the workspace, do one of these steps:
 
 - Drag the files onto a folder in the files panel. If you drop the files on a file, they go into the folder of this file.
 - In the files panel, right-click a folder and choose **Upload files…**.
-- Click the upload button above the panel. The files go into the selected folder.
+- Click the upload button above the files. The files go into the selected folder.
 
 If the folder has a file with the same name, the client asks before it replaces the file. A file shows in the workspace only after all of it arrives. A cancelled or failed upload does not leave files.
 

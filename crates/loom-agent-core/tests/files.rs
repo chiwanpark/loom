@@ -1,7 +1,9 @@
 use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
-use loom_agent_core::files::{list_directory, read_chunk, read_file, write_file};
+use loom_agent_core::files::{
+    create_directory, delete_path, list_directory, read_chunk, read_file, write_file,
+};
 use loom_proto::{EntryKind, ErrorCode, FileVersion, MAX_FILE_CHUNK};
 use loom_tools::{FileAccess, Workspace};
 
@@ -284,4 +286,136 @@ async fn reads_raw_chunks_of_any_file_for_downloads() {
     assert_eq!(err.code, ErrorCode::BadRequest);
     let err = read_chunk(root, "missing", 0, 10).await.unwrap_err();
     assert_eq!(err.code, ErrorCode::NotFound);
+}
+
+#[tokio::test]
+async fn creates_directories_in_directories_that_exist() {
+    let (_dir, workspace) = workspace();
+    let root = workspace.root();
+    create_directory(root, "src").await.unwrap();
+    create_directory(root, "src/nested").await.unwrap();
+    assert!(root.join("src/nested").is_dir());
+
+    std::fs::write(root.join("a.txt"), "a").unwrap();
+    for (path, code) in [
+        ("src", ErrorCode::Conflict),
+        ("a.txt", ErrorCode::Conflict),
+        ("a.txt/x", ErrorCode::BadRequest),
+        ("missing/x", ErrorCode::NotFound),
+        ("", ErrorCode::BadRequest),
+        ("../x", ErrorCode::BadRequest),
+        ("/etc/x", ErrorCode::BadRequest),
+    ] {
+        let err = create_directory(root, path).await.unwrap_err();
+        assert_eq!(err.code, code, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn deletes_files_and_directories_but_not_what_links_lead_to() {
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("keep.txt"), "keep").unwrap();
+    let (_dir, workspace) = workspace();
+    let root = workspace.root();
+    std::fs::create_dir_all(root.join("src/nested")).unwrap();
+    std::fs::write(root.join("src/nested/a.txt"), "a").unwrap();
+    std::fs::write(root.join("b.txt"), "b").unwrap();
+    std::os::unix::fs::symlink(outside.path(), root.join("link")).unwrap();
+    std::os::unix::fs::symlink(outside.path(), root.join("src/link")).unwrap();
+    std::os::unix::fs::symlink("nowhere", root.join("broken")).unwrap();
+
+    for (path, code) in [
+        ("", ErrorCode::BadRequest),
+        (".", ErrorCode::BadRequest),
+        ("..", ErrorCode::BadRequest),
+        ("src/..", ErrorCode::BadRequest),
+        ("/etc/passwd", ErrorCode::BadRequest),
+        ("link/keep.txt", ErrorCode::BadRequest),
+        ("missing.txt", ErrorCode::NotFound),
+    ] {
+        let err = delete_path(&workspace, path).await.unwrap_err();
+        assert_eq!(err.code, code, "{path}");
+    }
+    for path in ["b.txt", "src", "link", "broken"] {
+        delete_path(&workspace, path).await.unwrap();
+    }
+    assert_eq!(std::fs::read_dir(root).unwrap().count(), 0);
+    assert!(outside.path().join("keep.txt").exists());
+}
+
+#[tokio::test]
+async fn a_delete_waits_for_a_tool_call_on_the_same_file() {
+    let (_dir, workspace) = workspace();
+    let path = workspace.root().join("a.txt");
+    std::fs::write(&path, "one").unwrap();
+
+    let guard = workspace.locks().lock_file(&path, FileAccess::Write).await;
+    let delete = tokio::spawn({
+        let workspace = workspace.clone();
+        async move { delete_path(&workspace, "a.txt").await }
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!delete.is_finished());
+    assert!(path.exists());
+    drop(guard);
+    delete.await.unwrap().unwrap();
+    assert!(!path.exists());
+}
+
+#[tokio::test]
+async fn reaches_the_temporary_directory_with_absolute_paths() {
+    let (_dir, workspace) = workspace();
+    let root = workspace.root();
+    let temp = tempfile::tempdir_in("/tmp").unwrap();
+    let base = temp.path().to_str().unwrap().to_owned();
+    let name = temp.path().file_name().unwrap().to_str().unwrap();
+    std::os::unix::fs::symlink("/etc", temp.path().join("escape")).unwrap();
+
+    let top = list_directory(root, "/tmp").await.unwrap();
+    assert_eq!(top.path, "/tmp");
+    assert!(top.truncated || top.entries.iter().any(|e| e.name == name));
+
+    let dir = format!("{base}/new");
+    create_directory(root, &dir).await.unwrap();
+    let file = format!("{dir}/a.txt");
+    std::fs::write(&file, "one").unwrap();
+    let listing = list_directory(root, &dir).await.unwrap();
+    assert_eq!(names(&listing), vec![("a.txt", EntryKind::File, false)]);
+    let read = read_file(root, &file).await.unwrap();
+    assert_eq!((read.path.as_str(), read.text.as_str()), (&*file, "one"));
+    write_file(&workspace, &file, "two".into(), read.version)
+        .await
+        .unwrap();
+    let chunk = read_chunk(root, &file, 0, 10).await.unwrap();
+    assert_eq!(chunk.data, b"two");
+
+    for path in [
+        "/tmp/../etc/passwd".to_owned(),
+        "/tmpfile".to_owned(),
+        format!("{base}/escape/passwd"),
+    ] {
+        let err = read_file(root, &path).await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::BadRequest, "{path}");
+    }
+    let err = delete_path(&workspace, "/tmp").await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::BadRequest);
+    delete_path(&workspace, &dir).await.unwrap();
+    assert!(!temp.path().join("new").exists());
+}
+
+#[tokio::test]
+async fn refuses_to_delete_a_directory_that_has_the_workspace() {
+    let temp = tempfile::tempdir_in("/tmp").unwrap();
+    let base = temp.path().to_str().unwrap();
+    std::fs::create_dir_all(temp.path().join("a/ws/src")).unwrap();
+    let workspace = Workspace::new(temp.path().join("a/ws")).unwrap();
+
+    for path in [format!("{base}/a"), format!("{base}/a/ws")] {
+        let err = delete_path(&workspace, &path).await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::BadRequest, "{path}");
+    }
+    assert!(workspace.root().join("src").is_dir());
+    delete_path(&workspace, &format!("{base}/a/ws/src"))
+        .await
+        .unwrap();
 }

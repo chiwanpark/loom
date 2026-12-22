@@ -1146,6 +1146,46 @@ async fn a_phone_browses_the_workspace_and_reads_highlighted_files() {
     assert!(!saved.exists());
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_creates_and_deletes_in_the_workspace_and_in_tmp() {
+    let host = Host::start(Vec::new()).await;
+    let ws = host.root.join("ws");
+    let temp = tempfile::tempdir_in("/tmp").unwrap();
+    let base = temp.path().to_str().unwrap().to_owned();
+    std::fs::write(temp.path().join("a.txt"), "a").unwrap();
+    let (_dir, _loom, conn) = phone(&host).await;
+
+    conn.clone().create_directory("src".into()).await.unwrap();
+    assert!(ws.join("src").is_dir());
+    let taken = conn
+        .clone()
+        .create_directory("src".into())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&taken, LoomError::Api { code, .. } if code == "Conflict"),
+        "{taken:?}"
+    );
+    conn.clone().delete_path("src".into()).await.unwrap();
+    assert!(!ws.join("src").exists());
+
+    let top = conn.clone().list_directory("/tmp".into()).await.unwrap();
+    assert_eq!(top.path, "/tmp");
+    assert!(top.truncated || top.entries.iter().any(|e| e.path == base));
+    let listing = conn.clone().list_directory(base.clone()).await.unwrap();
+    let file = listing.entries[0].path.clone();
+    assert_eq!(file, format!("{base}/a.txt"));
+    let view = conn.clone().read_file(file.clone()).await.unwrap();
+    assert_eq!((view.path, view.lines.len()), (file.clone(), 1));
+    conn.clone()
+        .create_directory(format!("{base}/new"))
+        .await
+        .unwrap();
+    assert!(temp.path().join("new").is_dir());
+    conn.clone().delete_path(file).await.unwrap();
+    assert!(!temp.path().join("a.txt").exists());
+}
+
 fn git(dir: &std::path::Path, args: &[&str]) {
     let status = std::process::Command::new("git")
         .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])

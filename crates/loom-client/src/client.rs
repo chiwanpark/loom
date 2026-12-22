@@ -687,6 +687,20 @@ impl Client {
         }
     }
 
+    pub async fn create_directory(&self, path: &str) -> Result<()> {
+        self.ok(Command::CreateDirectory {
+            path: path.to_owned(),
+        })
+        .await
+    }
+
+    pub async fn delete_path(&self, path: &str) -> Result<()> {
+        self.ok(Command::DeletePath {
+            path: path.to_owned(),
+        })
+        .await
+    }
+
     pub async fn workspace_changes(
         &self,
         directory: Option<&str>,

@@ -1033,6 +1033,24 @@ impl AgentConnection {
             .run(async move { client.write_file(&path, text, expected).await })
     }
 
+    pub fn create_directory(
+        &self,
+        path: String,
+    ) -> impl Future<Output = Option<loom_client::Result<()>>> + use<> {
+        let client = self.client.clone();
+        self.backend
+            .run(async move { client.create_directory(&path).await })
+    }
+
+    pub fn delete_path(
+        &self,
+        path: String,
+    ) -> impl Future<Output = Option<loom_client::Result<()>>> + use<> {
+        let client = self.client.clone();
+        self.backend
+            .run(async move { client.delete_path(&path).await })
+    }
+
     pub fn read_notes(
         &self,
         directory: Option<String>,
