@@ -585,10 +585,12 @@ impl MediaView {
                 )
                 .into_any_element(),
             _ => div()
+                .flex()
                 .size_full()
                 .p_2()
                 .child(
                     img(image.clone())
+                        .debug_selector(|| "media-image".into())
                         .size_full()
                         .object_fit(ObjectFit::ScaleDown),
                 )
