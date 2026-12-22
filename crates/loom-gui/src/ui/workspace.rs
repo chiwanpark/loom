@@ -3242,16 +3242,13 @@ impl Workspace {
             _ => body,
         };
         // Scrolls sideways when the panel is too narrow for all the tabs.
-        let header = h_flex()
+        let tabs = h_flex()
             .id("right-tabs")
-            .w_full()
-            .h(Tab::container_height())
-            .flex_none()
+            .flex_1()
+            .min_w_0()
+            .h_full()
             .overflow_x_scroll()
-            .px_2()
-            .gap_1()
-            .border_b_1()
-            .border_color(theme.border)
+            .gap_0p5()
             .child(
                 Button::new("right-codespaces")
                     .debug_selector(|| "right-codespaces".into())
@@ -3329,11 +3326,35 @@ impl Workspace {
                         this.right_tab = RightTab::Ports;
                         cx.notify();
                     })),
-            )
-            .child(div().flex_1())
-            .when_some(branch.filter(|_| tab == RightTab::Changes), |el, branch| {
-                el.child(
+            );
+        let header = h_flex()
+            .w_full()
+            .h(Tab::container_height())
+            .flex_none()
+            .px_1()
+            .gap_0p5()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(tabs)
+            .child(
+                Button::new("collapse-right")
+                    .debug_selector(|| "collapse-right".into())
+                    .flex_none()
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::PanelRightClose)
+                    .tooltip("Hide the right panel (ctrl-alt-b)")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.show_right = false;
+                        cx.notify();
+                    })),
+            );
+        let tools = h_flex().w_full().flex_none().px_1().pt_1().gap_0p5();
+        let tools = match (tab, branch, tree) {
+            (RightTab::Changes, Some(branch), _) => Some(
+                tools.child(
                     h_flex()
+                        .px_1()
                         .min_w_0()
                         .gap_1()
                         .text_xs()
@@ -3350,82 +3371,100 @@ impl Workspace {
                                 .whitespace_nowrap()
                                 .child(branch),
                         ),
-                )
-            })
-            .when_some(tree.clone(), |el, tree| {
+                ),
+            ),
+            (RightTab::Files, _, Some(tree)) => {
+                let new_folder = tree.clone();
                 let collapse = tree.clone();
                 let upload = tree.clone();
-                el.child(
-                    Button::new("upload-files")
-                        .ghost()
-                        .xsmall()
-                        .icon(Icon::new(gpui_kit_assets::IconName::Upload))
-                        .tooltip("Upload files to the selected folder")
-                        .on_click(cx.listener(move |_, _, window, cx| {
-                            upload.update(cx, |tree, cx| {
-                                tree.prompt_upload(tree.upload_folder(), window, cx)
-                            })
-                        })),
-                )
-                .child(
-                    Button::new("refresh-files")
-                        .ghost()
-                        .xsmall()
-                        .icon(IconName::RefreshCw)
-                        .tooltip("Refresh")
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            tree.update(cx, |tree, cx| tree.refresh(cx))
-                        })),
-                )
-                .child(
-                    Button::new("collapse-files")
-                        .ghost()
-                        .xsmall()
-                        .icon(IconName::ChevronsUpDown)
-                        .tooltip("Collapse all folders")
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            collapse.update(cx, |tree, cx| tree.collapse_all(cx))
-                        })),
-                )
-            })
-            .when(tab == RightTab::Codespaces, |el| {
-                el.child(
-                    Button::new("new-codespace")
-                        .debug_selector(|| "new-codespace".into())
-                        .ghost()
-                        .xsmall()
-                        .icon(IconName::Plus)
-                        .tooltip("New codespace (ctrl-alt-n)")
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.oracle_picker(window, cx)),
+                Some(
+                    tools
+                        .justify_end()
+                        .child(
+                            Button::new("new-folder")
+                                .debug_selector(|| "new-folder".into())
+                                .ghost()
+                                .xsmall()
+                                .icon(Icon::new(gpui_kit_assets::IconName::FolderPlus))
+                                .tooltip("New folder in the selected folder")
+                                .on_click(cx.listener(move |_, _, window, cx| {
+                                    new_folder.update(cx, |tree, cx| {
+                                        tree.prompt_new_folder(tree.upload_folder(), window, cx)
+                                    })
+                                })),
+                        )
+                        .child(
+                            Button::new("upload-files")
+                                .debug_selector(|| "upload-files".into())
+                                .ghost()
+                                .xsmall()
+                                .icon(Icon::new(gpui_kit_assets::IconName::Upload))
+                                .tooltip("Upload files to the selected folder")
+                                .on_click(cx.listener(move |_, _, window, cx| {
+                                    upload.update(cx, |tree, cx| {
+                                        tree.prompt_upload(tree.upload_folder(), window, cx)
+                                    })
+                                })),
+                        )
+                        .child(
+                            Button::new("refresh-files")
+                                .debug_selector(|| "refresh-files".into())
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::RefreshCw)
+                                .tooltip("Refresh")
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    tree.update(cx, |tree, cx| tree.refresh(cx))
+                                })),
+                        )
+                        .child(
+                            Button::new("collapse-files")
+                                .debug_selector(|| "collapse-files".into())
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::ChevronsUpDown)
+                                .tooltip("Collapse all folders")
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    collapse.update(cx, |tree, cx| tree.collapse_all(cx))
+                                })),
                         ),
                 )
-                .child(
-                    Button::new("pair")
-                        .ghost()
-                        .xsmall()
-                        .icon(IconName::Network)
-                        .tooltip("Pair with an oracle")
-                        .on_click(cx.listener(|this, _, window, cx| this.pair_dialog(window, cx))),
-                )
-            })
-            .child(
-                Button::new("collapse-right")
-                    .ghost()
-                    .xsmall()
-                    .icon(IconName::PanelRightClose)
-                    .tooltip("Hide the right panel (ctrl-alt-b)")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.show_right = false;
-                        cx.notify();
-                    })),
-            );
+            }
+            (RightTab::Codespaces, _, _) => Some(
+                tools
+                    .justify_end()
+                    .child(
+                        Button::new("new-codespace")
+                            .debug_selector(|| "new-codespace".into())
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Plus)
+                            .tooltip("New codespace (ctrl-alt-n)")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.oracle_picker(window, cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new("pair")
+                            .debug_selector(|| "pair".into())
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Network)
+                            .tooltip("Pair with an oracle")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.pair_dialog(window, cx)),
+                            ),
+                    ),
+            ),
+            _ => None,
+        };
         v_flex()
             .size_full()
             .border_l_1()
             .border_color(theme.border)
             .bg(theme.sidebar)
             .child(header)
+            .children(tools)
             .child(body)
             .into_any_element()
     }
@@ -6435,6 +6474,43 @@ mod tests {
         cx.simulate_keystrokes("ctrl-shift-b");
         cx.run_until_parked();
         assert!(right(cx) == (true, RightTab::Codespaces));
+    }
+
+    #[gpui::test]
+    fn the_buttons_of_the_right_panel_stay_in_view(cx: &mut TestAppContext) {
+        let agent = TestAgent::start();
+        let (ws, _conn, cx) = connected(&agent, cx);
+        let tabs: [(RightTab, &[&'static str]); 3] = [
+            (RightTab::Codespaces, &["new-codespace", "pair"]),
+            (
+                RightTab::Files,
+                &[
+                    "new-folder",
+                    "upload-files",
+                    "refresh-files",
+                    "collapse-files",
+                ],
+            ),
+            (RightTab::Ports, &[]),
+        ];
+        for (tab, buttons) in tabs {
+            ws.update(cx, |ws, cx| {
+                ws.show_right = true;
+                ws.right_tab = tab;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let width = cx.update(|window, _| window.viewport_size().width);
+            let hide = cx.debug_bounds("collapse-right").unwrap();
+            assert!(hide.right() <= width, "{hide:?}");
+            for button in buttons {
+                let bounds = cx.debug_bounds(button).unwrap();
+                assert!(
+                    bounds.right() <= width && bounds.top() >= hide.bottom(),
+                    "{button}: {bounds:?}"
+                );
+            }
+        }
     }
 
     #[gpui::test]
