@@ -964,6 +964,34 @@ mod tests {
     }
 
     #[gpui::test]
+    fn fitted_images_fill_the_view_whatever_their_shape(cx: &mut TestAppContext) {
+        use gpui::px;
+
+        let agent = TestAgent::start();
+        for (name, width, height) in [
+            ("tall.png", 1000, 3000),
+            ("wide.png", 3000, 300),
+            ("small.png", 30, 20),
+        ] {
+            let mut png = std::io::Cursor::new(Vec::new());
+            image::RgbaImage::new(width, height)
+                .write_to(&mut png, image::ImageFormat::Png)
+                .unwrap();
+            agent.write(name, png.into_inner());
+            let (view, cx) = open(&agent, name, cx);
+            media(&view, cx);
+            cx.run_until_parked();
+            for (width, height) in [(1200., 700.), (500., 900.)] {
+                cx.simulate_resize(gpui::size(px(width), px(height)));
+                cx.run_until_parked();
+                let body = cx.debug_bounds("media-body").unwrap();
+                let image = cx.debug_bounds("media-image").unwrap();
+                assert_eq!(image, body.inset(px(8.)), "{name} in {width} × {height}");
+            }
+        }
+    }
+
+    #[gpui::test]
     fn files_that_only_look_like_images_say_so(cx: &mut TestAppContext) {
         let agent = TestAgent::start();
         agent.write("broken.png", "not an image");
