@@ -315,7 +315,7 @@ The agent also finds the repositories in `/workspaces` when it starts. A session
 
 The oracle keeps the notes of each directory of an environment, with a revision number. A new codespace gets the notes of its environment. While the codespace runs, the agent does not send each change of its notes to the oracle. The agent sends its notes at these times:
 
-- When you archive a session that changed the notes. One model call with the model of the session cleans up the notes for the archived session.
+- When you archive a session and the notes of its directory changed, by you or by a session. If the archived session changed the notes, one model call with the model of the session cleans them up first.
 - Before the codespace stops or closes. The oracle waits up to 3 minutes for the agent before it stops the instance.
 
 The agent sends its notes with the revision that its notes started from. If a different codespace or a device changed the notes of the directory after that revision, the oracle refuses the notes. Then the agent gets the latest notes, merges them into its notes with one model call, and sends them again. After 3 refusals, the oracle keeps its notes. When a codespace resumes, the agent gets the latest notes of the directory if its own notes did not change. The agent also sends a summary of each session: the title, the state, and the model.

@@ -314,6 +314,31 @@ pub(crate) fn merge_session_notes<'a>(
         .join("\n")
 }
 
+pub(crate) fn join_slash_notes(texts: &mut BTreeMap<String, String>) -> Vec<(String, String)> {
+    let slashed: Vec<String> = texts
+        .keys()
+        .filter(|directory| directory.len() > 1 && directory.ends_with('/'))
+        .cloned()
+        .collect();
+    let mut changed = Vec::new();
+    for old in slashed {
+        let text = texts.remove(&old).unwrap_or_default();
+        let directory = old.trim_end_matches('/').to_owned();
+        let kept = texts.entry(directory.clone()).or_default();
+        if text.trim().is_empty() || kept.contains(text.trim_end()) {
+            continue;
+        }
+        if text.contains(kept.trim_end()) {
+            *kept = text;
+        } else {
+            *kept = format!("{}\n\n{text}", kept.trim_end());
+        }
+        changed.push((directory, kept.clone()));
+        changed.push((old, String::new()));
+    }
+    changed
+}
+
 fn notes(ctx: &ToolContext) -> Result<&Arc<dyn NotesAccess>, ToolError> {
     ctx.notes
         .as_ref()
@@ -484,6 +509,34 @@ impl Tool for NotesWriteTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notes_under_a_directory_with_a_slash_join_its_notes() {
+        let mut texts: BTreeMap<String, String> = [
+            ("/ws/a", "# A\n"),
+            ("/ws/a/", "- mine\n"),
+            ("/ws/b/", "- only\n"),
+            ("/ws/c", "# C\n- same\n"),
+            ("/ws/c/", "- same\n"),
+            ("/ws/d", "# D\n"),
+            ("/ws/d/", ""),
+        ]
+        .map(|(directory, text)| (directory.to_owned(), text.to_owned()))
+        .into();
+        let changed = join_slash_notes(&mut texts);
+        let expected = [
+            ("/ws/a", "# A\n\n- mine\n"),
+            ("/ws/b", "- only\n"),
+            ("/ws/c", "# C\n- same\n"),
+            ("/ws/d", "# D\n"),
+        ]
+        .map(|(directory, text)| (directory.to_owned(), text.to_owned()));
+        assert_eq!(texts, expected.clone().into());
+        let changed: BTreeMap<String, String> = changed.into_iter().collect();
+        assert_eq!(changed["/ws/a"], expected[0].1);
+        assert_eq!(changed["/ws/a/"], "");
+        assert!(!changed.contains_key("/ws/c"));
+    }
 
     #[test]
     fn session_notes_merge_under_their_titles() {

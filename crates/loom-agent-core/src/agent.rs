@@ -18,7 +18,7 @@ use crate::directories;
 use crate::environment::{EnvSnapshot, Environment};
 use crate::error::{CoreError, Result};
 use crate::metrics::Metrics;
-use crate::notes::{NotesBook, merge_session_notes};
+use crate::notes::{NotesBook, join_slash_notes, merge_session_notes};
 use crate::notes_cleanup;
 use crate::observer::{Observers, SessionObserver};
 use crate::runtime::{Runtime, RuntimeCell};
@@ -250,6 +250,11 @@ impl Agent {
         let jobs = open_jobs(options.persist, &data, workspace.root())?;
         let runtime = RuntimeCell::new(runtime);
         let mut texts = stored.directory_notes;
+        for (directory, text) in join_slash_notes(&mut texts) {
+            if let Some(store) = &store {
+                store.save_directory_notes(&directory, &text);
+            }
+        }
         if texts.is_empty() {
             // A store from before the notes of each directory: they start
             // from the agent's notes, or from the sessions' own notes.
@@ -617,6 +622,7 @@ impl Agent {
     pub async fn set_archived(&self, id: &SessionId, archived: bool) -> Result<SessionInfo> {
         let session = self.session(id)?;
         if archived && session.is_empty() {
+            self.sync_notes_after(&session);
             let mut info = session.info();
             info.archived = true;
             self.remove_session(id)?;
@@ -626,7 +632,7 @@ impl Agent {
         let info;
         if archived {
             session.set_archived(true);
-            self.clean_up_notes_after(&session);
+            self.sync_notes_after(&session);
             info = session.info();
             self.notify(AgentNotice::SessionUpdated(Box::new(info.clone())));
             self.remove_unused_worktree(session.directory()).await;
@@ -640,26 +646,24 @@ impl Agent {
         Ok(info)
     }
 
-    fn clean_up_notes_after(&self, session: &Session) {
-        let cleanup = self.inner.runtime.current().config.tools.notes.cleanup;
-        if !cleanup && self.inner.notes_sync.is_none() {
-            return;
-        }
+    fn sync_notes_after(&self, session: &Session) {
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
             return;
         };
-        let Some(input) = session.take_notes_cleanup() else {
-            return;
-        };
+        let enabled = self.inner.runtime.current().config.tools.notes.cleanup;
+        let cleanup = (enabled && !session.is_empty())
+            .then(|| session.take_notes_cleanup())
+            .flatten();
         let notes = session.notes();
+        let runtime = self.inner.runtime.clone();
         let Some(sync) = self.inner.notes_sync.clone() else {
-            handle.spawn(notes_cleanup::run(notes, self.inner.runtime.clone(), input));
+            if let Some(input) = cleanup {
+                handle.spawn(notes_cleanup::run(notes, runtime, input));
+            }
             return;
         };
-        let runtime = self.inner.runtime.clone();
+        let model = session.model_ref();
         handle.spawn(async move {
-            let model = Some(input.model.clone());
-            let cleanup = cleanup.then_some(input);
             log_sync(&shared_notes::sync(&sync, &notes, &runtime, model, cleanup).await);
         });
     }
@@ -679,20 +683,24 @@ impl Agent {
                 new_session_model(&runtime, None).ok().flatten()
             });
         let mut outcome = SyncOutcome::Unchanged;
+        let mut failed = None;
         for notes in self.inner.notes.all() {
             let result =
                 shared_notes::sync(sync, &notes, &self.inner.runtime, model.clone(), None).await;
             log_sync(&result);
-            match result? {
-                SyncOutcome::Unchanged => {}
-                SyncOutcome::Saved if outcome == SyncOutcome::Unchanged => {
+            match result {
+                Ok(SyncOutcome::Unchanged) => {}
+                Ok(SyncOutcome::Saved) if outcome == SyncOutcome::Unchanged => {
                     outcome = SyncOutcome::Saved
                 }
-                SyncOutcome::Saved => {}
-                SyncOutcome::Refused => outcome = SyncOutcome::Refused,
+                Ok(SyncOutcome::Saved) => {}
+                Ok(SyncOutcome::Refused) => outcome = SyncOutcome::Refused,
+                Err(err) => {
+                    failed.get_or_insert(format!("{}: {err}", notes.directory()));
+                }
             }
         }
-        Ok(outcome)
+        failed.map_or(Ok(outcome), Err)
     }
 
     pub fn archived_sessions(&self) -> Vec<ArchivedSessionInfo> {
@@ -787,6 +795,13 @@ impl Agent {
     pub fn notes_directory(&self, directory: Option<&str>) -> Result<String> {
         let root = self.workspace_root();
         let directory = directories::resolve(root, directory.unwrap_or_default())?;
+        if !directory.exists()
+            && let Some(session) = self.sessions().into_iter().find(|session| {
+                session.worktree_origin().is_some() && session.directory() == directory
+            })
+        {
+            return Ok(session.notes().directory().to_owned());
+        }
         Ok(directories::notes_key(root, &directory))
     }
 

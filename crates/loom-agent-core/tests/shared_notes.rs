@@ -17,6 +17,7 @@ struct Shared {
     refusals: usize,
     saves: Vec<(String, u64)>,
     directories: Vec<String>,
+    fails: Option<String>,
 }
 
 #[derive(Default)]
@@ -33,6 +34,7 @@ impl FakeShared {
             refusals,
             saves: Vec::new(),
             directories: Vec::new(),
+            fails: None,
         })))
     }
 
@@ -51,8 +53,12 @@ impl SharedNotes for FakeShared {
         self.lock().base = base;
     }
 
-    async fn latest(&self, _directory: &str) -> Result<SharedText, String> {
-        Ok(self.lock().oracle.clone())
+    async fn latest(&self, directory: &str) -> Result<SharedText, String> {
+        let shared = self.lock();
+        if shared.fails.as_deref() == Some(directory) {
+            return Err("no answer".into());
+        }
+        Ok(shared.oracle.clone())
     }
 
     async fn save(&self, directory: &str, text: &str, base: u64) -> Result<Option<u64>, String> {
@@ -99,6 +105,16 @@ fn sent(request: &CompletionRequest) -> &str {
     text
 }
 
+async fn wait_for_save(shared: &FakeShared) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while shared.lock().saves.is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the notes were not saved");
+}
+
 #[tokio::test]
 async fn archiving_a_session_cleans_up_merges_and_saves_the_shared_notes() {
     let shared = FakeShared::new(
@@ -127,13 +143,7 @@ async fn archiving_a_session_cleans_up_merges_and_saves_the_shared_notes() {
     h.agent.set_archived(session.id(), true).await.unwrap();
 
     let merged = "# A\n- two\n\n# B\n- other\n";
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while shared.lock().saves.is_empty() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("the notes were not saved");
+    wait_for_save(&shared).await;
     assert_eq!(h.agent.notes(), merged);
     let state = shared.lock();
     assert_eq!(
@@ -159,6 +169,55 @@ async fn archiving_a_session_cleans_up_merges_and_saves_the_shared_notes() {
     ] {
         assert!(text.contains(part), "{part:?} in {text}");
     }
+}
+
+#[tokio::test]
+async fn archiving_a_session_saves_the_notes_that_the_user_set() {
+    let shared = FakeShared::new(
+        "",
+        SharedText {
+            text: String::new(),
+            revision: 1,
+        },
+        0,
+    );
+    let h = harness(&shared, vec![text("Hello.")]);
+    let session = h.agent.create_session(Some(MODEL_REF)).unwrap();
+    run_turn(&session, &mut session.subscribe(None), "hi").await;
+    h.agent.set_notes("# Mine\n".into()).unwrap();
+    h.agent.set_archived(session.id(), true).await.unwrap();
+
+    wait_for_save(&shared).await;
+    assert_eq!(shared.lock().saves, [("# Mine\n".to_owned(), 1)]);
+    assert_eq!(h.agent.notes(), "# Mine\n");
+    assert_eq!(h.provider.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn archiving_an_empty_session_saves_the_notes_that_the_user_set() {
+    let shared = FakeShared::new("", SharedText::default(), 0);
+    let h = harness(&shared, vec![]);
+    let session = h.agent.create_session(Some(MODEL_REF)).unwrap();
+    h.agent.set_notes("# Mine\n".into()).unwrap();
+    h.agent.set_archived(session.id(), true).await.unwrap();
+
+    wait_for_save(&shared).await;
+    assert_eq!(shared.lock().saves[0].0, "# Mine\n");
+}
+
+#[tokio::test]
+async fn a_directory_that_fails_does_not_stop_the_notes_of_the_others() {
+    let shared = FakeShared::new("", SharedText::default(), 0);
+    let h = harness(&shared, vec![]);
+    let root = h.agent.notes_directory(None).unwrap();
+    let app = h.agent.notes_directory(Some("app")).unwrap();
+    shared.lock().fails = Some(root.clone());
+    h.agent.set_notes("# Root\n".into()).unwrap();
+    h.agent.set_notes_in(Some("app"), "# App\n".into()).unwrap();
+
+    let err = h.agent.save_shared_notes().await.unwrap_err();
+    assert_eq!(err, format!("{root}: no answer"));
+    assert_eq!(shared.lock().directories, [app]);
 }
 
 #[tokio::test]
