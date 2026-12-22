@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.CircularProgressIndicator
@@ -303,7 +304,11 @@ fun EntryRow(
             supportingContent = detail?.let { { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) } },
             trailingContent = when (entry.kind) {
                 EntryKind.DIRECTORY -> {
-                    { LoomIcon(LoomIcons.ChevronRight, null, size = 18.dp, tint = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    {
+                        Box(Modifier.width(48.dp), contentAlignment = Alignment.Center) {
+                            LoomIcon(LoomIcons.ChevronRight, null, size = 20.dp, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
                 }
                 EntryKind.FILE -> {
                     { DownloadButton(downloading, onDownload, onCancelDownload, iconSize = 20.dp) }
