@@ -6707,9 +6707,13 @@ mod tests {
             ws.new_session(conn.clone(), window, cx)
         });
         wait_until(cx, |cx| {
-            ws.read(cx)
-                .active_group()
-                .is_some_and(|g| g.chat(cx).is_some())
+            let conn = conn.read(cx);
+            conn.git_directory.is_some()
+                && conn.git.changes.is_some()
+                && ws
+                    .read(cx)
+                    .active_group()
+                    .is_some_and(|g| g.chat(cx).is_some())
         });
         let conversation = ws.read_with(cx, |ws, cx| {
             let chat = ws.active_group().unwrap().chat(cx).unwrap();
