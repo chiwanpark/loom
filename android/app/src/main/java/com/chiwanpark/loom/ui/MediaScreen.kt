@@ -194,6 +194,7 @@ fun MediaScreen(app: LoomApplication, link: AgentLink, path: String, kind: Media
                 subtitleIsPath = true,
                 onBack = { app.navigator.pop() },
             ) {
+                DownloadAction(app, link, path)
                 IconButton(onClick = { reload++ }) { LoomIcon(LoomIcons.Refresh, "Reload") }
             }
         },

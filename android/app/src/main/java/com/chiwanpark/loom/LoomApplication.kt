@@ -38,6 +38,7 @@ class LoomApplication : Application() {
         private set
     lateinit var forwarding: Forwarding
         private set
+    val downloads = Downloads(this)
 
     private val foregroundState = MutableStateFlow(false)
 

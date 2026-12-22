@@ -118,6 +118,7 @@ internal fun pathSubtitle(link: AgentLink, path: String): String? {
 fun FilesPanel(app: LoomApplication, link: AgentLink, path: String, onPath: (String) -> Unit) {
     var reload by remember { mutableIntStateOf(0) }
     val listing = rememberLoaded(link, reload, path) { link.connection().listDirectory(path) }
+    val download = rememberDownload(app, link)
 
     Column(Modifier.fillMaxSize()) {
         PanelHeader(pathSubtitle(link, path), isPath = true, leading = if (path.isEmpty()) {
@@ -134,14 +135,20 @@ fun FilesPanel(app: LoomApplication, link: AgentLink, path: String, onPath: (Str
             }
             LazyColumn(Modifier.fillMaxSize()) {
                 items(directory.entries, key = { it.name }) { entry ->
-                    EntryRow(entry) {
-                        when (entry.kind) {
-                            EntryKind.DIRECTORY -> onPath(entry.path)
-                            EntryKind.FILE ->
-                                app.navigator.push(Screen.File(link.host, link.instance, entry.path))
-                            EntryKind.OTHER -> {}
-                        }
-                    }
+                    EntryRow(
+                        entry,
+                        downloading = app.downloads.running(link, entry.path),
+                        onDownload = { download(entry.path) },
+                        onCancelDownload = { app.downloads.cancel(link, entry.path) },
+                        onOpen = {
+                            when (entry.kind) {
+                                EntryKind.DIRECTORY -> onPath(entry.path)
+                                EntryKind.FILE ->
+                                    app.navigator.push(Screen.File(link.host, link.instance, entry.path))
+                                EntryKind.OTHER -> {}
+                            }
+                        },
+                    )
                     HorizontalDivider()
                 }
                 if (directory.truncated) {
@@ -160,7 +167,13 @@ fun FilesPanel(app: LoomApplication, link: AgentLink, path: String, onPath: (Str
 }
 
 @Composable
-private fun EntryRow(entry: FileEntry, onOpen: () -> Unit) {
+fun EntryRow(
+    entry: FileEntry,
+    downloading: Boolean,
+    onDownload: () -> Unit,
+    onCancelDownload: () -> Unit,
+    onOpen: () -> Unit,
+) {
     val icon = when (entry.kind) {
         EntryKind.DIRECTORY -> if (entry.symlink) LoomIcons.FolderSymlink else LoomIcons.Folder
         EntryKind.FILE -> if (entry.symlink) LoomIcons.FileSymlink else LoomIcons.File
@@ -186,10 +199,14 @@ private fun EntryRow(entry: FileEntry, onOpen: () -> Unit) {
         },
         headlineContent = { Text(entry.name, maxLines = 1, overflow = TextOverflow.MiddleEllipsis) },
         supportingContent = detail?.let { { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) } },
-        trailingContent = if (entry.kind == EntryKind.DIRECTORY) {
-            { LoomIcon(LoomIcons.ChevronRight, null, size = 18.dp, tint = MaterialTheme.colorScheme.onSurfaceVariant) }
-        } else {
-            null
+        trailingContent = when (entry.kind) {
+            EntryKind.DIRECTORY -> {
+                { LoomIcon(LoomIcons.ChevronRight, null, size = 18.dp, tint = MaterialTheme.colorScheme.onSurfaceVariant) }
+            }
+            EntryKind.FILE -> {
+                { DownloadButton(downloading, onDownload, onCancelDownload, iconSize = 20.dp) }
+            }
+            EntryKind.OTHER -> null
         },
     )
 }
@@ -231,6 +248,7 @@ fun FileScreen(app: LoomApplication, link: AgentLink, path: String) {
                 onBack = { app.navigator.pop() },
             ) {
                 WrapButton(app)
+                DownloadAction(app, link, path)
                 IconButton(onClick = { reload++ }) { LoomIcon(LoomIcons.Refresh, "Reload") }
             }
         },
