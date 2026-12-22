@@ -58,7 +58,9 @@ pub fn notes_directory(root: &Path, dir: &Path) -> PathBuf {
         return dir.to_path_buf();
     };
     match source_repository(&worktrees.join(name)) {
-        Some(source) if source.starts_with(root) => source.join(parts.as_path()),
+        Some(source) if source.starts_with(root) => {
+            source.join(parts.as_path()).components().collect()
+        }
         _ => dir.to_path_buf(),
     }
 }
@@ -395,6 +397,7 @@ mod tests {
         assert_eq!(path, root.join("worktrees/app-fix-login"));
         assert!(path.join("README.md").is_file());
         assert_eq!(notes_directory(&root, &path), app);
+        assert_eq!(notes_key(&root, &path), app.display().to_string());
         std::fs::create_dir_all(path.join("src")).unwrap();
         assert_eq!(notes_directory(&root, &path.join("src")), app.join("src"));
         assert_eq!(notes_directory(&root, &app), app);

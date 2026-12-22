@@ -107,6 +107,33 @@ async fn an_archived_session_gives_back_its_clean_worktree_and_gets_it_again() {
 }
 
 #[tokio::test]
+async fn a_removed_worktree_keeps_the_notes_of_its_repository() {
+    let h = harness(vec![text("hello")]);
+    let session = worktree_session(&h, "feature").await;
+    let path = session.directory();
+    let directory = path.to_str().unwrap();
+    h.agent
+        .set_notes_in(Some(directory), "- mine\n".into())
+        .unwrap();
+    assert_eq!(
+        h.agent.notes_directory(Some(directory)).unwrap(),
+        h.agent.notes_directory(Some("app")).unwrap()
+    );
+
+    h.agent.set_archived(session.id(), true).await.unwrap();
+    assert!(!path.exists());
+    assert_eq!(h.agent.notes_in(Some("app")).unwrap(), "- mine\n");
+    assert_eq!(h.agent.notes_in(Some(directory)).unwrap(), "- mine\n");
+    h.agent.shutdown().await;
+
+    let (agent, _) = h.reopen(test_config(PolicyAction::Allow), vec![]);
+    assert_eq!(agent.notes_in(Some(directory)).unwrap(), "- mine\n");
+    agent.set_archived(session.id(), false).await.unwrap();
+    assert!(path.exists());
+    assert_eq!(agent.notes_in(Some(directory)).unwrap(), "- mine\n");
+}
+
+#[tokio::test]
 async fn a_worktree_with_changes_or_in_use_stays() {
     let h = harness(vec![text("one"), text("two")]);
     let session = worktree_session(&h, "feature").await;

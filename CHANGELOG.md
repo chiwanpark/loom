@@ -2,6 +2,14 @@
 
 All notable changes to Loom are listed here, newest first. Versions follow [Semantic Versioning](https://semver.org). While Loom is on 0.x, a minor version may include breaking changes.
 
+## Unreleased
+
+### Fixes
+
+- **Notes of worktree sessions.** A session in a worktree now uses the notes of its repository. Before, it had its own notes, which other sessions did not see. When the agent starts, it adds these separate notes to the notes of the repository. See [Notes](doc/sessions.md#notes).
+- **Notes that you edit in a codespace.** When you archive a session, the agent also sends the notes that only you changed to the oracle, so new codespaces get them. Before, it sent them only when the codespace stopped or closed.
+- **Notes when a codespace stops or closes.** If the agent cannot send the notes of one directory, it still sends the notes of the others.
+
 ## 0.20.0
 
 ### New features
