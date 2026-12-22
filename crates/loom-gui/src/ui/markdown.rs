@@ -1,6 +1,8 @@
+use std::path::Path;
 use std::sync::Arc;
 
 use gpui::{Image, ImageFormat, ImageSource};
+use loom_client::proto::TEMP_DIR;
 
 use crate::ui::media_view::{MediaKind, media_kind};
 
@@ -55,7 +57,17 @@ pub fn target(file: &str, url: &str) -> Option<Target> {
             part => parts.push(part),
         }
     }
-    (!parts.is_empty()).then(|| Target::File(parts.join("/")))
+    if parts.is_empty() {
+        return None;
+    }
+    let path = parts.join("/");
+    if !file.starts_with('/') {
+        return Some(Target::File(path));
+    }
+    let path = format!("/{path}");
+    Path::new(&path)
+        .starts_with(TEMP_DIR)
+        .then_some(Target::File(path))
 }
 
 fn is_scheme(text: &str) -> bool {
@@ -130,6 +142,11 @@ mod tests {
         assert_eq!(target("doc/a.md", "#usage"), None);
         assert_eq!(target("doc/a.md", "../../etc/passwd"), None);
         assert_eq!(target("doc/a.md", ".."), None);
+        assert_eq!(target("/tmp/doc/a.md", "b.png"), file("/tmp/doc/b.png"));
+        assert_eq!(target("/tmp/doc/a.md", "../b.md"), file("/tmp/b.md"));
+        assert_eq!(target("/tmp/doc/a.md", "/tmp/b.md"), file("/tmp/b.md"));
+        assert_eq!(target("/tmp/a.md", "../etc/passwd"), None);
+        assert_eq!(target("/tmp/a.md", "/etc/passwd"), None);
     }
 
     #[test]

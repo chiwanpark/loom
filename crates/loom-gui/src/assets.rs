@@ -56,6 +56,7 @@ gpui_kit_assets::icon_assets!(
         FileSymlink,
         FoldVertical,
         FolderGit2,
+        FolderPlus,
         Gauge,
         GitBranch,
         GitFork,

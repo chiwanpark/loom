@@ -384,6 +384,12 @@ mod tests {
             Command::ContinueSession {
                 session: session.clone(),
             },
+            Command::CreateDirectory {
+                path: "src/new".into(),
+            },
+            Command::DeletePath {
+                path: "/tmp/old.log".into(),
+            },
         ] {
             message_roundtrip(ClientMessage::Request { id: 9, command });
         }

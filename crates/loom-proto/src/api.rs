@@ -478,6 +478,12 @@ pub enum Command {
         session: SessionId,
         directory: String,
     },
+    CreateDirectory {
+        path: String,
+    },
+    DeletePath {
+        path: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -485,6 +491,8 @@ pub struct NewWorktree {
     pub branch: String,
     pub base: Option<String>,
 }
+
+pub const TEMP_DIR: &str = "/tmp";
 
 /// The most bytes in one [`Command::UploadChunk`].
 pub const MAX_UPLOAD_CHUNK: u32 = 4 * 1024 * 1024;

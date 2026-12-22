@@ -56,7 +56,7 @@ impl Upload {
 }
 
 /// How people call the workspace folder `dir`.
-fn folder_name(dir: &str) -> String {
+pub fn folder_name(dir: &str) -> String {
     if dir.is_empty() {
         "the workspace".into()
     } else {
@@ -266,7 +266,7 @@ pub fn start(
                 if matches!(state, UploadState::Done { .. })
                     && let Some(tree) = tree.and_then(|tree| tree.upgrade())
                 {
-                    tree.update(cx, |tree, cx| tree.refresh(cx));
+                    tree.update(cx, |tree, cx| tree.reload(cx));
                 }
                 finished_note(&state, &name, &path, &key, window, cx);
             });

@@ -1,20 +1,22 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, AsyncApp, Context, Entity, EventEmitter, ExternalPaths, FocusHandle,
-    Focusable, Hsla, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle, Window, div,
-    prelude::FluentBuilder, px, uniform_list,
+    AnyElement, App, AsyncApp, AsyncWindowContext, Context, Entity, EventEmitter, ExternalPaths,
+    FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement, ParentElement, Render,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle,
+    WeakEntity, Window, div, prelude::FluentBuilder, px, uniform_list,
 };
-use gpui_component::menu::{ContextMenuExt, PopupMenuItem};
+use gpui_component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_component::{ActiveTheme, Icon, IconName, Sizable, h_flex, v_flex};
-use loom_client::proto::{ChangeStatus, DirEntry, EntryKind};
+use loom_client::proto::{ChangeStatus, DirEntry, EntryKind, TEMP_DIR};
 
 use crate::state::AgentConnection;
-use crate::ui::{download, upload};
+use crate::ui::settings::{Field, open_form};
+use crate::ui::upload::folder_name;
+use crate::ui::{dialogs, download, notify, upload};
 
 const ROW_HEIGHT: f32 = 24.;
 const INDENT: f32 = 14.;
@@ -25,6 +27,7 @@ struct DirState {
     error: Option<String>,
     truncated: bool,
     loading: bool,
+    outdated: bool,
 }
 
 #[derive(Clone)]
@@ -33,6 +36,7 @@ struct Row {
     name: String,
     depth: usize,
     kind: EntryKind,
+    symlink: bool,
     ignored: bool,
     expanded: bool,
     loading: bool,
@@ -80,6 +84,48 @@ fn status_color(status: ChangeStatus, theme: &gpui_component::Theme) -> Hsla {
     }
 }
 
+fn is_in(path: &str, dir: &str) -> bool {
+    path.strip_prefix(dir)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+fn check_name(name: &str) -> Result<(), &'static str> {
+    match name {
+        "" => Err("Type a name for the folder."),
+        "." | ".." => Err("This name is reserved. Type a different name."),
+        _ if name.contains('/') => Err("A name cannot have a slash."),
+        _ => Ok(()),
+    }
+}
+
+fn new_folder_item(tree: WeakEntity<FileTreeView>, dir: String) -> PopupMenuItem {
+    PopupMenuItem::new("New folder…")
+        .icon(Icon::new(gpui_kit_assets::IconName::FolderPlus))
+        .on_click(move |_, window, cx| {
+            let _ = tree.update(cx, |tree, cx| {
+                tree.prompt_new_folder(dir.clone(), window, cx)
+            });
+        })
+}
+
+fn folder_menu(menu: PopupMenu, tree: WeakEntity<FileTreeView>, dir: String) -> PopupMenu {
+    menu.item(new_folder_item(tree.clone(), dir.clone())).item(
+        PopupMenuItem::new("Upload files…")
+            .icon(Icon::new(gpui_kit_assets::IconName::Upload))
+            .on_click(move |_, window, cx| {
+                let _ = tree.update(cx, |tree, cx| tree.prompt_upload(dir.clone(), window, cx));
+            }),
+    )
+}
+
+fn delete_item(tree: WeakEntity<FileTreeView>, row: Row) -> PopupMenuItem {
+    PopupMenuItem::new("Delete…")
+        .icon(Icon::new(gpui_kit_assets::IconName::Trash))
+        .on_click(move |_, window, cx| {
+            let _ = tree.update(cx, |tree, cx| tree.confirm_delete(&row, window, cx));
+        })
+}
+
 impl FileTreeView {
     pub fn new(connection: Entity<AgentConnection>, cx: &mut Context<Self>) -> Self {
         let subscription = cx.observe(&connection, |this, conn, cx| {
@@ -122,6 +168,13 @@ impl FileTreeView {
         }
     }
 
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
+        for state in self.dirs.values_mut() {
+            state.outdated = state.loading;
+        }
+        self.refresh(cx);
+    }
+
     pub fn collapse_all(&mut self, cx: &mut Context<Self>) {
         self.expanded.clear();
         cx.notify();
@@ -133,6 +186,9 @@ impl FileTreeView {
         let Some(selected) = self.selected.as_deref() else {
             return String::new();
         };
+        if selected == TEMP_DIR {
+            return selected.to_owned();
+        }
         let (parent, name) = selected.rsplit_once('/').unwrap_or(("", selected));
         let is_dir = self
             .dirs
@@ -151,6 +207,121 @@ impl FileTreeView {
     pub fn prompt_upload(&self, dir: String, window: &mut Window, cx: &mut Context<Self>) {
         let tree = cx.entity().downgrade();
         upload::prompt(self.connection.clone(), dir, Some(tree), window, cx);
+    }
+
+    pub fn prompt_new_folder(&self, dir: String, window: &mut Window, cx: &mut Context<Self>) {
+        let tree = cx.entity().downgrade();
+        let connection = self.connection.clone();
+        open_form(
+            "New folder",
+            Some(format!("The folder goes into {}.", folder_name(&dir))),
+            vec![Field::text("Name")],
+            "Create",
+            move |values, done, window, cx| {
+                let name = values.text(0);
+                if let Err(message) = check_name(&name) {
+                    done.fail(message, window, cx);
+                    return;
+                }
+                let path = join(&dir, &name);
+                let task = connection.read(cx).create_directory(path.clone());
+                let tree = tree.clone();
+                done.wait(
+                    async move {
+                        match task.await {
+                            Some(result) => result.map_err(|err| err.to_string()),
+                            None => Err("the request stopped unexpectedly".into()),
+                        }
+                    },
+                    move |(), _, cx| {
+                        let _ = tree.update(cx, |tree, cx| tree.reveal(path, cx));
+                    },
+                    window,
+                    cx,
+                );
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn reveal(&mut self, path: String, cx: &mut Context<Self>) {
+        let mut dir = path.as_str();
+        while let Some((parent, _)) = dir.rsplit_once('/')
+            && !parent.is_empty()
+        {
+            self.expanded.insert(parent.to_owned());
+            dir = parent;
+        }
+        self.selected = Some(path);
+        self.reload(cx);
+        cx.notify();
+    }
+
+    fn confirm_delete(&self, row: &Row, window: &mut Window, cx: &mut Context<Self>) {
+        let path = row.path.clone();
+        let (title, description) = if row.symlink {
+            (
+                "Delete the link?",
+                format!("This deletes {path}, but not what it links to. You cannot undo this."),
+            )
+        } else if row.kind == EntryKind::Directory {
+            (
+                "Delete the folder?",
+                format!("This deletes {path} and everything in it. You cannot undo this."),
+            )
+        } else {
+            (
+                "Delete the file?",
+                format!("This deletes {path}. You cannot undo this."),
+            )
+        };
+        let tree = cx.entity().downgrade();
+        dialogs::confirm(
+            title,
+            description,
+            "Delete",
+            move |window, cx| {
+                let _ = tree.update(cx, |tree, cx| tree.delete(path.clone(), window, cx));
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn delete(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        let task = self.connection.read(cx).delete_path(path.clone());
+        cx.spawn_in(window, async move |this, cx: &mut AsyncWindowContext| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                match result {
+                    Some(Ok(())) => this.forget(&path),
+                    Some(Err(err)) => {
+                        notify::error(window, cx, format!("Could not delete {path}: {err}"))
+                    }
+                    None => {}
+                }
+                this.reload(cx);
+                this.connection
+                    .update(cx, |conn, cx| conn.refresh_changes(cx));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn forget(&mut self, path: &str) {
+        self.expanded.retain(|dir| !is_in(dir, path));
+        self.dirs.retain(|dir, _| !is_in(dir, path));
+        self.selected.take_if(|selected| is_in(selected, path));
+        let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+        if let Some(entries) = self
+            .dirs
+            .get_mut(parent)
+            .and_then(|state| state.entries.as_mut())
+        {
+            Rc::make_mut(entries).retain(|entry| entry.name != name);
+        }
     }
 
     fn upload_dropped(
@@ -174,8 +345,14 @@ impl FileTreeView {
         cx.spawn(async move |this, cx: &mut AsyncApp| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
-                let state = this.dirs.entry(path).or_default();
+                let Some(state) = this.dirs.get_mut(&path) else {
+                    return;
+                };
                 state.loading = false;
+                if std::mem::take(&mut state.outdated) {
+                    this.load(path, cx);
+                    return;
+                }
                 match result {
                     Some(Ok(listing)) => {
                         let changed = state.entries.as_deref() != Some(&listing.entries)
@@ -245,10 +422,38 @@ impl FileTreeView {
         self.marks = marks;
     }
 
-    fn rows(&self) -> Vec<Row> {
+    fn root_loading(&self) -> bool {
+        self.dirs
+            .get("")
+            .is_none_or(|d| d.entries.is_none() && d.error.is_none())
+    }
+
+    fn rows(&self, cx: &App) -> Vec<Row> {
         let mut rows = Vec::new();
         self.push_rows("", 0, &mut rows);
+        let workspace = &self.connection.read(cx).info.workspace;
+        if !self.root_loading() && !Path::new(TEMP_DIR).starts_with(workspace) {
+            let expanded = self.expanded.contains(TEMP_DIR);
+            rows.push(Row {
+                path: TEMP_DIR.into(),
+                name: TEMP_DIR.into(),
+                depth: 0,
+                kind: EntryKind::Directory,
+                symlink: false,
+                ignored: false,
+                expanded,
+                loading: self.is_loading(TEMP_DIR),
+                note: None,
+            });
+            if expanded {
+                self.push_rows(TEMP_DIR, 1, &mut rows);
+            }
+        }
         rows
+    }
+
+    fn is_loading(&self, dir: &str) -> bool {
+        self.dirs.get(dir).is_some_and(|d| d.loading)
     }
 
     fn push_rows(&self, dir: &str, depth: usize, rows: &mut Vec<Row>) {
@@ -260,6 +465,7 @@ impl FileTreeView {
             name: String::new(),
             depth,
             kind: EntryKind::Other,
+            symlink: false,
             ignored: true,
             expanded: false,
             loading: false,
@@ -274,12 +480,13 @@ impl FileTreeView {
         for entry in entries.iter() {
             let path = join(dir, &entry.name);
             let expanded = entry.kind == EntryKind::Directory && self.expanded.contains(&path);
-            let loading = self.dirs.get(&path).is_some_and(|d| d.loading);
+            let loading = self.is_loading(&path);
             rows.push(Row {
                 path: path.clone(),
                 name: entry.name.clone(),
                 depth,
                 kind: entry.kind,
+                symlink: entry.symlink,
                 ignored: entry.ignored,
                 expanded,
                 loading,
@@ -328,7 +535,7 @@ impl FileTreeView {
             IconName::File
         };
         let path = row.path.clone();
-        let menu_path = row.path.clone();
+        let menu_row = row.clone();
         let connection = self.connection.clone();
         // Files dropped on a folder go into it; on a file, next to it.
         let drop_dir = if is_dir {
@@ -339,8 +546,10 @@ impl FileTreeView {
                 .map(|(dir, _)| dir.to_owned())
                 .unwrap_or_default()
         };
+        let menu_dir = drop_dir.clone();
         let row_element = h_flex()
             .id(SharedString::from(row.path.clone()))
+            .debug_selector(|| format!("file-{}", row.path))
             .h(px(ROW_HEIGHT))
             .w_full()
             .pl(indent)
@@ -393,31 +602,20 @@ impl FileTreeView {
                     cx.notify();
                 }
             }));
+        let tree = cx.entity().downgrade();
         if is_dir {
-            let tree = cx.entity().downgrade();
             return row_element
                 .context_menu(move |menu, _, _| {
-                    let (connection, dir, tree) =
-                        (connection.clone(), menu_path.clone(), tree.clone());
-                    menu.item(
-                        PopupMenuItem::new("Upload files…")
-                            .icon(Icon::new(gpui_kit_assets::IconName::Upload))
-                            .on_click(move |_, window, cx| {
-                                upload::prompt(
-                                    connection.clone(),
-                                    dir.clone(),
-                                    Some(tree.clone()),
-                                    window,
-                                    cx,
-                                )
-                            }),
-                    )
+                    folder_menu(menu, tree.clone(), menu_dir.clone())
+                        .when(menu_row.path != TEMP_DIR, |menu| {
+                            menu.item(delete_item(tree.clone(), menu_row.clone()))
+                        })
                 })
                 .into_any_element();
         }
         row_element
             .context_menu(move |menu, _, _| {
-                let (connection, path) = (connection.clone(), menu_path.clone());
+                let (connection, path) = (connection.clone(), menu_row.path.clone());
                 menu.item(
                     PopupMenuItem::new("Download…")
                         .icon(Icon::new(gpui_kit_assets::IconName::Download))
@@ -425,6 +623,8 @@ impl FileTreeView {
                             download::prompt(connection.clone(), path.clone(), window, cx)
                         }),
                 )
+                .item(new_folder_item(tree.clone(), menu_dir.clone()))
+                .item(delete_item(tree.clone(), menu_row.clone()))
             })
             .into_any_element()
     }
@@ -440,13 +640,17 @@ impl Render for FileTreeView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.update_marks(cx);
         let theme = cx.theme().clone();
-        let rows = Rc::new(self.rows());
+        let rows = Rc::new(self.rows(cx));
         let count = rows.len();
-        let root_loading = self
+        let root_loading = self.root_loading();
+        let empty = self
             .dirs
             .get("")
-            .is_none_or(|d| d.entries.is_none() && d.error.is_none());
+            .and_then(|d| d.entries.as_ref())
+            .is_some_and(|entries| entries.is_empty());
+        let tree = cx.entity().downgrade();
         v_flex()
+            .id("files-panel")
             .size_full()
             .track_focus(&self.focus)
             .drag_over::<ExternalPaths>(|style, _, _, cx| style.bg(cx.theme().drop_target))
@@ -462,7 +666,7 @@ impl Render for FileTreeView {
                         .child("Loading files…"),
                 )
             })
-            .when(!root_loading && count == 0, |el| {
+            .when(empty, |el| {
                 el.child(
                     div()
                         .p_3()
@@ -487,12 +691,14 @@ impl Render for FileTreeView {
                 .py_1()
                 .track_scroll(&self.scroll),
             )
+            .context_menu(move |menu, _, _| folder_menu(menu, tree.clone(), String::new()))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use gpui::TestAppContext;
+    use gpui::{AppContext, MouseButton, MouseDownEvent, TestAppContext, VisualTestContext};
+    use gpui_component::{Root, WindowExt};
 
     use super::*;
     use crate::state::SessionStart;
@@ -542,5 +748,205 @@ mod tests {
             assert!(tree.marks.dirs.contains("repo"));
             assert!(tree.marks.dirs.contains("repo/src"));
         });
+    }
+
+    fn open<'a>(
+        agent: &TestAgent,
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<FileTreeView>, &'a mut VisualTestContext) {
+        cx.update(gpui_component::init);
+        let conn = agent.connect(cx);
+        let mut tree = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| FileTreeView::new(conn, cx));
+            tree = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let tree = tree.unwrap();
+        wait_until(cx, |cx| !tree.read(cx).root_loading());
+        (tree, cx)
+    }
+
+    fn paths(tree: &Entity<FileTreeView>, cx: &App) -> Vec<String> {
+        let rows = tree.read(cx).rows(cx);
+        rows.into_iter().map(|row| row.path).collect()
+    }
+
+    fn row(tree: &Entity<FileTreeView>, path: &str, cx: &App) -> Row {
+        let rows = tree.read(cx).rows(cx);
+        rows.into_iter().find(|row| row.path == path).unwrap()
+    }
+
+    fn has_dialog(cx: &mut VisualTestContext) -> bool {
+        cx.update(|window, cx| window.has_active_dialog(cx))
+    }
+
+    fn press(keys: &str, cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+    }
+
+    fn delete(tree: &Entity<FileTreeView>, path: &str, cx: &mut VisualTestContext) {
+        let row = cx.update(|_, cx| row(tree, path, cx));
+        tree.update_in(cx, |tree, window, cx| tree.confirm_delete(&row, window, cx));
+        cx.run_until_parked();
+        assert!(has_dialog(cx));
+    }
+
+    #[gpui::test]
+    fn a_new_folder_shows_in_its_folder(cx: &mut TestAppContext) {
+        let agent = TestAgent::start();
+        agent.write("src/a.txt", "a");
+        let (tree, cx) = open(&agent, cx);
+
+        tree.update_in(cx, |tree, window, cx| {
+            tree.prompt_new_folder("src".into(), window, cx)
+        });
+        press("a / b enter", cx);
+        assert!(has_dialog(cx), "a name with a slash is refused");
+        press("backspace backspace backspace n e w enter", cx);
+        wait_until(cx, |cx| paths(&tree, cx).contains(&"src/new".to_owned()));
+        assert!(!has_dialog(cx));
+        assert!(agent.workspace.join("src/new").is_dir());
+        assert_eq!(
+            tree.read_with(cx, |tree, _| tree.upload_folder()),
+            "src/new"
+        );
+
+        tree.update_in(cx, |tree, window, cx| {
+            tree.prompt_new_folder("src".into(), window, cx)
+        });
+        press("n e w enter", cx);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        cx.run_until_parked();
+        assert!(has_dialog(cx), "the dialog stays when the folder exists");
+    }
+
+    #[gpui::test]
+    fn files_and_folders_are_deleted_after_a_question(cx: &mut TestAppContext) {
+        let agent = TestAgent::start();
+        agent.write("src/nested/a.txt", "a");
+        agent.write("src-old/b.txt", "b");
+        agent.write("c.txt", "c");
+        let (tree, cx) = open(&agent, cx);
+        for dir in ["src", "src/nested", "src-old"] {
+            tree.update(cx, |tree, cx| tree.toggle(dir.into(), cx));
+        }
+        wait_until(cx, |cx| {
+            let paths = paths(&tree, cx);
+            paths.contains(&"src/nested/a.txt".into()) && paths.contains(&"src-old/b.txt".into())
+        });
+        tree.update(cx, |tree, cx| {
+            tree.select(Some("src/nested/a.txt".into()), cx)
+        });
+
+        delete(&tree, "src", cx);
+        press("escape", cx);
+        assert!(!has_dialog(cx));
+        assert!(agent.workspace.join("src/nested/a.txt").exists());
+
+        delete(&tree, "src", cx);
+        press("enter", cx);
+        let kept = ["src-old", "src-old/b.txt", "c.txt", TEMP_DIR];
+        wait_until(cx, |cx| paths(&tree, cx) == kept);
+        assert!(!agent.workspace.join("src").exists());
+        tree.read_with(cx, |tree, _| {
+            assert_eq!(tree.selected, None);
+            assert_eq!(tree.expanded.len(), 1);
+        });
+
+        delete(&tree, "c.txt", cx);
+        press("enter", cx);
+        wait_until(cx, |cx| paths(&tree, cx) == [kept[0], kept[1], kept[3]]);
+        assert!(!agent.workspace.join("c.txt").exists());
+    }
+
+    #[gpui::test]
+    fn a_failed_delete_shows_the_error_and_reloads(cx: &mut TestAppContext) {
+        let agent = TestAgent::start();
+        agent.write("a.txt", "a");
+        let (tree, cx) = open(&agent, cx);
+        delete(&tree, "a.txt", cx);
+        std::fs::remove_file(agent.workspace.join("a.txt")).unwrap();
+        press("enter", cx);
+        wait_until(cx, |cx| paths(&tree, cx) == [TEMP_DIR]);
+        assert_eq!(cx.update(|window, cx| window.notifications(cx).len()), 1);
+    }
+
+    #[gpui::test]
+    fn a_change_replaces_a_listing_that_started_before_it(cx: &mut TestAppContext) {
+        let agent = TestAgent::start();
+        agent.write("a.txt", "a");
+        let (tree, cx) = open(&agent, cx);
+        tree.update(cx, |tree, cx| tree.refresh(cx));
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        agent.write("b.txt", "b");
+        tree.update(cx, |tree, cx| {
+            assert!(tree.dirs[""].loading);
+            tree.reveal("b.txt".into(), cx);
+        });
+        wait_until(cx, |cx| paths(&tree, cx) == ["a.txt", "b.txt", TEMP_DIR]);
+    }
+
+    #[gpui::test]
+    fn the_temporary_folder_opens_below_the_workspace(cx: &mut TestAppContext) {
+        let agent = TestAgent::start();
+        agent.write("a.txt", "a");
+        let temp = tempfile::tempdir_in(TEMP_DIR).unwrap();
+        let dir = temp.path().to_str().unwrap().to_owned();
+        std::fs::write(temp.path().join("log.txt"), "log").unwrap();
+        let (tree, cx) = open(&agent, cx);
+        assert_eq!(cx.update(|_, cx| paths(&tree, cx)), ["a.txt", TEMP_DIR]);
+
+        tree.update(cx, |tree, cx| {
+            tree.select(Some(TEMP_DIR.into()), cx);
+            assert_eq!(tree.upload_folder(), TEMP_DIR);
+            tree.toggle(TEMP_DIR.into(), cx);
+            tree.toggle(dir.clone(), cx);
+        });
+        let log = format!("{dir}/log.txt");
+        wait_until(cx, |cx| paths(&tree, cx).contains(&log));
+
+        tree.update_in(cx, |tree, window, cx| {
+            tree.prompt_new_folder(dir.clone(), window, cx)
+        });
+        press("s u b enter", cx);
+        let sub = format!("{dir}/sub");
+        wait_until(cx, |cx| paths(&tree, cx).contains(&sub));
+        assert!(temp.path().join("sub").is_dir());
+
+        delete(&tree, &log, cx);
+        press("enter", cx);
+        wait_until(cx, |cx| !paths(&tree, cx).contains(&log));
+        assert!(!temp.path().join("log.txt").exists());
+    }
+
+    #[gpui::test]
+    fn the_menu_of_a_folder_makes_a_folder_in_it(cx: &mut TestAppContext) {
+        let agent = TestAgent::start();
+        agent.write("src/a.txt", "a");
+        let (_tree, cx) = open(&agent, cx);
+        cx.run_until_parked();
+        let right_click = |position, cx: &mut VisualTestContext| {
+            cx.simulate_event(MouseDownEvent {
+                button: MouseButton::Right,
+                position,
+                modifiers: Default::default(),
+                click_count: 1,
+                first_mouse: false,
+            });
+            cx.run_until_parked();
+        };
+
+        let bounds = cx.debug_bounds("file-src").unwrap();
+        right_click(bounds.center(), cx);
+        press("down enter i n enter", cx);
+        wait_until(cx, |_| agent.workspace.join("src/in").is_dir());
+
+        let below = cx.debug_bounds("file-/tmp").unwrap().center() + gpui::point(px(0.), px(200.));
+        right_click(below, cx);
+        press("down enter t o p enter", cx);
+        wait_until(cx, |_| agent.workspace.join("top").is_dir());
     }
 }

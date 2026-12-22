@@ -1,6 +1,7 @@
 //! The files of an agent's workspace: its directories, and its files as
 //! highlighted lines for a viewer.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use loom_client::proto;
@@ -111,8 +112,11 @@ impl From<proto::FileContent> for FileView {
 }
 
 /// A path in the workspace without `./` or a slash at either end; empty for
-/// the workspace itself.
+/// the workspace itself. A path in the temporary directory stays absolute.
 fn normal_path(path: &str) -> String {
+    if Path::new(path).starts_with(proto::TEMP_DIR) {
+        return path.trim_end_matches('/').to_owned();
+    }
     let path = path.trim_matches('/');
     let path = path.strip_prefix("./").unwrap_or(path);
     if path == "." {
@@ -178,6 +182,22 @@ impl AgentConnection {
         })
         .await
     }
+
+    pub async fn create_directory(self: Arc<Self>, path: String) -> Result<()> {
+        let path = checked_path(path)?;
+        with_client(&self.shared, move |client| async move {
+            Ok(client.create_directory(&path).await?)
+        })
+        .await
+    }
+
+    pub async fn delete_path(self: Arc<Self>, path: String) -> Result<()> {
+        let path = checked_path(path)?;
+        with_client(&self.shared, move |client| async move {
+            Ok(client.delete_path(&path).await?)
+        })
+        .await
+    }
 }
 
 #[cfg(test)]
@@ -207,6 +227,20 @@ mod tests {
         assert_eq!(join(&root.path, "a"), "a");
         assert!(checked_path("src/../../etc".into()).is_err());
         assert_eq!(checked_path("/src/".into()).unwrap(), "src");
+    }
+
+    #[test]
+    fn paths_in_the_temporary_directory_stay_absolute() {
+        for (path, checked) in [
+            ("/tmp", "/tmp"),
+            ("/tmp/", "/tmp"),
+            ("/tmp/a/b.txt", "/tmp/a/b.txt"),
+            ("tmp/a", "tmp/a"),
+            ("/tmpfile", "tmpfile"),
+        ] {
+            assert_eq!(checked_path(path.into()).unwrap(), checked, "{path}");
+        }
+        assert!(checked_path("/tmp/../etc".into()).is_err());
     }
 
     #[test]

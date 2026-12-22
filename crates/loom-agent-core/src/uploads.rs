@@ -4,11 +4,13 @@
 
 use std::collections::{HashMap, HashSet};
 use std::os::unix::fs::FileExt;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use loom_proto::{ApiError, ErrorCode, MAX_UPLOAD_CHUNK, MAX_UPLOADS, UploadId};
 use loom_tools::{FileAccess, Workspace};
+
+use crate::files::resolve_entry;
 
 #[derive(Clone)]
 struct Upload {
@@ -45,28 +47,6 @@ fn io_error(path: &str, err: std::io::Error) -> ApiError {
 
 fn join_error(err: tokio::task::JoinError) -> ApiError {
     ApiError::new(ErrorCode::Internal, err.to_string())
-}
-
-/// Where a new file at the workspace path `path` goes: its directory must
-/// exist in the workspace.
-fn destination(root: &Path, path: &str) -> Result<PathBuf, ApiError> {
-    let relative = Path::new(path);
-    let valid = !path.contains('\0')
-        && relative
-            .components()
-            .all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
-    let Some(name) = relative.file_name().filter(|_| valid) else {
-        return Err(bad_request(format!("invalid path {path:?}")));
-    };
-    let parent = root.join(relative.parent().unwrap_or(Path::new("")));
-    let dir = parent.canonicalize().map_err(|err| io_error(path, err))?;
-    if !dir.starts_with(root) {
-        return Err(bad_request(format!("{path} is outside the workspace")));
-    }
-    if !dir.is_dir() {
-        return Err(bad_request(format!("the folder of {path} is not a folder")));
-    }
-    Ok(dir.join(name))
 }
 
 impl Uploads {
@@ -115,7 +95,7 @@ impl Uploads {
                             format!("a connection has at most {MAX_UPLOADS} uploads at once"),
                         ));
                     }
-                    let dest = destination(root, path)?;
+                    let dest = resolve_entry(root, path)?;
                     let name = dest
                         .file_name()
                         .map(|name| name.to_string_lossy().into_owned())

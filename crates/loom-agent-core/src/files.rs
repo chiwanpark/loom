@@ -1,10 +1,11 @@
+use std::collections::HashSet;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use loom_proto::{
     ApiError, DirEntry, DirectoryListing, EntryKind, ErrorCode, FileChunk, FileContent,
-    FileVersion, MAX_FILE_CHUNK,
+    FileVersion, MAX_FILE_CHUNK, TEMP_DIR,
 };
 use loom_tools::{FileAccess, Workspace};
 use sha2::{Digest, Sha256};
@@ -25,26 +26,64 @@ fn io_error(path: &str, err: std::io::Error) -> ApiError {
     ApiError::new(code, format!("{path}: {err}"))
 }
 
+fn is_temp(path: &str) -> bool {
+    Path::new(path).starts_with(TEMP_DIR)
+}
+
+fn outside(path: &str) -> ApiError {
+    let base = if is_temp(path) {
+        TEMP_DIR
+    } else {
+        "the workspace"
+    };
+    ApiError::new(ErrorCode::BadRequest, format!("{path} is outside {base}"))
+}
+
+fn locate(root: &Path, path: &str) -> Result<(PathBuf, PathBuf), ApiError> {
+    let (base, relative) = match Path::new(path).strip_prefix(TEMP_DIR) {
+        Ok(relative) => (
+            Path::new(TEMP_DIR)
+                .canonicalize()
+                .map_err(|err| io_error(path, err))?,
+            relative,
+        ),
+        Err(_) => (root.to_path_buf(), Path::new(path)),
+    };
+    let valid = !path.contains('\0')
+        && relative
+            .components()
+            .all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
+    if !valid {
+        return Err(bad_path(path));
+    }
+    Ok((base, relative.to_path_buf()))
+}
+
 fn resolve(root: &Path, path: &str) -> Result<PathBuf, ApiError> {
-    if path.contains('\0') {
-        return Err(bad_path(path));
-    }
-    let relative = Path::new(path);
-    if relative
-        .components()
-        .any(|c| !matches!(c, Component::Normal(_) | Component::CurDir))
-    {
-        return Err(bad_path(path));
-    }
-    let joined = root.join(relative);
-    let resolved = joined.canonicalize().map_err(|err| io_error(path, err))?;
-    if !resolved.starts_with(root) {
-        return Err(ApiError::new(
-            ErrorCode::BadRequest,
-            format!("{path} is outside the workspace"),
-        ));
+    let (base, relative) = locate(root, path)?;
+    let resolved = base
+        .join(relative)
+        .canonicalize()
+        .map_err(|err| io_error(path, err))?;
+    if !resolved.starts_with(&base) {
+        return Err(outside(path));
     }
     Ok(resolved)
+}
+
+pub(crate) fn resolve_entry(root: &Path, path: &str) -> Result<PathBuf, ApiError> {
+    let (base, relative) = locate(root, path)?;
+    let name = relative.file_name().ok_or_else(|| bad_path(path))?;
+    let parent = base.join(relative.parent().unwrap_or(Path::new("")));
+    let dir = parent.canonicalize().map_err(|err| io_error(path, err))?;
+    if !dir.starts_with(&base) {
+        return Err(outside(path));
+    }
+    if !dir.is_dir() {
+        let message = format!("the folder of {path} is not a folder");
+        return Err(ApiError::new(ErrorCode::BadRequest, message));
+    }
+    Ok(dir.join(name))
 }
 
 fn join(dir: &str, name: &str) -> String {
@@ -100,7 +139,11 @@ pub async fn list_directory(root: &Path, path: &str) -> Result<DirectoryListing,
         .map_err(|err| ApiError::new(ErrorCode::Internal, err.to_string()))?
         .map_err(|err| io_error(path, err))?;
     let paths: Vec<String> = entries.iter().map(|e| join(path, &e.name)).collect();
-    let ignored = crate::git::ignored(root, &paths).await;
+    let ignored = if is_temp(path) {
+        HashSet::new()
+    } else {
+        crate::git::ignored(root, &paths).await
+    };
     for (entry, full) in entries.iter_mut().zip(&paths) {
         entry.ignored = ignored.contains(full);
     }
@@ -244,4 +287,41 @@ pub async fn write_file(
     })
     .await
     .map_err(|err| ApiError::new(ErrorCode::Internal, err.to_string()))?
+}
+
+pub async fn create_directory(root: &Path, path: &str) -> Result<(), ApiError> {
+    let dir = resolve_entry(root, path)?;
+    tokio::task::spawn_blocking(move || std::fs::create_dir(dir))
+        .await
+        .map_err(|err| ApiError::new(ErrorCode::Internal, err.to_string()))?
+        .map_err(|err| match err.kind() {
+            std::io::ErrorKind::AlreadyExists => {
+                ApiError::new(ErrorCode::Conflict, format!("{path} already exists"))
+            }
+            _ => io_error(path, err),
+        })
+}
+
+pub async fn delete_path(workspace: &Workspace, path: &str) -> Result<(), ApiError> {
+    let target = resolve_entry(workspace.root(), path)?;
+    if workspace.root().starts_with(&target) {
+        return Err(ApiError::new(
+            ErrorCode::BadRequest,
+            format!("{path} contains the workspace"),
+        ));
+    }
+    let _guard = workspace
+        .locks()
+        .lock_file(&target, FileAccess::Write)
+        .await;
+    tokio::task::spawn_blocking(move || {
+        if std::fs::symlink_metadata(&target)?.is_dir() {
+            std::fs::remove_dir_all(&target)
+        } else {
+            std::fs::remove_file(&target)
+        }
+    })
+    .await
+    .map_err(|err| ApiError::new(ErrorCode::Internal, err.to_string()))?
+    .map_err(|err| io_error(path, err))
 }
