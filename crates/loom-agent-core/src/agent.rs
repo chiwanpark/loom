@@ -494,6 +494,7 @@ impl Agent {
         let directory = directories::resolve(root, directory.unwrap_or_default())?;
         let directory = match worktree {
             Some(worktree) => {
+                let _guard = self.inner.worktrees.lock().await;
                 directories::add_worktree(
                     root,
                     &directory,
