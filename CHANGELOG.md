@@ -4,6 +4,10 @@ All notable changes to Loom are listed here, newest first. Versions follow [Sema
 
 ## Unreleased
 
+### Changes
+
+- **Worktrees share disk space with their repository.** The agent makes the worktree of a session as a copy-on-write clone of the repository, also with the ignored build folders, such as `target` and `node_modules`. This needs GNU `cp` and a file system that can clone files, such as btrfs, XFS, or ZFS. Without them, and for repositories with submodules, the agent makes a normal worktree as before. See [Worktree sessions](doc/sessions.md#worktree-sessions).
+
 ### Fixes
 
 - **Notes of worktree sessions.** A session in a worktree now uses the notes of its repository. Before, it had its own notes, which other sessions did not see. When the agent starts, it adds these separate notes to the notes of the repository. See [Notes](doc/sessions.md#notes).

@@ -140,6 +140,105 @@ fn free_path(path: &Path) -> PathBuf {
     free
 }
 
+#[derive(Clone, Copy)]
+enum Head<'a> {
+    NewBranch { branch: &'a str, base: &'a str },
+    Branch(&'a str),
+    Detached(&'a str),
+}
+
+async fn checked(dir: &Path, args: &[&str]) -> Result<Output> {
+    let output = git(dir, args).await?;
+    if !output.ok {
+        return Err(CoreError::Worktree(format!(
+            "git {} failed: {}",
+            args[0], output.stderr
+        )));
+    }
+    Ok(output)
+}
+
+async fn attach_head(repository: &Path, path: &Path, head: Head<'_>) -> Result<()> {
+    checked(path, &["clean", "-ffdq"]).await?;
+    match head {
+        Head::NewBranch { branch, base } => {
+            checked(repository, &["branch", "-q", branch, base]).await?;
+            let switched = checked(path, &["switch", "-q", "--no-guess", branch]).await;
+            if switched.is_err() {
+                let _ = git(path, &["switch", "-q", "--detach"]).await;
+                let _ = git(repository, &["branch", "-q", "-D", branch]).await;
+            }
+            switched?;
+        }
+        Head::Branch(branch) => {
+            checked(path, &["switch", "-q", "--no-guess", branch]).await?;
+        }
+        Head::Detached(_) => {}
+    }
+    Ok(())
+}
+
+async fn clone_worktree(repository: &Path, path: &Path, head: Head<'_>) -> bool {
+    let start = match head {
+        Head::NewBranch { base, .. } => format!("{base}^{{commit}}"),
+        Head::Branch(branch) => format!("refs/heads/{branch}^{{commit}}"),
+        Head::Detached(commit) => format!("{commit}^{{commit}}"),
+    };
+    let commit = match checked(repository, &["rev-parse", "--verify", "-q", &start]).await {
+        Ok(output) => output.stdout,
+        Err(err) => {
+            tracing::warn!(error = %err, "cannot clone a worktree");
+            return false;
+        }
+    };
+    let (source, target) = (repository.to_path_buf(), path.to_path_buf());
+    let cloned = tokio::task::spawn_blocking(move || {
+        let options = git_cow::Options::from_repo(&source);
+        git_cow::add_from_checkout(&source, &target, &commit, &options)
+    })
+    .await
+    .unwrap_or_else(|err| Err(std::io::Error::other(err)));
+    if let Err(err) = cloned {
+        if git_cow::is_unsupported(&err) {
+            tracing::debug!(reason = %err, "made a worktree without a clone");
+        } else {
+            tracing::warn!(error = %err, "cannot clone a worktree");
+        }
+        return false;
+    }
+    if let Err(err) = attach_head(repository, path, head).await {
+        tracing::warn!(error = %err, "cannot check out the branch of a cloned worktree");
+        let target = path.to_string_lossy().into_owned();
+        let removed = checked(repository, &["worktree", "remove", "--force", &target]).await;
+        if let Err(err) = removed {
+            tracing::warn!(error = %err, "cannot remove a cloned worktree");
+        }
+        return false;
+    }
+    true
+}
+
+async fn make_worktree(repository: &Path, path: &Path, head: Head<'_>) -> Result<PathBuf> {
+    if !clone_worktree(repository, path, head).await {
+        let target = path.to_string_lossy().into_owned();
+        let mut args = vec!["worktree", "add", "-q"];
+        match head {
+            Head::NewBranch { branch, base } => args.extend(["-b", branch, &target, base]),
+            Head::Branch(branch) => args.extend([target.as_str(), branch]),
+            Head::Detached(commit) => args.extend(["--detach", &target, commit]),
+        }
+        let added = git(repository, &args).await?;
+        if !added.ok {
+            return Err(CoreError::Worktree(format!(
+                "git worktree add failed: {}",
+                added.stderr
+            )));
+        }
+    }
+    path.canonicalize()
+        .map_err(|err| CoreError::Worktree(format!("cannot open {}: {err}", path.display())))
+}
+
 pub async fn add_worktree(
     root: &Path,
     source: &Path,
@@ -203,20 +302,7 @@ pub async fn add_worktree(
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| "repository".to_owned());
     let path = free_path(&worktrees.join(format!("{repository}-{}", slug(branch))));
-    let target = path.to_string_lossy().into_owned();
-    let added = git(
-        source,
-        &["worktree", "add", "-q", "-b", branch, &target, base],
-    )
-    .await?;
-    if !added.ok {
-        return Err(CoreError::Worktree(format!(
-            "git worktree add failed: {}",
-            added.stderr
-        )));
-    }
-    path.canonicalize()
-        .map_err(|err| CoreError::Worktree(format!("cannot open {}: {err}", path.display())))
+    make_worktree(source, &path, Head::NewBranch { branch, base }).await
 }
 
 pub fn is_worktree(root: &Path, dir: &Path) -> bool {
@@ -292,7 +378,6 @@ pub async fn restore_worktree(
         });
     }
     let path = free_path(dir);
-    let target = path.to_string_lossy().into_owned();
     git(repository, &["worktree", "prune"]).await?;
     let reference = match &origin.branch {
         Some(branch) => format!("refs/heads/{branch}"),
@@ -305,10 +390,13 @@ pub async fn restore_worktree(
         Some(branch) => branch,
         None => "HEAD".to_owned(),
     };
-    let (args, notice): (Vec<&str>, _) = match (origin.branch.as_deref(), found) {
-        (Some(branch), true) => (vec!["worktree", "add", "-q", &target, branch], None),
+    let (head, notice) = match (origin.branch.as_deref(), found) {
+        (Some(branch), true) => (Head::Branch(branch), None),
         (Some(branch), false) => (
-            vec!["worktree", "add", "-q", "-b", branch, &target, "HEAD"],
+            Head::NewBranch {
+                branch,
+                base: "HEAD",
+            },
             Some(format!(
                 "The branch {branch} of the worktree {} was deleted, so the agent made the \
                  worktree {} with a new branch {branch} from {base} of {}. Before, the worktree \
@@ -319,12 +407,9 @@ pub async fn restore_worktree(
                 origin.commit
             )),
         ),
-        (None, true) => (
-            vec!["worktree", "add", "-q", "--detach", &target, &origin.commit],
-            None,
-        ),
+        (None, true) => (Head::Detached(&origin.commit), None),
         (None, false) => (
-            vec!["worktree", "add", "-q", "--detach", &target, "HEAD"],
+            Head::Detached("HEAD"),
             Some(format!(
                 "The commit {} of the worktree {} is not in {} any more, so the agent made the \
                  worktree {} at {base} of the repository.",
@@ -338,16 +423,7 @@ pub async fn restore_worktree(
     std::fs::create_dir_all(&worktrees).map_err(|err| {
         CoreError::Worktree(format!("cannot make {}: {err}", worktrees.display()))
     })?;
-    let added = git(repository, &args).await?;
-    if !added.ok {
-        return Err(CoreError::Worktree(format!(
-            "git worktree add failed: {}",
-            added.stderr
-        )));
-    }
-    let path = path
-        .canonicalize()
-        .map_err(|err| CoreError::Worktree(format!("cannot open {}: {err}", path.display())))?;
+    let path = make_worktree(repository, &path, head).await?;
     Ok(RestoredWorktree { path, notice })
 }
 
@@ -480,6 +556,91 @@ mod tests {
         );
         assert!(path.join("README.md").is_file());
         assert!(!path.join("feature.txt").exists());
+    }
+
+    fn build_volume_tempdir() -> tempfile::TempDir {
+        let exe = std::env::current_exe().unwrap();
+        tempfile::tempdir_in(exe.parent().unwrap()).unwrap()
+    }
+
+    async fn status(dir: &Path) -> String {
+        git(dir, &["status", "--porcelain"]).await.unwrap().stdout
+    }
+
+    #[tokio::test]
+    async fn a_worktree_gets_the_build_output_but_no_edits_when_the_volume_can_clone() {
+        let dir = build_volume_tempdir();
+        let (root, app) = repository(&dir).await;
+        let clones = git_cow::can_clone(&app, &root);
+        std::fs::write(app.join(".gitignore"), "/target\n.env\n").unwrap();
+        run(&app, &["add", "."]).await;
+        run(&app, &["commit", "-q", "-m", "ignore"]).await;
+        std::fs::create_dir_all(app.join("target/debug")).unwrap();
+        std::fs::write(app.join("target/debug/app"), "binary").unwrap();
+        std::fs::write(app.join(".env"), "SECRET=1").unwrap();
+        std::fs::write(app.join("README.md"), "edited\n").unwrap();
+        std::fs::write(app.join("draft.txt"), "x").unwrap();
+
+        let path = add_worktree(&root, &app, "feature", None).await.unwrap();
+        assert_eq!(path.join("target/debug/app").is_file(), clones);
+        assert_eq!(
+            std::fs::read_to_string(path.join("README.md")).unwrap(),
+            "hello\n"
+        );
+        assert!(!path.join(".env").exists());
+        assert!(!path.join("draft.txt").exists());
+        assert_eq!(status(&path).await, "");
+        assert_eq!(
+            current_branch(&path).await.unwrap().as_deref(),
+            Some("feature")
+        );
+
+        let origin = remove_worktree(&root, &path).await.unwrap().unwrap();
+        assert!(!path.exists());
+        assert!(app.join("target/debug/app").is_file());
+        assert_eq!(
+            std::fs::read_to_string(app.join("README.md")).unwrap(),
+            "edited\n"
+        );
+        let restored = restore_worktree(&root, &path, &origin).await.unwrap();
+        assert_eq!(restored.path, path);
+        assert_eq!(path.join("target/debug/app").is_file(), clones);
+        assert_eq!(status(&path).await, "");
+    }
+
+    #[tokio::test]
+    async fn a_worktree_of_an_older_commit_is_clean_and_keeps_the_upstream_of_its_base() {
+        let dir = build_volume_tempdir();
+        let (root, app) = repository(&dir).await;
+        run(&app, &["remote", "add", "origin", "."]).await;
+        run(&app, &["fetch", "-q", "origin"]).await;
+        std::fs::write(app.join(".gitignore"), "/target\n").unwrap();
+        std::fs::write(app.join("README.md"), "newer\n").unwrap();
+        run(&app, &["add", "."]).await;
+        run(&app, &["commit", "-q", "-m", "second"]).await;
+        std::fs::create_dir_all(app.join("target")).unwrap();
+        std::fs::write(app.join("target/out"), "x").unwrap();
+
+        let old = add_worktree(&root, &app, "old", Some("HEAD~1"))
+            .await
+            .unwrap();
+        assert_eq!(status(&old).await, "");
+        assert!(!old.join("target").exists());
+        assert_eq!(
+            std::fs::read_to_string(old.join("README.md")).unwrap(),
+            "hello\n"
+        );
+        let base = git(&app, &["rev-parse", "HEAD~1"]).await.unwrap().stdout;
+        let head = git(&old, &["rev-parse", "HEAD"]).await.unwrap().stdout;
+        assert_eq!(head, base);
+
+        let tracking = add_worktree(&root, &app, "tracking", Some("origin/main"))
+            .await
+            .unwrap();
+        let upstream = git(&tracking, &["rev-parse", "--abbrev-ref", "@{upstream}"])
+            .await
+            .unwrap();
+        assert_eq!(upstream.stdout, "origin/main");
     }
 
     #[tokio::test]
