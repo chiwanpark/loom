@@ -44,7 +44,7 @@ A message is a command only when its first word is a known command. For example,
 
 `/compact`, `/clear`, `/continue`, and `/cd` are not available during a turn. The other commands are available during a turn: the agent uses a new setting at the next model call.
 
-The status bar of the desktop client and the row above the prompt box of the Android app show the settings of the session. To change a setting, use its command.
+The status bar of the desktop client and the row above the prompt box of the Android app show the settings of the session. To change a setting, use its command. On the desktop, you can also click the setting in the status bar.
 
 ## Working directory
 

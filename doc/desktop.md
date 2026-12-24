@@ -94,7 +94,7 @@ Each codespace has one group of tabs: a tab for each open session, and the tabs 
 
 The icon of a session tab shows what the session does. The Changes, Tasks, and status bar items follow the session tab that is active, or the session tab that was active last. When a diff tab is active, they follow the session in its name.
 
-The status bar shows the model, the reasoning effort, the policy action, and the comment guard of the session, and **Archived** for an archived session. To change them, use the [slash commands](sessions.md#slash-commands), for example `/model` or `/unarchive`.
+The status bar shows the model, the reasoning effort, the policy action, and the comment guard of the session, and **Archived** for an archived session. To change a setting, click it and select a value. To restore an archived session, click **Archived**. You can also use the [slash commands](sessions.md#slash-commands), for example `/model` or `/unarchive`.
 
 After the first response, the status bar also shows the context and the tokens that the session used. The context shows the tokens after the last response and the context window of the model, for example **48K / 1M**. Before the agent tells the context window, it shows only the tokens.
 
