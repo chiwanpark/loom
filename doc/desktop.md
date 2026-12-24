@@ -92,7 +92,7 @@ Earlier versions gave the color to the oracle, for example `devbox: '#3b82f6'`. 
 
 Each codespace has one group of tabs: a tab for each open session, and the tabs of its terminals, files, diffs, and [notes](sessions.md#notes-and-tasks-tabs). When you open a codespace, each session that is not archived gets a tab. When a session starts on a different client, it gets a tab too, but the focus does not move to it.
 
-The icon of a session tab shows what the session does. The Changes, Tasks, and status bar items follow the session tab that is active, or the session tab that was active last.
+The icon of a session tab shows what the session does. The Changes, Tasks, and status bar items follow the session tab that is active, or the session tab that was active last. When a diff tab is active, they follow the session in its name.
 
 The status bar shows the model, the reasoning effort, the policy action, and the comment guard of the session, and **Archived** for an archived session. To change them, use the [slash commands](sessions.md#slash-commands), for example `/model` or `/unarchive`.
 
@@ -301,11 +301,13 @@ The **Changes** panel shows the uncommitted changes in git of the [working direc
 
 The base is the upstream branch of the current branch, for example `origin/main`. If there is no upstream branch, the panel shows no commits.
 
-To see the diff of a file from the base to `HEAD`, click the file under **Committed since**. The diff opens in a new tab.
+Click a file to see its diff. Each working directory, for example each worktree, has one diff tab with the diffs of all files in the list. A click opens the tab and scrolls to the file. The name of the tab shows the directory and the session.
+
+To see the diff of a file from the base to `HEAD`, click the file under **Committed since**. These diffs are in the same tab, below the uncommitted changes.
 
 A robot icon shows the files that the session also changed with its tool calls.
 
-When a session shows, two buttons at the top of the panel select the list. **Git** shows the changes in git, as above. **This session** shows the files that the session changed with its tool calls, in the order that it first changed them, with the lines added and removed. Click a file to see the diffs of all tool calls that changed it. Each button shows the number of files, and the **Changes** tab shows the number of the list that you selected. If the workspace is not a git repository, the panel shows only the changes of the session.
+When a session shows, two buttons at the top of the panel select the list. **Git** shows the changes in git, as above. **This session** shows the files that the session changed with its tool calls, in the order that it first changed them, with the lines added and removed. Click a file to see the diffs of all tool calls that changed it. The diff tab of the directory then shows the changes of the session, until you click a file in the **Git** list. Each button shows the number of files, and the **Changes** tab shows the number of the list that you selected. If the workspace is not a git repository, the panel shows only the changes of the session.
 
 The Android app does not show the commits.
 

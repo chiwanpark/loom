@@ -345,7 +345,7 @@ impl Panel {
     fn title(&self, cx: &App) -> String {
         match self {
             Panel::Chat(view) => view.read(cx).title(cx),
-            Panel::Diff(view) => view.read(cx).title(),
+            Panel::Diff(view) => view.read(cx).title(cx),
             Panel::File(view) => view.read(cx).title(),
             Panel::SystemPrompt(_) => "System prompt".into(),
             Panel::Job(view) => view.read(cx).title(cx),
@@ -650,14 +650,17 @@ impl TabGroup {
         })
     }
 
-    fn find_diff(&self, path: &PathBuf, kind: DiffKind, cx: &App) -> Option<(PaneId, usize)> {
+    fn find_diff(&self, root: &PathBuf, cx: &App) -> Option<(PaneId, usize, Entity<DiffView>)> {
         self.panes.iter().find_map(|pane| {
             pane.tabs
-                .find(|panel| {
-                    matches!(panel, Panel::Diff(view)
-                        if view.read(cx).path() == path && view.read(cx).kind() == kind)
+                .iter()
+                .enumerate()
+                .find_map(|(ix, (_, panel))| match panel {
+                    Panel::Diff(view) if view.read(cx).root() == root => {
+                        Some((pane.id, ix, view.clone()))
+                    }
+                    _ => None,
                 })
-                .map(|ix| (pane.id, ix))
         })
     }
 
@@ -1242,7 +1245,7 @@ impl Workspace {
             .panes
             .iter()
             .filter_map(|pane| match pane.tabs.active() {
-                Some(Panel::Diff(view)) if view.read(cx).is_git() => Some(view.clone()),
+                Some(Panel::Diff(view)) => Some(view.clone()),
                 _ => None,
             })
             .collect();
@@ -1590,7 +1593,7 @@ impl Workspace {
                     id,
                 })
             }
-            Panel::Diff(view) => Some(view.read(cx).saved_tab(cx)),
+            Panel::Diff(view) => Some(view.read(cx).saved_tab()),
             Panel::File(view) => Some(SavedTab::File {
                 path: view.read(cx).relative().to_owned(),
             }),
@@ -1776,31 +1779,26 @@ impl Workspace {
                     self.restore_terminal(conn, instance, *id, window, cx),
                 ));
             }
-            SavedTab::GitDiff {
-                path,
-                old_path,
-                committed,
+            SavedTab::Changes {
+                directory,
+                session,
+                of_session,
             } => {
+                let info = session.as_deref().and_then(open).cloned();
+                let conversation = info
+                    .as_ref()
+                    .filter(|_| *of_session)
+                    .map(|info| conn.update(cx, |conn, cx| conn.conversation(info, cx)));
+                let id = info.map(|info| info.id);
                 let view = cx.new(|cx| {
-                    DiffView::git(
-                        conn.clone(),
-                        path.clone(),
-                        old_path.clone(),
-                        *committed,
-                        wrap,
-                        cx,
-                    )
+                    let mut view =
+                        DiffView::new(conn.clone(), directory.clone(), id.clone(), wrap, cx);
+                    match conversation {
+                        Some(conversation) => view.show_session(conversation, cx),
+                        None => view.show_git(id, cx),
+                    }
+                    view
                 });
-                self.subscriptions
-                    .push(cx.observe(&view, |_, _, cx| cx.notify()));
-                Panel::Diff(view)
-            }
-            SavedTab::SessionDiff { path, session } => {
-                let info = open(session)?.clone();
-                let conversation = conn.update(cx, |conn, cx| conn.conversation(&info, cx));
-                let title = display_path(path, &conn.read(cx).info.workspace);
-                let view =
-                    cx.new(|cx| DiffView::session(conversation, path.clone(), title, wrap, cx));
                 self.subscriptions
                     .push(cx.observe(&view, |_, _, cx| cx.notify()));
                 Panel::Diff(view)
@@ -1811,6 +1809,7 @@ impl Workspace {
                 self.system_prompt_panel(conn, id, window, cx)
             }
             SavedTab::Notes => self.notes_panel(conn, window, cx),
+            SavedTab::Unknown => return None,
         };
         Some(panel)
     }
@@ -2124,8 +2123,10 @@ impl Workspace {
         for group in &mut self.groups {
             let active = match group.active_panel() {
                 Some(Panel::Chat(view)) => Some(view.read(cx).session_id(cx)),
+                Some(Panel::Diff(view)) => view.read(cx).session_id(cx),
                 _ => None,
-            };
+            }
+            .filter(|id| group.find_chat(id, cx).is_some());
             let current = active.or_else(|| {
                 group
                     .session
@@ -2990,22 +2991,17 @@ impl Workspace {
     }
 
     fn open_diff(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(group) = self.active_group() else {
-            return;
-        };
-        if let Some((pane, ix)) = group.find_diff(&path, DiffKind::Session, cx) {
-            self.activate_tab(pane, ix, window, cx);
-            return;
-        }
-        let Some(chat) = group.chat(cx) else {
+        let Some((conn, chat)) = self
+            .active_group()
+            .and_then(|group| Some((group.connection.clone(), group.chat(cx)?)))
+        else {
             return;
         };
         let conversation = chat.read(cx).conversation.clone();
-        let workspace = group.connection.read(cx).info.workspace.clone();
-        let title = display_path(&path, &workspace);
-        let wrap = self.config.appearance.wrap_lines;
-        let view = cx.new(|cx| DiffView::session(conversation, path, title, wrap, cx));
-        self.add_diff_tab(view, window, cx);
+        self.show_diff_tab(conn, window, cx, |view, cx| {
+            view.show_session(conversation, cx);
+            view.reveal(DiffKind::Session, path, cx);
+        });
     }
 
     fn open_git_diff(
@@ -3017,36 +3013,43 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let path = conn.read(cx).git_root().join(&change.path);
-        if self.active_group().is_none() {
+        let Some(group) = self.active_group() else {
             notify::info(window, cx, "Open a codespace to view diffs.");
             return;
-        }
+        };
+        let session = group.session.clone();
         let kind = if committed {
             DiffKind::Committed
         } else {
             DiffKind::Uncommitted
         };
-        if let Some(group) = self.active_group()
-            && let Some((pane, ix)) = group.find_diff(&path, kind, cx)
-        {
-            self.activate_tab(pane, ix, window, cx);
-            if let Some(Panel::Diff(view)) = self.active_group().and_then(|g| g.active_panel()) {
-                view.update(cx, |view, cx| view.reload(cx));
-            }
-            return;
-        }
-        let wrap = self.config.appearance.wrap_lines;
-        let view =
-            cx.new(|cx| DiffView::git(conn, change.path, change.old_path, committed, wrap, cx));
-        self.add_diff_tab(view, window, cx);
+        self.show_diff_tab(conn, window, cx, |view, cx| {
+            view.show_git(session, cx);
+            view.reveal(kind, path, cx);
+        });
     }
 
-    fn add_diff_tab(
+    fn show_diff_tab(
         &mut self,
-        view: Entity<DiffView>,
+        conn: Entity<AgentConnection>,
         window: &mut Window,
         cx: &mut Context<Self>,
+        show: impl FnOnce(&mut DiffView, &mut Context<DiffView>),
     ) {
+        let root = conn.read(cx).git_root();
+        let open = self.active_group().and_then(|g| g.find_diff(&root, cx));
+        if let Some((pane, ix, view)) = open {
+            view.update(cx, show);
+            self.activate_tab(pane, ix, window, cx);
+            return;
+        }
+        let directory = conn.read(cx).git_directory.clone();
+        let wrap = self.config.appearance.wrap_lines;
+        let view = cx.new(|cx| {
+            let mut view = DiffView::new(conn, directory, None, wrap, cx);
+            show(&mut view, cx);
+            view
+        });
         self.subscriptions
             .push(cx.observe(&view, |_, _, cx| cx.notify()));
         let id = self.alloc_panel();
@@ -3587,7 +3590,7 @@ impl Workspace {
         list.into_any_element()
     }
 
-    /// The rows of files that git lists as changed; a click opens the
+    /// The rows of files that git lists as changed; a click shows the
     /// file's uncommitted diff, or with `committed`, its committed diff.
     fn git_change_rows(
         &self,
@@ -3671,9 +3674,10 @@ impl Workspace {
         self.active_group()
             .and_then(|g| g.active_panel())
             .and_then(|panel| match panel {
-                Panel::Diff(view) if view.read(cx).kind() == kind => {
-                    Some(view.read(cx).path().clone())
-                }
+                Panel::Diff(view) => view
+                    .read(cx)
+                    .current_file()
+                    .and_then(|(current, path)| (current == kind).then(|| path.clone())),
                 _ => None,
             })
     }
@@ -6792,9 +6796,9 @@ mod tests {
     }
 
     /// The Changes panel lists the commits that the upstream branch does
-    /// not have, and a committed diff opens in a tab of its own.
+    /// not have, and a committed diff shows in the tab of the directory.
     #[gpui::test]
-    fn committed_changes_open_in_their_own_diff_tabs(cx: &mut TestAppContext) {
+    fn the_changes_of_a_directory_share_a_diff_tab(cx: &mut TestAppContext) {
         let agent = TestAgent::start();
         let git = |args: &[&str]| {
             let output = std::process::Command::new("git")
@@ -6832,54 +6836,29 @@ mod tests {
         let change = committed.files[0].clone();
         assert_eq!(change.path, "a.txt");
 
-        let diffs = |cx: &mut VisualTestContext| {
-            ws.read_with(cx, |ws, cx| {
-                ws.active_group()
-                    .unwrap()
-                    .panes
-                    .iter()
-                    .flat_map(|pane| pane.tabs.iter())
-                    .filter_map(|(_, panel)| match panel {
-                        Panel::Diff(view) => Some(view.clone()),
-                        _ => None,
-                    })
-                    .map(|view| (view.read(cx).kind(), view.read(cx).title()))
-                    .collect::<Vec<_>>()
-            })
-        };
+        let path = agent.workspace.join("a.txt");
         for committed in [true, false, true] {
             let (conn, change) = (conn.clone(), change.clone());
             ws.update_in(cx, |ws, window, cx| {
                 ws.open_git_diff(conn, change, committed, window, cx)
             });
             cx.run_until_parked();
+            let kind = if committed {
+                DiffKind::Committed
+            } else {
+                DiffKind::Uncommitted
+            };
+            ws.read_with(cx, |ws, cx| {
+                assert_eq!(diff_views(ws).len(), 1);
+                assert_eq!(ws.open_diff_path(kind, cx).as_ref(), Some(&path));
+            });
         }
-        assert_eq!(
-            diffs(cx),
-            [
-                (DiffKind::Committed, "a.txt (committed)".to_string()),
-                (DiffKind::Uncommitted, "a.txt".to_string()),
-            ]
-        );
-        let view = ws.read_with(cx, |ws, _| {
-            match ws.active_group().unwrap().active_panel() {
-                Some(Panel::Diff(view)) => view.clone(),
-                _ => panic!("the committed diff is not active"),
-            }
+        let view = ws.read_with(cx, |ws, _| diff_views(ws)[0].clone());
+        wait_until(cx, |cx| {
+            let view = view.read(cx);
+            view.added_lines(DiffKind::Uncommitted, &path) == ["three"]
+                && view.added_lines(DiffKind::Committed, &path) == ["two"]
         });
-        assert_eq!(
-            view.read_with(cx, |view, _| view.kind()),
-            DiffKind::Committed
-        );
-        wait_until(cx, |cx| view.read(cx).counts() == (1, 0));
-        let saved = view.read_with(cx, |view, cx| view.saved_tab(cx));
-        assert!(matches!(
-            saved,
-            SavedTab::GitDiff {
-                committed: true,
-                ..
-            }
-        ));
 
         // The panel draws both lists.
         ws.update(cx, |ws, cx| {
@@ -6888,5 +6867,120 @@ mod tests {
             cx.notify();
         });
         cx.run_until_parked();
+    }
+
+    fn diff_views(ws: &Workspace) -> Vec<Entity<DiffView>> {
+        ws.active_group()
+            .unwrap()
+            .panes
+            .iter()
+            .flat_map(|pane| pane.tabs.iter())
+            .filter_map(|(_, panel)| match panel {
+                Panel::Diff(view) => Some(view.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[gpui::test]
+    fn each_worktree_has_a_diff_tab_named_after_its_session(cx: &mut TestAppContext) {
+        let agent = TestAgent::start();
+        agent.write("app/a.txt", "one\n");
+        agent.write("app/b.txt", "one\n");
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .current_dir(agent.workspace.join("app"))
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+        };
+        git(&["init", "-q"]);
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "init"]);
+        git(&["worktree", "add", "-q", "../app-login"]);
+        for directory in ["app", "app-login"] {
+            agent.write(&format!("{directory}/a.txt"), format!("one\n{directory}\n"));
+            agent.write(&format!("{directory}/b.txt"), format!("one\n{directory}\n"));
+        }
+
+        let (ws, conn, cx) = connected(&agent, cx);
+        ws.update(cx, |ws, cx| {
+            ws.show_right = true;
+            ws.right_tab = RightTab::Changes;
+            cx.notify();
+        });
+        for (directory, title) in [("app", "Fix the menu"), ("app-login", "Fix the login")] {
+            let root = agent.workspace.join(directory);
+            let start = SessionStart {
+                directory: Some(root.display().to_string()),
+                title: Some(title.into()),
+                ..SessionStart::default()
+            };
+            ws.update_in(cx, |ws, window, cx| {
+                ws.start_session(conn.clone(), start, window, cx)
+            });
+            wait_until(cx, |cx| {
+                let conn = conn.read(cx);
+                let changes = conn.git.changes.as_ref();
+                conn.git_root() == root && changes.is_some_and(|c| c.files.len() == 2)
+            });
+            cx.run_until_parked();
+            click("change-0", cx);
+            click("change-1", cx);
+            assert_eq!(
+                ws.read_with(cx, |ws, cx| ws.open_diff_path(DiffKind::Uncommitted, cx)),
+                Some(root.join("b.txt"))
+            );
+        }
+        let views = ws.read_with(cx, |ws, _| diff_views(ws));
+        let titles: Vec<String> = views
+            .iter()
+            .map(|view| view.read_with(cx, |view, cx| view.title(cx)))
+            .collect();
+        assert_eq!(titles.len(), 2);
+        assert!(titles.contains(&"app · Fix the menu".to_string()));
+        assert!(titles.contains(&"app-login · Fix the login".to_string()));
+
+        let root = agent.workspace.join("app");
+        let view = ws.update_in(cx, |ws, window, cx| {
+            let (pane, ix, view) = ws.active_group().unwrap().find_diff(&root, cx).unwrap();
+            ws.activate_tab(pane, ix, window, cx);
+            view
+        });
+        assert_eq!(conn.read_with(cx, |conn, _| conn.git_root()), root);
+        let path = root.join("b.txt");
+        wait_until(cx, |cx| {
+            view.read(cx).added_lines(DiffKind::Uncommitted, &path) == ["app"]
+        });
+
+        let root = agent.workspace.join("app-login");
+        let restored = ws.update_in(cx, |ws, window, cx| {
+            let (_, _, view) = ws.active_group().unwrap().find_diff(&root, cx).unwrap();
+            let saved = view.read(cx).saved_tab();
+            let sessions = conn.read(cx).sessions.clone();
+            let panel = ws.restore_panel(&conn, &sessions, &saved, window, cx);
+            let Some(Panel::Diff(view)) = panel else {
+                panic!("the diff tab was not restored");
+            };
+            view
+        });
+        assert_eq!(
+            restored.read_with(cx, |view, cx| view.title(cx)),
+            "app-login · Fix the login"
+        );
+        ws.update(cx, |ws, cx| {
+            let id = ws.alloc_panel();
+            let pane = ws.active_group_mut().and_then(|g| g.active_mut()).unwrap();
+            pane.tabs.add(id, Panel::Diff(restored.clone()), None);
+            cx.notify();
+        });
+        let path = root.join("a.txt");
+        wait_until(cx, |cx| {
+            restored.read(cx).added_lines(DiffKind::Uncommitted, &path) == ["app-login"]
+        });
     }
 }
