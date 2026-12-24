@@ -6,6 +6,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
+use jiff::Timestamp;
 use loom_agent_core::policy::DENIED_BY_POLICY;
 use loom_agent_core::{Refusal, RequestReport, RequestSource, RequestStatus, SessionObserver};
 use loom_config::TelemetryConfig;
@@ -250,13 +251,11 @@ impl Recorder {
             return;
         };
         let now = SystemTime::now();
+        let timestamp = Timestamp::try_from(now).unwrap_or_default();
         let sequence = self.sequence.fetch_add(1, Ordering::Relaxed);
         let mut head = vec![
             kv("event.name", name.to_owned()),
-            kv(
-                "event.timestamp",
-                humantime::format_rfc3339_millis(now).to_string(),
-            ),
+            kv("event.timestamp", format!("{timestamp:.3}")),
             kv("event.sequence", int(sequence)),
         ];
         if let Some(prompt) = prompt {

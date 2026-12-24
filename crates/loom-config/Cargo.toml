@@ -7,7 +7,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-humantime = "2.4.0"
+jiff = { version = "1.1.1", default-features = false, features = ["std"] }
 regex = "1.13.2"
 schemars = "1.2.3"
 serde = { version = "1.0.230", features = ["derive"] }

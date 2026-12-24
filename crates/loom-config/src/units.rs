@@ -3,6 +3,8 @@ use std::fmt;
 use std::str::FromStr;
 use std::time::Duration;
 
+use jiff::fmt::friendly::{Designator, SpanParser, SpanPrinter};
+use jiff::{SignedDuration, SpanRelativeTo};
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::de::{self, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -138,6 +140,12 @@ impl JsonSchema for ByteSize {
     }
 }
 
+const DAY_SECS: u64 = 86_400;
+const MONTH_SECS: i64 = 2_630_016;
+const YEAR_SECS: i64 = 31_557_600;
+
+static DURATION_PRINTER: SpanPrinter = SpanPrinter::new().designator(Designator::HumanTime);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct HumanDuration(pub Duration);
 
@@ -151,11 +159,32 @@ impl HumanDuration {
     }
 }
 
+fn parse_duration(text: &str) -> Result<Duration, String> {
+    if text == "0" {
+        return Ok(Duration::ZERO);
+    }
+    let span = SpanParser::new()
+        .parse_span(text)
+        .map_err(|err| err.to_string())?;
+    let calendar = SignedDuration::from_secs(
+        i64::from(span.get_years()) * YEAR_SECS + i64::from(span.get_months()) * MONTH_SECS,
+    );
+    let rest = span
+        .years(0)
+        .months(0)
+        .to_duration(SpanRelativeTo::days_are_24_hours())
+        .map_err(|err| err.to_string())?;
+    let total = calendar
+        .checked_add(rest)
+        .ok_or("the duration is too long")?;
+    Duration::try_from(total).map_err(|_| "a duration must not be negative".to_owned())
+}
+
 impl FromStr for HumanDuration {
     type Err = String;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        humantime::parse_duration(s.trim())
+        parse_duration(s.trim())
             .map(HumanDuration)
             .map_err(|err| format!("invalid duration {s:?}: {err}"))
     }
@@ -163,7 +192,16 @@ impl FromStr for HumanDuration {
 
 impl fmt::Display for HumanDuration {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", humantime::format_duration(self.0))
+        let days = self.0.as_secs() / DAY_SECS;
+        let rest = self.0 - Duration::from_secs(days * DAY_SECS);
+        if days > 0 {
+            write!(f, "{days}d")?;
+            if rest.is_zero() {
+                return Ok(());
+            }
+            f.write_str(" ")?;
+        }
+        f.write_str(&DURATION_PRINTER.unsigned_duration_to_string(&rest))
     }
 }
 
@@ -195,9 +233,7 @@ impl<'de> Deserialize<'de> for HumanDuration {
             }
 
             fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
-                humantime::parse_duration(value.trim())
-                    .map(HumanDuration)
-                    .map_err(|err| E::custom(format!("invalid duration {value:?}: {err}")))
+                value.parse().map_err(E::custom)
             }
         }
 
@@ -255,5 +291,63 @@ mod tests {
         let duration: HumanDuration = serde_json::from_value(serde_json::json!(5)).unwrap();
         assert_eq!(duration, HumanDuration::from_secs(5));
         assert!(serde_json::from_value::<HumanDuration>(serde_json::json!("soon")).is_err());
+    }
+
+    #[test]
+    fn parses_durations() {
+        for (text, seconds) in [
+            ("0", 0),
+            ("0s", 0),
+            ("90s", 90),
+            (" 10 min ", 600),
+            ("1h30m", 5400),
+            ("1.5h", 5400),
+            ("7days", 7 * 86_400),
+            ("30d", 30 * 86_400),
+            ("2 weeks", 14 * 86_400),
+            ("1month", 2_630_016),
+            ("1year", 31_557_600),
+            ("2months 29days 2h 52m 48s", 90 * 86_400),
+        ] {
+            assert_eq!(
+                text.parse::<HumanDuration>(),
+                Ok(HumanDuration::from_secs(seconds)),
+                "{text}"
+            );
+        }
+        assert_eq!(
+            "250ms".parse::<HumanDuration>(),
+            Ok(HumanDuration(Duration::from_millis(250)))
+        );
+        for text in [
+            "",
+            "5",
+            "-5s",
+            "5s ago",
+            "-1month",
+            "10 parsecs",
+            "1year 9223372036854775807s",
+            "1day 9223372036854775807s",
+        ] {
+            assert!(text.parse::<HumanDuration>().is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn formats_durations() {
+        for (duration, text) in [
+            (Duration::ZERO, "0s"),
+            (Duration::from_secs(5400), "1h 30m"),
+            (Duration::from_secs(90 * 86_400), "90d"),
+            (Duration::from_secs(86_400 + 60), "1d 1m"),
+            (Duration::new(1, 2_003_004), "1s 2ms 3us 4ns"),
+        ] {
+            assert_eq!(HumanDuration(duration).to_string(), text);
+            assert_eq!(text.parse(), Ok(HumanDuration(duration)));
+        }
+        assert_eq!(
+            HumanDuration(Duration::MAX).to_string(),
+            "213503982334601d 7h 15s 999ms 999us 999ns"
+        );
     }
 }

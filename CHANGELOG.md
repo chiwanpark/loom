@@ -2,6 +2,13 @@
 
 All notable changes to Loom are listed here, newest first. Versions follow [Semantic Versioning](https://semver.org). While Loom is on 0.x, a minor version may include breaking changes.
 
+## Unreleased
+
+### Changes
+
+- **Breaking: stricter durations in the configuration.** Durations no longer accept `M` for months, fractions of days or longer units, such as `1.5d`, and units that are repeated or not written from largest to smallest, such as `10m 1h`. A configuration file with such a duration does not load. Write `1month`, `36h`, and `1h 10m` instead.
+- **Long durations are shown in days.** For example, 90 days is `90d` instead of `2months 29days 2h 52m 48s`. Loom still reads the old form.
+
 ## 0.21.0
 
 ### Changes
