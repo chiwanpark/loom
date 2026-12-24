@@ -35,5 +35,6 @@ tools:
 You can turn the guard on or off for one session:
 
 - Run `/comment-guard on` or `/comment-guard off`. `/comment-guard` without an argument opens a dialog. See [Slash commands](sessions.md#slash-commands).
+- In the desktop app, click **Comment guard** in the status bar.
 
 A new session uses the `mode` of `agent.yaml`. The status bar and the row show if the guard is on or off. If `mode` is `off`, **On** uses `block`.

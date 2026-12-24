@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, AppContext, AsyncWindowContext, ClipboardEntry, Context, Entity,
+    Anchor, AnyElement, App, AppContext, AsyncWindowContext, ClipboardEntry, Context, Entity,
     ExternalPaths, FocusHandle, Focusable, Image, InteractiveElement, IntoElement, ObjectFit,
     ParentElement, PathPromptOptions, Render, SharedString, StatefulInteractiveElement, Styled,
     StyledImage, Subscription, Window, div, img, prelude::FluentBuilder, px,
@@ -11,6 +11,7 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{
     Enter, Escape, IndentInline, InputEvent, MoveDown, MoveUp, Paste, Textarea, TextareaState,
 };
+use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Disableable, Icon, IconName, Sizable, h_flex, v_flex};
 use loom_client::proto::{
@@ -1048,6 +1049,46 @@ fn status_item(
         .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
 }
 
+fn status_button(
+    id: &'static str,
+    icon: impl Into<Icon>,
+    label: impl Into<SharedString>,
+    tooltip: impl Into<SharedString>,
+) -> Button {
+    Button::new(id)
+        .debug_selector(move || id.into())
+        .ghost()
+        .xsmall()
+        .icon(icon.into())
+        .label(label)
+        .tooltip(tooltip)
+}
+
+fn status_menu<T: Copy + PartialEq + 'static>(
+    button: Button,
+    choices: &'static [(T, &'static str)],
+    current: T,
+    target: (Entity<AgentConnection>, SessionId),
+    apply: ApplySetting<T>,
+) -> AnyElement {
+    let (connection, session) = target;
+    button
+        .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
+            choices.iter().fold(menu, |menu, &(value, label)| {
+                let (connection, session) = (connection.clone(), session.clone());
+                menu.item(
+                    PopupMenuItem::new(label)
+                        .checked(value == current)
+                        .on_click(move |_, _, cx| {
+                            let session = session.clone();
+                            connection.update(cx, |conn, cx| apply(conn, session, value, cx));
+                        }),
+                )
+            })
+        })
+        .into_any_element()
+}
+
 fn limits_item(
     provider: &str,
     state: &UsageState,
@@ -1116,51 +1157,66 @@ impl SessionView {
         let theme = cx.theme();
         let this = view.read(cx);
         let conv = this.conversation.read(cx);
+        let target = (this.connection.clone(), this.session_id(cx));
         let mut items = Vec::new();
 
         let model = conv.info.model.clone().unwrap_or_else(|| "no model".into());
+        let (connection, session) = target.clone();
         items.push(
-            status_item(
+            status_button(
                 "status-model",
                 IconName::Bot,
                 model,
-                "Model of this session. Change it with /model.",
+                "Model of this session (/model)",
             )
+            .on_click(move |_, window, cx| {
+                dialogs::open_model_picker(connection.clone(), Some(session.clone()), window, cx)
+            })
             .into_any_element(),
         );
 
-        items.push(
-            status_item(
+        items.push(status_menu(
+            status_button(
                 "status-effort",
                 Icon::new(gpui_kit_assets::IconName::Brain),
                 reasoning_label(conv.info.reasoning),
-                "Reasoning effort of this session. Change it with /effort.",
-            )
-            .into_any_element(),
-        );
+                "Reasoning effort of this session (/effort)",
+            ),
+            &REASONING_CHOICES,
+            conv.info.reasoning,
+            target.clone(),
+            AgentConnection::set_reasoning,
+        ));
 
-        items.push(
-            status_item(
+        items.push(status_menu(
+            status_button(
                 "status-policy",
                 Icon::new(gpui_kit_assets::IconName::ShieldCheck),
                 policy_label(conv.info.policy_default),
-                "Default action for tool calls without a matching policy rule. Change it with /policy.",
-            )
-            .into_any_element(),
-        );
+                "Default action for tool calls without a matching policy rule (/policy)",
+            ),
+            &POLICY_CHOICES,
+            conv.info.policy_default,
+            target.clone(),
+            AgentConnection::set_policy,
+        ));
 
-        items.push(
-            status_item(
+        items.push(status_menu(
+            status_button(
                 "status-comment-guard",
                 Icon::new(gpui_kit_assets::IconName::MessageSquareCode),
                 format!(
                     "Comment guard: {}",
                     comment_guard_label(conv.info.comment_guard)
                 ),
-                "Whether the edit and write tools of this session check changes for new comments. Change it with /comment-guard.",
-            )
-            .into_any_element(),
-        );
+                "Whether the edit and write tools of this session check changes for new comments \
+                 (/comment-guard)",
+            ),
+            &COMMENT_GUARD_CHOICES,
+            conv.info.comment_guard,
+            target.clone(),
+            AgentConnection::set_comment_guard,
+        ));
 
         if let Some(usage) = conv.last_usage {
             let context = usage.context_tokens();
@@ -1216,13 +1272,17 @@ impl SessionView {
         }
 
         if conv.info.archived {
+            let (connection, session) = target;
             items.push(
-                status_item(
+                status_button(
                     "status-archived",
                     Icon::new(gpui_kit_assets::IconName::ArchiveRestore),
                     "Archived",
-                    "This session is archived. Restore it with /unarchive.",
+                    "Restore this session to the list (/unarchive)",
                 )
+                .on_click(move |_, _, cx| {
+                    connection.update(cx, |conn, cx| conn.set_archived(session.clone(), false, cx));
+                })
                 .into_any_element(),
             );
         }
@@ -1406,9 +1466,12 @@ mod tests {
         use std::cell::RefCell;
         use std::rc::Rc;
 
-        use gpui::{AppContext, Entity, TestAppContext, VisualTestContext};
-        use gpui_component::{Root, WindowExt};
-        use loom_client::proto::{SequencedEvent, SessionEvent};
+        use gpui::{
+            AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled,
+            TestAppContext, VisualTestContext, Window,
+        };
+        use gpui_component::{Root, WindowExt, h_flex, v_flex};
+        use loom_client::proto::{PolicyAction, ReasoningEffort, SequencedEvent, SessionEvent};
 
         use super::super::SessionView;
         use crate::conversation::Conversation;
@@ -1540,6 +1603,60 @@ mod tests {
             cx.run_until_parked();
             assert!(cx.debug_bounds("slash-compact").is_none());
             assert_eq!(prompt(&view, cx), "/co");
+        }
+
+        struct StatusBar(Entity<SessionView>);
+
+        impl Render for StatusBar {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                v_flex().size_full().justify_end().child(
+                    h_flex()
+                        .gap_3()
+                        .children(SessionView::status_items(&self.0, cx)),
+                )
+            }
+        }
+
+        fn click(selector: &'static str, cx: &mut VisualTestContext) {
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("no {selector}"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        }
+
+        #[gpui::test]
+        fn the_status_bar_changes_the_settings(cx: &mut TestAppContext) {
+            let agent = TestAgent::start();
+            let (view, conversation, cx) = open(&agent, cx);
+            let (_, cx) =
+                cx.add_window_view(|window, cx| Root::new(cx.new(|_| StatusBar(view)), window, cx));
+            cx.run_until_parked();
+
+            click("status-effort", cx);
+            cx.simulate_keystrokes("down enter");
+            wait_until(cx, |cx| {
+                conversation.read(cx).info.reasoning == ReasoningEffort::None
+            });
+            click("status-policy", cx);
+            cx.simulate_keystrokes("down down down down enter");
+            wait_until(cx, |cx| {
+                conversation.read(cx).info.policy_default == PolicyAction::Deny
+            });
+            click("status-comment-guard", cx);
+            cx.simulate_keystrokes("down down enter");
+            wait_until(cx, |cx| !conversation.read(cx).info.comment_guard);
+
+            conversation.update(cx, |conversation, cx| {
+                conversation.info.archived = true;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            click("status-archived", cx);
+            wait_until(cx, |cx| !conversation.read(cx).info.archived);
+
+            click("status-model", cx);
+            assert!(cx.update(|window, cx| window.has_active_dialog(cx)));
         }
 
         #[gpui::test]
