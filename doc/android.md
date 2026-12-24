@@ -96,11 +96,12 @@ The menu of a codespace row on the start screen has these items:
 
 - **New session** adds a session in the codespace. Its working directory is the root of the codespace.
 - **Start progress** shows the steps of a codespace that starts or that failed.
+- **Rename codespace** gives the codespace a new name. The codespace does not restart, and it keeps its sessions, terminals, and files. The rules for the name are the same as for a [new codespace](#new-codespace).
 - **Stop codespace** stops the codespace. Its sessions and terminals end, and its files stay.
 - **Resume codespace** starts a stopped codespace again and shows the start progress. A tap on a stopped codespace also does this. A stopped codespace shows when the oracle deletes it.
 - **Close codespace** shows the close guard. For each repository with unsaved work, select **Push** or **Discard**. A push of changed files needs a commit message. If a push fails, the codespace stays open.
 
-In an open codespace, the menu of the top bar also has **Stop codespace** and **Close codespace**. After you stop or close the codespace, the app goes back to the start screen.
+In an open codespace, the menu of the top bar also has **Rename codespace**, **Stop codespace**, and **Close codespace**. After you stop or close the codespace, the app goes back to the start screen.
 
 When `/workspaces` has more than one repository, **Changes** shows the files under the name of their repository.
 

@@ -449,6 +449,7 @@ Commands of devices:
 | `delete_volume` | `host`, `name` | |
 | `list_codespaces` | | `codespaces` |
 | `create_codespace` | `environment`, `name`, optional `preset`, `cpus`, `memory_mib`, `client_version`, `first_message` (`text` and optional `model`) | `codespace`, `warnings` |
+| `rename_codespace` | `id`, `name` | `codespace` |
 | `close_codespace` | `id` | `codespace` |
 
 ### Environments
@@ -483,6 +484,8 @@ Each volume has `host`, `name`, `kind`, `created_on_host`, and optional `size_mi
 ### Codespaces
 
 A codespace is a launched environment on the host of the environment. `create_codespace` needs the name of the environment and a `name` for the codespace: 1 to 40 lowercase letters, digits, and `-`, that start with a letter. The open codespaces of one environment have different names. The clients show a codespace as `<environment> / <name>`.
+
+`rename_codespace` gives an open codespace a new name. The rules for the name are the same as in `create_codespace`. The codespace keeps its ID, its container, its state, and its sessions, and it does not restart. The oracle sends `codespace_changed`. The oracle refuses the new name if the codespace is closing or closed, or if a different open codespace of the environment has this name.
 
 The codespace does not clone repositories. Clone them in the startup script of the environment, or in a session. The working directory of a codespace is `/workspaces`.
 

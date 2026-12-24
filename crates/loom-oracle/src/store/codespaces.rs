@@ -480,7 +480,7 @@ impl Store {
         self.conn().execute(
             "UPDATE codespaces SET peer = ?1, state = ?2, agent = ?3, step = ?4, error = ?5,
                  updated_at = ?6, stopped_at = ?8, active = ?9, active_at = ?10, metrics = ?11,
-                 archive_size = ?12, archive_at = ?13, archive_error = ?14
+                 archive_size = ?12, archive_at = ?13, archive_error = ?14, name = ?15
              WHERE id = ?7",
             params![
                 row.peer.map(to_i64),
@@ -497,6 +497,7 @@ impl Store {
                 archive.map(|a| to_i64(a.size)),
                 archive.and_then(|a| a.saved_at).map(to_i64),
                 archive.and_then(|a| a.error.as_deref()),
+                row.name,
             ],
         )?;
         Ok(())

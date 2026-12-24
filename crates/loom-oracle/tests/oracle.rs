@@ -817,6 +817,114 @@ async fn codespace_names_are_unique_among_the_open_codespaces_of_an_environment(
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn open_codespaces_get_new_names() {
+    let oracle = start_oracle().await;
+    let (laptop, mut events) = oracle.device("laptop").await;
+    laptop.subscribe().await.unwrap();
+    let link = laptop.create_host_pairing(None).await.unwrap();
+    let host_key = ClientIdentity::generate().unwrap();
+    let endpoint = pair_oracle(&link.link, &host_key, "box", None)
+        .await
+        .unwrap();
+    let (host, _host_events, mut calls) =
+        OracleClient::connect_with_calls(&endpoint, &host_key, "test-host")
+            .await
+            .unwrap();
+    host.host_report(HostReport {
+        version: "test".into(),
+        driver: "process".into(),
+        cpus: 4,
+        memory_mib: 8192,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    host.host_instances(Vec::new()).await.unwrap();
+    for name in ["acme", "beta"] {
+        laptop.set_environment(name, on_host("box")).await.unwrap();
+    }
+    laptop.set_preset("dev", "{}").await.unwrap();
+    let login = laptop
+        .create_codespace(new_codespace("acme", "login"))
+        .await
+        .unwrap();
+    let (call_id, _) = next_call(&mut calls).await;
+    host.reply(call_id, Ok(serde_json::json!({})))
+        .await
+        .unwrap();
+    let running = wait_codespace(&laptop, &login.id, |c| c.state == CodespaceState::Starting).await;
+    laptop
+        .create_codespace(new_codespace("acme", "search"))
+        .await
+        .unwrap();
+    laptop
+        .create_codespace(new_codespace("beta", "sign-in"))
+        .await
+        .unwrap();
+
+    for bad in ["", "Login", "a b"] {
+        assert_eq!(
+            code(laptop.rename_codespace(&login.id, bad).await.unwrap_err()),
+            ErrorCode::BadRequest,
+            "{bad:?}"
+        );
+    }
+    for (id, name, expected) in [
+        (login.id.as_str(), "search", ErrorCode::Conflict),
+        ("missing", "sign-in", ErrorCode::NotFound),
+    ] {
+        assert_eq!(
+            code(laptop.rename_codespace(id, name).await.unwrap_err()),
+            expected
+        );
+    }
+
+    let renamed = laptop.rename_codespace(&login.id, "sign-in").await.unwrap();
+    assert_eq!(renamed.title(), "acme / sign-in");
+    assert_eq!(renamed.id, login.id);
+    assert_eq!(renamed.instance, login.instance);
+    assert_eq!(renamed.state, CodespaceState::Starting);
+    assert_eq!(renamed.updated_at, running.updated_at);
+    next_event(&mut events, |e| {
+        matches!(e, Event::CodespaceChanged { codespace }
+            if codespace.id == login.id && codespace.name == "sign-in")
+    })
+    .await;
+    let same = laptop.rename_codespace(&login.id, "sign-in").await.unwrap();
+    assert_eq!(same, renamed);
+    let audit = laptop.audit(None, None).await.unwrap();
+    let renames: Vec<&str> = audit
+        .entries
+        .iter()
+        .filter(|entry| entry.action == "codespace_renamed")
+        .map(|entry| entry.detail.as_str())
+        .collect();
+    assert_eq!(
+        renames,
+        [format!(
+            "codespace {} of environment acme from login to sign-in",
+            login.id
+        )]
+    );
+
+    laptop
+        .create_codespace(new_codespace("acme", "login"))
+        .await
+        .unwrap();
+    laptop.close_codespace(&login.id).await.unwrap();
+    assert_eq!(
+        code(
+            laptop
+                .rename_codespace(&login.id, "again")
+                .await
+                .unwrap_err()
+        ),
+        ErrorCode::Conflict
+    );
+    oracle.shutdown.cancel();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn codespaces_take_the_defaults_of_their_environment() {
     let oracle = start_oracle().await;
     let (laptop, _events) = oracle.device("laptop").await;

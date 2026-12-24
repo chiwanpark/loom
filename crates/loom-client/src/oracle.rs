@@ -648,6 +648,14 @@ impl OracleClient {
             .codespace)
     }
 
+    pub async fn rename_codespace(&self, id: &str, name: &str) -> Result<Codespace> {
+        let (id, name) = (id.to_owned(), name.to_owned());
+        Ok(self
+            .call::<CodespaceResult>(Command::RenameCodespace { id, name })
+            .await?
+            .codespace)
+    }
+
     pub async fn stop_codespace(&self, id: &str) -> Result<Codespace> {
         let id = id.to_owned();
         Ok(self

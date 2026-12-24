@@ -33,7 +33,7 @@ pub use jobs::{JobSummary, JobsStop, jobs_warning};
 pub use oracle::{
     Codespace, CodespaceSession, CodespaceStatus, CreatedCodespace, NewCodespaceForm,
     NewCodespaceRequest, OracleConnection, OracleEnvironment, OracleHost, OracleLists, OracleModel,
-    OracleModels, OraclePreset, PullRequestOutcome, RepositoryState, close_plan,
+    OracleModels, OraclePreset, PullRequestOutcome, RepositoryState, close_plan, is_codespace_name,
 };
 pub use ports::{Forward, HostPort};
 pub use records::*;

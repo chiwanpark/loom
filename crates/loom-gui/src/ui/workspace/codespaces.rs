@@ -9,7 +9,7 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::{ActiveTheme, Icon, IconName, Sizable, h_flex, v_flex};
 use loom_client::NewCodespace;
-use loom_client::oracle_proto::{Codespace, CodespaceState, Host, ssh_command};
+use loom_client::oracle_proto::{Codespace, CodespaceState, Host, ssh_command, valid_name};
 use loom_client::proto::{PushRepositories, SessionInfo};
 use loom_view_model::codespace_list::{self, Activity};
 use loom_view_model::codespaces::{
@@ -24,7 +24,7 @@ use crate::ui::close_codespace;
 use crate::ui::component_update;
 use crate::ui::new_codespace::{self, NewCodespaceForm, NewCodespaceRequest};
 use crate::ui::picker::{PickerItem, open_picker};
-use crate::ui::settings::{Page, SettingsView};
+use crate::ui::settings::{self, Field, Page, SettingsView, open_form};
 
 impl Workspace {
     pub(super) fn sync_oracle(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -463,6 +463,53 @@ impl Workspace {
         }
         self.oracle_agents(host_ix, window, cx);
         self.connect_then(host_ix, instance, then, window, cx);
+    }
+
+    pub(super) fn rename_codespace(
+        &mut self,
+        link: Entity<OracleLink>,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(codespace) = link.read(cx).codespace(id).cloned() else {
+            return;
+        };
+        open_form(
+            format!("Rename the codespace {}", title(&codespace)),
+            Some("The codespace keeps its sessions, terminals, and files.".to_owned()),
+            vec![
+                Field::text("Name")
+                    .value(codespace.name.clone())
+                    .help("1 to 40 lowercase letters, digits, and dashes."),
+            ],
+            "Rename",
+            move |values, done, window, cx| {
+                let name = values.text(0);
+                if !valid_name(&name) {
+                    return done.fail(
+                        "Use 1 to 40 lowercase letters, digits, and dashes, and start with a letter.",
+                        window,
+                        cx,
+                    );
+                }
+                let id = codespace.id.clone();
+                let task = settings::call(&link, cx, move |client| async move {
+                    client.rename_codespace(&id, &name).await
+                });
+                let link = link.clone();
+                done.wait(
+                    task,
+                    move |renamed, _, cx| {
+                        link.update(cx, |link, cx| link.upsert_codespace(renamed, cx))
+                    },
+                    window,
+                    cx,
+                );
+            },
+            window,
+            cx,
+        );
     }
 
     fn stop_codespace(
@@ -1124,6 +1171,7 @@ impl Workspace {
                     starting,
                     stopped,
                     stoppable,
+                    closing: codespace.state == CodespaceState::Closing,
                     agent_update,
                 },
                 cx,
@@ -1144,6 +1192,7 @@ impl Workspace {
             starting,
             stopped,
             stoppable,
+            closing,
             agent_update,
         } = state;
         let this = cx.entity().downgrade();
@@ -1184,6 +1233,11 @@ impl Workspace {
                                 })),
                         )
                         .item(
+                            PopupMenuItem::new("Rename codespace…")
+                                .disabled(closing)
+                                .on_click(action(Workspace::rename_codespace)),
+                        )
+                        .item(
                             PopupMenuItem::new("Update agent…")
                                 .disabled(!agent_update)
                                 .on_click(action(|_, link, id, window, cx| {
@@ -1217,6 +1271,7 @@ struct MenuState {
     starting: bool,
     stopped: bool,
     stoppable: bool,
+    closing: bool,
     agent_update: bool,
 }
 

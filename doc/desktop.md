@@ -162,6 +162,7 @@ The **…** button of a codespace opens its menu:
 
 - **New session…** adds a session in the codespace, in the same dialog as above.
 - **Show start progress** opens the progress view of a codespace that starts or that failed.
+- **Rename codespace…** gives the codespace a new name. The codespace does not restart, and it keeps its sessions, terminals, and files. The rules for the name are the same as for a [new codespace](#new-codespace).
 - **Update agent…** updates the agent of a running codespace to the version of the client. It is available when the agent has an earlier version. The agent restarts, its terminals end, and its sessions stay. The oracle refuses the update while a session works on a turn. See [Oracle, hosts, and agents](install.md#oracle-hosts-and-agents).
 - **Stop codespace…** stops the codespace. Its sessions and terminals end, and its files stay.
 - **Resume codespace…** starts a stopped codespace again and shows the start progress. A click on a stopped codespace also does this.
