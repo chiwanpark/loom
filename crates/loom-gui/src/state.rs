@@ -602,9 +602,13 @@ impl AgentConnection {
     }
 
     pub fn git_root(&self) -> PathBuf {
-        match &self.git_directory {
-            Some(directory) => PathBuf::from(directory),
-            None => self.info.workspace.clone(),
+        self.directory_root(self.git_directory.as_deref())
+    }
+
+    pub fn directory_root(&self, directory: Option<&str>) -> PathBuf {
+        match directory {
+            Some(directory) if !directory.is_empty() => PathBuf::from(directory),
+            _ => self.info.workspace.clone(),
         }
     }
 
@@ -772,12 +776,8 @@ impl AgentConnection {
             return;
         }
         self.git.loading = true;
-        let client = self.client.clone();
         let directory = self.git_directory.clone();
-        let asked = directory.clone();
-        let task = self
-            .backend
-            .run(async move { client.workspace_changes(asked.as_deref()).await });
+        let task = self.workspace_changes(directory.clone());
         cx.spawn(async move |this, cx: &mut AsyncApp| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
@@ -889,6 +889,15 @@ impl AgentConnection {
             });
         })
         .detach();
+    }
+
+    pub fn workspace_changes(
+        &self,
+        directory: Option<String>,
+    ) -> impl Future<Output = Option<loom_client::Result<WorkspaceChanges>>> + use<> {
+        let client = self.client.clone();
+        self.backend
+            .run(async move { client.workspace_changes(directory.as_deref()).await })
     }
 
     pub fn file_diff(

@@ -105,19 +105,11 @@ pub enum SavedTab {
         instance: String,
         id: u64,
     },
-    /// A diff against `HEAD`, by path relative to the workspace; with
-    /// `committed`, the diff of the file in the branch's commits since its
-    /// base.
-    GitDiff {
-        path: String,
-        old_path: Option<String>,
+    Changes {
+        directory: Option<String>,
+        session: Option<String>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        committed: bool,
-    },
-    /// The changes a session made to a file, by absolute path.
-    SessionDiff {
-        path: PathBuf,
-        session: String,
+        of_session: bool,
     },
     /// A read-only file, by path relative to the workspace.
     File {
@@ -128,6 +120,8 @@ pub enum SavedTab {
         session: String,
     },
     Notes,
+    #[serde(other)]
+    Unknown,
 }
 
 pub fn path(state_dir: &Path) -> PathBuf {
@@ -287,10 +281,10 @@ mod tests {
                 1,
             )),
             3 => Some(pane(
-                vec![SavedTab::GitDiff {
-                    path: "b".into(),
-                    old_path: Some("a".into()),
-                    committed: true,
+                vec![SavedTab::Changes {
+                    directory: Some("/w/app".into()),
+                    session: Some("s1".into()),
+                    of_session: true,
                 }],
                 0,
             )),
@@ -387,6 +381,19 @@ mod tests {
     }
 
     #[test]
+    fn tabs_of_other_versions_do_not_drop_the_layout() {
+        let text = r#"{
+            "tabs": [
+                {"kind": "git_diff", "path": "a.rs", "old_path": null},
+                {"kind": "notes"}
+            ],
+            "active": 1
+        }"#;
+        let saved: SavedPane = serde_json::from_str(text).unwrap();
+        assert_eq!(saved.tabs, [SavedTab::Unknown, SavedTab::Notes]);
+    }
+
+    #[test]
     fn a_missing_or_bad_file_gives_an_empty_layout() {
         let dir = tempfile::tempdir().unwrap();
         let file = path(dir.path());
@@ -419,9 +426,10 @@ mod tests {
                 root: SavedMember::Pane(pane(
                     vec![
                         conversation(),
-                        SavedTab::SessionDiff {
-                            path: "/w/a.rs".into(),
-                            session: "s1".into(),
+                        SavedTab::Changes {
+                            directory: None,
+                            session: None,
+                            of_session: false,
                         },
                     ],
                     0,

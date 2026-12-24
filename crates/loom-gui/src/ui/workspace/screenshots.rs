@@ -8,10 +8,11 @@ use gpui::{AnyWindowHandle, AppContext, Entity, HeadlessAppContext, Keystroke, p
 use gpui_component::Root;
 use loom_config::{ClientConfig, Dirs, HostEntry, Theme};
 
-use super::Workspace;
+use super::{RightTab, Workspace};
 use crate::connection::Env;
-use crate::state::AgentConnection;
+use crate::state::{AgentConnection, SessionStart};
 use crate::test_agent::TestAgent;
+use crate::ui::diff::DiffKind;
 
 struct Shot {
     cx: HeadlessAppContext,
@@ -178,6 +179,104 @@ fn new_session_dialog() {
         shot.type_text("fix-login");
         let path = shot.save(&format!("new-session-{mode}"));
         println!("{}", path.display());
+    }
+}
+
+fn agent_with_worktree() -> TestAgent {
+    let agent = TestAgent::start();
+    let git = |directory: &str, args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(agent.workspace.join(directory))
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    };
+    let source = |name: &str, lines: usize, step: Option<usize>| -> String {
+        (1..=lines)
+            .map(|line| match step {
+                Some(step) if line % step == 0 => {
+                    format!("    let {name}_{line} = session.load({line}).await?;\n")
+                }
+                _ => format!("    let {name}_{line} = load({line});\n"),
+            })
+            .collect()
+    };
+    agent.write("app/README.md", "# App\n\nA small web app.\n");
+    agent.write("app/src/login.rs", source("user", 90, None));
+    agent.write("app/src/menu.rs", source("item", 40, None));
+    agent.write("app/src/server.rs", source("route", 60, None));
+    git("app", &["init", "-q", "-b", "main"]);
+    git("app", &["add", "-A"]);
+    git("app", &["commit", "-q", "-m", "Start the app"]);
+    git("app", &["worktree", "add", "-q", "../app-login"]);
+    git("app-login", &["branch", "-q", "--set-upstream-to=main"]);
+    agent.write("app/src/menu.rs", source("item", 40, Some(9)));
+    agent.write("app-login/src/server.rs", source("route", 60, Some(20)));
+    git("app-login", &["commit", "-q", "-am", "Load the routes"]);
+    agent.write(
+        "app-login/README.md",
+        "# App\n\nA small web app with a login.\n",
+    );
+    agent.write("app-login/src/login.rs", source("user", 90, Some(6)));
+    agent.write("app-login/src/menu.rs", source("item", 40, Some(15)));
+    agent.write("app-login/src/token.rs", source("token", 12, None));
+    agent
+}
+
+#[test]
+#[ignore = "renders with the GPU; run with --ignored to write target/screenshots"]
+fn merged_diff() {
+    for (theme, mode) in [(Theme::Light, "light"), (Theme::Dark, "dark")] {
+        let agent = agent_with_worktree();
+        let workspace = agent.workspace.clone();
+        let mut shot = Shot::open(agent, theme);
+        shot.in_workspace(|ws, _, _| {
+            ws.show_right = true;
+            ws.right_tab = RightTab::Changes;
+        });
+        for (directory, title, file) in [
+            ("app", "Fix the menu", "src/menu.rs"),
+            ("app-login", "Add a login form", "src/login.rs"),
+        ] {
+            let start = SessionStart {
+                directory: Some(workspace.join(directory).display().to_string()),
+                title: Some(title.into()),
+                ..SessionStart::default()
+            };
+            let conn = shot.connection.clone();
+            shot.in_workspace(move |ws, window, cx| ws.start_session(conn, start, window, cx));
+            shot.settle();
+            let conn = shot.connection.clone();
+            shot.in_workspace(move |ws, window, cx| {
+                let changes = conn.read(cx).git.changes.clone().unwrap();
+                let change = changes.files.iter().find(|c| c.path == file).unwrap();
+                ws.open_git_diff(conn, change.clone(), false, window, cx);
+            });
+            shot.settle();
+        }
+        println!("{}", shot.save(&format!("diff-file-{mode}")).display());
+        let root = workspace.join("app-login");
+        for (name, distance) in [("top", -10000.), ("sticky", 700.)] {
+            let root = root.clone();
+            shot.in_workspace(move |ws, _, cx| {
+                let group = ws.active_group().unwrap();
+                let (_, _, view) = group.find_diff(&root, cx).unwrap();
+                view.update(cx, |view, cx| view.scroll_by(px(distance), cx));
+            });
+            println!("{}", shot.save(&format!("diff-{name}-{mode}")).display());
+        }
+        let conn = shot.connection.clone();
+        shot.in_workspace(move |ws, window, cx| {
+            let changes = conn.read(cx).git.changes.clone().unwrap();
+            let change = changes.committed.as_ref().unwrap().files[0].clone();
+            ws.open_git_diff(conn, change, true, window, cx);
+            assert!(ws.open_diff_path(DiffKind::Committed, cx).is_some());
+        });
+        println!("{}", shot.save(&format!("diff-committed-{mode}")).display());
     }
 }
 
