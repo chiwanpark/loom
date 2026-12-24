@@ -4,6 +4,10 @@ All notable changes to Loom are listed here, newest first. Versions follow [Sema
 
 ## Unreleased
 
+### New features
+
+- **Rename a codespace.** The menu of a codespace in the desktop client and the Android app has **Rename codespace**. The codespace does not restart, and it keeps its sessions, terminals, and files. The oracle must have this version too. See [Codespace menu](doc/desktop.md#codespace-menu).
+
 ### Changes
 
 - **Breaking: stricter durations in the configuration.** Durations no longer accept `M` for months, fractions of days or longer units, such as `1.5d`, and units that are repeated or not written from largest to smallest, such as `10m 1h`. A configuration file with such a duration does not load. Write `1month`, `36h`, and `1h 10m` instead.

@@ -136,6 +136,10 @@ pub enum Command {
     CloseCodespace {
         id: String,
     },
+    RenameCodespace {
+        id: String,
+        name: String,
+    },
     ListGitProviders,
     SetGitProvider(GitProviderInput),
     DeleteGitProvider {

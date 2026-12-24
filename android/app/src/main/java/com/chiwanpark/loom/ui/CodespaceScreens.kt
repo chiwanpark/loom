@@ -66,6 +66,7 @@ import com.chiwanpark.loom.core.OracleModels
 import com.chiwanpark.loom.core.RepositoryState
 import com.chiwanpark.loom.core.closePlan
 import com.chiwanpark.loom.core.inTime
+import com.chiwanpark.loom.core.isCodespaceName
 import com.chiwanpark.loom.core.jobsWarning
 import com.chiwanpark.loom.ui.components.NumberRange
 import com.chiwanpark.loom.ui.components.NumberStepper
@@ -77,6 +78,8 @@ private fun starting(status: CodespaceStatus) =
     status == CodespaceStatus.PROVISIONING || status == CodespaceStatus.STARTING
 
 private fun stopped(codespace: Codespace) = codespace.status == CodespaceStatus.STOPPED
+
+internal fun renamable(codespace: Codespace) = codespace.status != CodespaceStatus.CLOSING
 
 private fun resume(app: LoomApplication, oracle: OracleLink, codespace: Codespace, scope: CoroutineScope, snackbar: SnackbarHostState) =
     scope.attempt(snackbar) {
@@ -193,6 +196,9 @@ fun LazyListScope.codespaceItems(
                 },
                 onNewSession = { openCodespace(app, loom, oracle, codespace, scope, snackbar, fresh = true) },
                 onProgress = { app.navigator.push(Screen.CodespaceProgress(oracle.host, codespace.id)) },
+                onRename = { name ->
+                    scope.attempt(snackbar) { oracle.connection().renameCodespace(codespace.id, name) }
+                },
                 onStop = { scope.attempt(snackbar) { oracle.connection().stopCodespace(codespace.id) } },
                 onResume = { resume(app, oracle, codespace, scope, snackbar) },
                 onClose = { onClose(oracle, codespace) },
@@ -238,12 +244,14 @@ internal fun CodespaceRow(
     onOpen: () -> Unit,
     onNewSession: () -> Unit,
     onProgress: () -> Unit,
+    onRename: (String) -> Unit,
     onStop: () -> Unit,
     onResume: () -> Unit,
     onClose: () -> Unit,
 ) {
     var menu by remember { mutableStateOf(false) }
     var confirmStop by remember { mutableStateOf(false) }
+    var renaming by remember { mutableStateOf(false) }
     val ready = codespace.status == CodespaceStatus.READY
     CompactListItem(
         modifier = Modifier.clickable(onClick = onOpen),
@@ -290,6 +298,7 @@ internal fun CodespaceRow(
                     val close = { menu = false }
                     if (ready && codespace.step == null) MenuEntry("New session", LoomIcons.Plus, close, onNewSession)
                     if (!ready && !stopped(codespace)) MenuEntry("Start progress", LoomIcons.ScrollText, close, onProgress)
+                    if (renamable(codespace)) MenuEntry("Rename codespace", LoomIcons.Pencil, close) { renaming = true }
                     if (codespace.stoppable) MenuEntry("Stop codespace", LoomIcons.Stop, close) { confirmStop = true }
                     if (stopped(codespace)) MenuEntry("Resume codespace", LoomIcons.Refresh, close, onResume)
                     MenuEntry("Close codespace", LoomIcons.Trash, close, onClose)
@@ -304,6 +313,22 @@ internal fun CodespaceRow(
             onDismiss = { confirmStop = false },
         )
     }
+    if (renaming) {
+        RenameCodespaceDialog(codespace, onRename = onRename, onDismiss = { renaming = false })
+    }
+}
+
+@Composable
+fun RenameCodespaceDialog(codespace: Codespace, onRename: (String) -> Unit, onDismiss: () -> Unit) {
+    TextInputDialog(
+        title = "Rename codespace",
+        initial = codespace.name,
+        label = "Name (lowercase letters, digits, dashes)",
+        confirm = "Rename",
+        onConfirm = onRename,
+        onDismiss = onDismiss,
+        valid = ::isCodespaceName,
+    )
 }
 
 @Composable

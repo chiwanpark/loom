@@ -619,6 +619,17 @@ fn oracle_error(err: ClientError) -> LoomError {
     }
 }
 
+fn codespace_name(name: &str) -> Result<String> {
+    let name = name.trim();
+    if valid_name(name) {
+        Ok(name.to_owned())
+    } else {
+        Err(LoomError::invalid(
+            "Give the codespace a name of lowercase letters, digits, and dashes that starts with a letter.",
+        ))
+    }
+}
+
 async fn load(client: &OracleClient) -> Result<Lists> {
     Ok(Lists {
         environments: client.environments().await.map_err(oracle_error)?,
@@ -823,12 +834,7 @@ impl OracleConnection {
         self: Arc<Self>,
         request: NewCodespaceRequest,
     ) -> Result<CreatedCodespace> {
-        let name = request.name.trim().to_owned();
-        if !valid_name(&name) {
-            return Err(LoomError::invalid(
-                "Give the codespace a name of lowercase letters, digits, and dashes that starts with a letter.",
-            ));
-        }
+        let name = codespace_name(&request.name)?;
         let memory_mib = parse_gib(&request.memory).ok_or_else(|| {
             LoomError::invalid(format!(
                 "{:?} is not an amount of memory in GiB, such as 4 or 0.5",
@@ -883,6 +889,19 @@ impl OracleConnection {
         let client = self.shared.client()?;
         run(async move {
             let codespace = client.close_codespace(&id).await.map_err(oracle_error)?;
+            Ok(Codespace::of(&codespace, &[]))
+        })
+        .await
+    }
+
+    pub async fn rename_codespace(self: Arc<Self>, id: String, name: String) -> Result<Codespace> {
+        let name = codespace_name(&name)?;
+        let client = self.shared.client()?;
+        run(async move {
+            let codespace = client
+                .rename_codespace(&id, &name)
+                .await
+                .map_err(oracle_error)?;
             Ok(Codespace::of(&codespace, &[]))
         })
         .await
@@ -993,6 +1012,11 @@ impl AgentConnection {
         })
         .await
     }
+}
+
+#[uniffi::export]
+pub fn is_codespace_name(name: String) -> bool {
+    codespace_name(&name).is_ok()
 }
 
 #[uniffi::export]

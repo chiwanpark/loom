@@ -1,10 +1,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use loom_client::oracle_proto::{Environment, EnvironmentDefaults, Role};
-use loom_client::{ClientIdentity, pair_oracle};
+use loom_client::oracle_proto::{Environment, EnvironmentDefaults, HostReport, Role};
+use loom_client::{ClientIdentity, OracleClient, pair_oracle};
 use loom_config::{Dirs, OracleConfig};
-use loom_mobile::{Loom, NewCodespaceRequest, OracleConnection, OracleLists};
+use loom_mobile::{Loom, NewCodespaceRequest, OracleConnection, OracleLists, is_codespace_name};
 use loom_oracle::Oracle;
 use tokio_util::sync::CancellationToken;
 
@@ -256,6 +256,90 @@ async fn the_app_names_a_new_codespace_and_follows_the_environments() {
 
     oracle.delete_environment("web", None).await.unwrap();
     wait_lists(&connection, |l| l.environments.is_empty()).await;
+
+    connection.disconnect();
+    shutdown.cancel();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_app_renames_a_codespace() {
+    let dir = tempfile::tempdir().unwrap();
+    let (oracle, shutdown) = start_oracle(&dir.path().join("oracle")).await;
+    let host_link = oracle
+        .create_pairing(Role::Host, Duration::from_secs(60), None)
+        .unwrap()
+        .link;
+    let host_key = ClientIdentity::generate().unwrap();
+    let endpoint = pair_oracle(&host_link, &host_key, "box", None)
+        .await
+        .unwrap();
+    let (host, _host_events, _calls) =
+        OracleClient::connect_with_calls(&endpoint, &host_key, "test-host")
+            .await
+            .unwrap();
+    host.host_report(HostReport {
+        version: "test".into(),
+        driver: "process".into(),
+        cpus: 4,
+        memory_mib: 8192,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    host.host_instances(Vec::new()).await.unwrap();
+    oracle.set_preset("dev", "", None, None, None).unwrap();
+    oracle
+        .set_environment("web", &on_box(), None)
+        .await
+        .unwrap();
+
+    let loom = Loom::new(dir.path().join("app").to_string_lossy().into_owned()).unwrap();
+    let link = oracle
+        .create_pairing(Role::Device, Duration::from_secs(60), None)
+        .unwrap()
+        .link;
+    loom.clone()
+        .pair(link, "phone".into(), "next".into())
+        .await
+        .unwrap();
+    let connection = loom.clone().connect_oracle("next".into()).await.unwrap();
+    wait_lists(&connection, |l| !l.environments.is_empty()).await;
+    let created = connection
+        .clone()
+        .create_codespace(NewCodespaceRequest {
+            environment: "web".into(),
+            name: "login".into(),
+            preset: "dev".into(),
+            cpus: 1,
+            memory: "1".into(),
+            first_message: None,
+            model: None,
+        })
+        .await
+        .unwrap()
+        .codespace;
+
+    assert!(is_codespace_name(" sign-in ".into()));
+    assert!(!is_codespace_name("Sign In".into()));
+    assert!(matches!(
+        connection
+            .clone()
+            .rename_codespace(created.id.clone(), "Sign In".into())
+            .await,
+        Err(loom_mobile::LoomError::Invalid { .. })
+    ));
+    let renamed = connection
+        .clone()
+        .rename_codespace(created.id.clone(), " sign-in ".into())
+        .await
+        .unwrap();
+    assert_eq!(renamed.title, "web / sign-in");
+    let lists = wait_lists(&connection, |l| {
+        l.codespaces.iter().any(|c| c.name == "sign-in")
+    })
+    .await;
+    assert_eq!(lists.codespaces.len(), 1);
+    assert_eq!(lists.codespaces[0].id, created.id);
 
     connection.disconnect();
     shutdown.cancel();

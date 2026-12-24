@@ -93,7 +93,7 @@ private fun Home() {
                 Triple("b", "feature/jobs", CodespaceActivity.COMPLETED),
             )) {
                 item {
-                    CodespaceRow(codespace(id, branch, activity), branch, null, 0, {}, {}, {}, {}, {}, {})
+                    CodespaceRow(codespace(id, branch, activity), branch, null, 0, {}, {}, {}, {}, {}, {}, {})
                     HorizontalDivider()
                 }
             }

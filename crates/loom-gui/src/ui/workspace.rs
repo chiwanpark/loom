@@ -5419,6 +5419,33 @@ mod tests {
         });
         assert_eq!(infos.len(), 1);
         assert_eq!(infos[0].title.as_deref(), Some("Fix the build"));
+
+        let link = ws.read_with(cx, |ws, _| ws.hosts[0].oracle.clone().unwrap());
+        ws.update_in(cx, |ws, window, cx| {
+            ws.rename_codespace(link.clone(), "k3x9", window, cx)
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input("Login");
+        click("form-submit", cx);
+        assert!(cx.debug_bounds("form-error").is_some());
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input("login");
+        click("form-submit", cx);
+        wait(cx, |cx| {
+            link.read(cx)
+                .codespace("k3x9")
+                .is_some_and(|c| c.title() == "acme / login")
+        });
+        cx.run_until_parked();
+        assert!(!has_dialog(cx));
+        let stored = test
+            .oracle
+            .store()
+            .codespace("k3x9")
+            .unwrap()
+            .expect("the codespace is gone");
+        assert_eq!(stored.name, "login");
     }
 
     #[gpui::test]

@@ -566,6 +566,10 @@ impl Session {
                 codespace: oracle.close_codespace(&id, me)?,
                 warnings: Vec::new(),
             }),
+            Command::RenameCodespace { id, name } => ok(CodespaceResult {
+                codespace: oracle.rename_codespace(&id, &name, me)?,
+                warnings: Vec::new(),
+            }),
             Command::StopCodespace { id } => ok(CodespaceResult {
                 codespace: oracle.stop_codespace(&id, me)?,
                 warnings: Vec::new(),

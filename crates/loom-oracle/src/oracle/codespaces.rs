@@ -233,6 +233,15 @@ fn check_environment_name(name: &str) -> Result<(), OracleError> {
     )))
 }
 
+fn check_codespace_name(name: &str) -> Result<(), OracleError> {
+    if valid_name(name) {
+        return Ok(());
+    }
+    Err(bad_request(format!(
+        "{name:?} is not a codespace name: use 1 to 40 lowercase letters, digits, and '-', and start with a letter"
+    )))
+}
+
 impl Oracle {
     pub(super) fn lock_links(&self) -> std::sync::MutexGuard<'_, HashMap<u64, HostLink>> {
         self.links.lock().unwrap_or_else(|e| e.into_inner())
@@ -918,6 +927,73 @@ impl Oracle {
         Ok(Some(row))
     }
 
+    fn check_codespace_name_free(
+        &self,
+        environment: u64,
+        name: &str,
+        except: Option<&str>,
+    ) -> Result<(), OracleError> {
+        let taken = self.store.codespaces()?.into_iter().find(|other| {
+            other.environment == environment
+                && other.state != CodespaceState::Closed
+                && other.name == name
+                && Some(other.id.as_str()) != except
+        });
+        match taken {
+            Some(other) => Err(conflict(format!(
+                "the codespace {} of the environment {} has the name {name} already",
+                other.id, other.environment_name
+            ))),
+            None => Ok(()),
+        }
+    }
+
+    pub fn rename_codespace(
+        &self,
+        id: &str,
+        name: &str,
+        by: Option<u64>,
+    ) -> Result<Codespace, OracleError> {
+        check_codespace_name(name)?;
+        let mut old_name = None;
+        let mut refused = None;
+        let row = self
+            .change_codespace(id, false, |row| {
+                if matches!(row.state, CodespaceState::Closing | CodespaceState::Closed) {
+                    refused = Some(conflict(format!(
+                        "the codespace {id} is {}; only an open codespace can get a new name",
+                        row.state
+                    )));
+                    return false;
+                }
+                if row.name == name {
+                    return false;
+                }
+                if let Err(err) = self.check_codespace_name_free(row.environment, name, Some(id)) {
+                    refused = Some(err);
+                    return false;
+                }
+                old_name = Some(std::mem::replace(&mut row.name, name.to_owned()));
+                true
+            })?
+            .ok_or_else(|| not_found(format!("no codespace has the ID {id}")))?;
+        if let Some(err) = refused {
+            return Err(err);
+        }
+        if let Some(old_name) = old_name {
+            self.audit(
+                by,
+                "codespace_renamed",
+                &format!(
+                    "codespace {id} of environment {} from {old_name} to {name}",
+                    row.environment_name
+                ),
+            );
+            tracing::info!(codespace = %id, from = %old_name, to = %name, "renamed a codespace");
+        }
+        Ok(self.view(&row))
+    }
+
     pub async fn create_codespace(
         self: &Arc<Self>,
         args: NewCodespaceArgs,
@@ -933,11 +1009,7 @@ impl Oracle {
             first_message,
         } = args;
         let _environment_guard = self.environment_lock.lock().await;
-        if !valid_name(&codespace_name) {
-            return Err(bad_request(format!(
-                "{codespace_name:?} is not a codespace name: use 1 to 40 lowercase letters, digits, and '-', and start with a letter"
-            )));
-        }
+        check_codespace_name(&codespace_name)?;
         let environment = self.environment_row(&environment)?;
         let preset = self.chosen_preset(&environment, preset)?;
         let first_message = first_message
@@ -974,17 +1046,7 @@ impl Oracle {
             .codespace_lock
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let taken = self.store.codespaces()?.into_iter().find(|other| {
-            other.environment == environment.id
-                && other.state != CodespaceState::Closed
-                && other.name == codespace_name
-        });
-        if let Some(other) = taken {
-            return Err(conflict(format!(
-                "the codespace {} of the environment {} has the name {codespace_name} already",
-                other.id, environment.name
-            )));
-        }
+        self.check_codespace_name_free(environment.id, &codespace_name, None)?;
         self.check_host_room(&host, true)?;
         let mut id = new_codespace_id();
         while self.store.codespace(&id)?.is_some() {

@@ -77,6 +77,7 @@ fun CodespaceScreen(app: LoomApplication, loom: Loom, link: AgentLink, session: 
     var renaming by remember { mutableStateOf(false) }
     var resuming by remember { mutableStateOf(false) }
     var stopping by remember { mutableStateOf(false) }
+    var renamingCodespace by remember { mutableStateOf(false) }
     var creating by remember { mutableStateOf(false) }
     var changingDirectory by remember { mutableStateOf(false) }
     var closing by remember { mutableStateOf<Pair<OracleLink, Codespace>?>(null) }
@@ -207,6 +208,7 @@ fun CodespaceScreen(app: LoomApplication, loom: Loom, link: AgentLink, session: 
                         }
                         if (codespace != null) {
                             HorizontalDivider()
+                            if (renamable(codespace)) MenuEntry("Rename codespace", LoomIcons.Pencil, close) { renamingCodespace = true }
                             if (codespace.stoppable) MenuEntry("Stop codespace", LoomIcons.Stop, close) { stopping = true }
                             MenuEntry("Close codespace", LoomIcons.Trash, close) { closing = oracle to codespace }
                         }
@@ -361,6 +363,15 @@ fun CodespaceScreen(app: LoomApplication, loom: Loom, link: AgentLink, session: 
             link,
             onResumed = { resumed -> show(CodespaceTab.Session(resumed.id)) },
             onDismiss = { resuming = false },
+        )
+    }
+    if (renamingCodespace && codespace != null) {
+        RenameCodespaceDialog(
+            codespace,
+            onRename = { name ->
+                scope.attempt(snackbar) { oracle.connection().renameCodespace(codespace.id, name) }
+            },
+            onDismiss = { renamingCodespace = false },
         )
     }
     if (stopping && codespace != null) {
