@@ -10,6 +10,7 @@ All notable changes to Loom are listed here, newest first. Versions follow [Sema
 
 ### Changes
 
+- **Fewer approvals for shell commands with variables in paths.** The harmful check finds the value of more variables and substitutions, such as `$(pwd)`, `$(mktemp -d)`, and `${OUT:-build}`, and follows loops and branches. If a part of a path stays unknown, the command runs without approval when the known part before it is in a safe directory, such as `/tmp/$name`. The check now also examines the commands in `$(...)`, so some commands ask for approval that did not before. See [Variables and substitutions in paths](doc/policy.md#variables-and-substitutions-in-paths).
 - **Breaking: stricter durations in the configuration.** Durations no longer accept `M` for months, fractions of days or longer units, such as `1.5d`, and units that are repeated or not written from largest to smallest, such as `10m 1h`. A configuration file with such a duration does not load. Write `1month`, `36h`, and `1h 10m` instead.
 - **Long durations are shown in days.** For example, 90 days is `90d` instead of `2months 29days 2h 52m 48s`. Loom still reads the old form.
 - **Change the session settings in the desktop status bar.** Click the model, the reasoning effort, the policy action, or the comment guard in the status bar to change it, and click **Archived** to restore the session. The slash commands still work. See [Tabs of a codespace](doc/desktop.md#tabs-of-a-codespace).
