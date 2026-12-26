@@ -1,22 +1,28 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Component, Path, PathBuf};
 
+mod expand;
+mod flow;
+
+use expand::{
+    UNKNOWN_TEXT, arithmetic_loop_end, closing, is_all_unknown, is_unknown, limited, loop_values,
+    substitution_end, summary, unknown_text, without_globs,
+};
+use flow::{Block, Flow, add_states, is_for, paren_balance};
+
 pub type Check = Result<(), String>;
+
+const MAX_STATES: usize = 128;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Token {
     value: String,
-    dynamic: bool,
     glob: bool,
 }
 
 impl Token {
     fn plain(value: String) -> Self {
-        Self {
-            value,
-            dynamic: false,
-            glob: false,
-        }
+        Self { value, glob: false }
     }
 }
 
@@ -43,8 +49,12 @@ struct Parsed {
     args: Vec<Token>,
 }
 
-type Scope = HashMap<String, Option<String>>;
-type Assignments = BTreeMap<String, Option<String>>;
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct State {
+    cwd: PathBuf,
+    variables: BTreeMap<String, String>,
+    depth: usize,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PathPolicy {
@@ -62,6 +72,8 @@ const TEMP_PATHS: &[&str] = &["/tmp", "/var/tmp", "/private/tmp", "/private/var/
 const DEVICE_PATHS: &[&str] = &["/dev/null", "/dev/stdin", "/dev/stdout", "/dev/stderr"];
 const XARGS_COMMANDS: &[&str] = &["rm", "mv", "cp"];
 const CONTROL_WORDS: &[&str] = &["!", "(", "{", "do", "else", "if", "then", "until", "while"];
+const DECLARING_COMMANDS: &[&str] = &["declare", "export", "local", "readonly", "typeset"];
+const REBINDING_COMMANDS: &[&str] = &["getopts", "mapfile", "printf", "read", "readarray", "unset"];
 
 fn wrapper_options(name: &str) -> Option<&'static [&'static str]> {
     Some(match name {
@@ -169,12 +181,44 @@ fn normalize(path: &Path) -> PathBuf {
     normalized
 }
 
+fn heredoc_at(line: &[char], index: usize) -> Option<((String, bool), usize)> {
+    if !line[index..].starts_with(&['<', '<']) || line.get(index + 2) == Some(&'<') {
+        return None;
+    }
+    let mut cursor = index + 2;
+    let strip_tabs = line.get(cursor) == Some(&'-');
+    if strip_tabs {
+        cursor += 1;
+    }
+    while line
+        .get(cursor)
+        .is_some_and(|c| c.is_whitespace() && *c != '\n')
+    {
+        cursor += 1;
+    }
+    let quote = line
+        .get(cursor)
+        .copied()
+        .filter(|c| *c == '\'' || *c == '"');
+    if quote.is_some() {
+        cursor += 1;
+    }
+    let length = name_at(line, cursor);
+    if length == 0 || quote.is_some_and(|q| line.get(cursor + length) != Some(&q)) {
+        return None;
+    }
+    let delimiter = line[cursor..cursor + length].iter().collect();
+    Some((
+        (delimiter, strip_tabs),
+        cursor + length + usize::from(quote.is_some()),
+    ))
+}
+
 fn find_heredocs(line: &[char], quotes: &mut (bool, bool)) -> Vec<(String, bool)> {
     let mut delimiters = Vec::new();
     let mut index = 0;
     while index < line.len() {
         let c = line[index];
-        let next = line.get(index + 1).copied();
         let (single, double) = quotes;
         if c == '\\' && !*single {
             index += 2;
@@ -190,33 +234,19 @@ fn find_heredocs(line: &[char], quotes: &mut (bool, bool)) -> Vec<(String, bool)
             index += 1;
             continue;
         }
-        if *single || *double || c != '<' || next != Some('<') || line.get(index + 2) == Some(&'<')
+        if !*single
+            && !*double
+            && let Some((delimiter, end)) = heredoc_at(line, index)
         {
-            index += 1;
+            delimiters.push(delimiter);
+            index = end;
             continue;
         }
-        let mut cursor = index + 2;
-        let strip_tabs = line.get(cursor) == Some(&'-');
-        if strip_tabs {
-            cursor += 1;
-        }
-        while line.get(cursor).is_some_and(|c| c.is_whitespace()) {
-            cursor += 1;
-        }
-        let quote = line
-            .get(cursor)
-            .copied()
-            .filter(|c| *c == '\'' || *c == '"');
-        if quote.is_some() {
-            cursor += 1;
-        }
-        let length = name_at(line, cursor);
-        if length == 0 || quote.is_some_and(|q| line.get(cursor + length) != Some(&q)) {
-            index += 1;
+        if !*single && !*double && line[index..].starts_with(&['<', '<', '<']) {
+            index += 3;
             continue;
         }
-        delimiters.push((line[cursor..cursor + length].iter().collect(), strip_tabs));
-        index = cursor + length + 1;
+        index += 1;
     }
     delimiters
 }
@@ -235,6 +265,7 @@ fn strip_heredoc_bodies(command: &str) -> String {
                 };
                 if candidate.trim_end() == delimiter {
                     delimiters.pop_front();
+                    return line;
                 }
                 return "";
             }
@@ -292,9 +323,19 @@ fn split_command_chain(command: &str) -> Vec<Segment> {
             index += 1;
             continue;
         }
+        if !single && let Some(end) = substitution_end(&source, index) {
+            current.extend(&source[index..=end]);
+            index = end + 1;
+            continue;
+        }
         if single || double {
             current.push(c);
             index += 1;
+            continue;
+        }
+        if let Some(end) = arithmetic_loop_end(&source, index, &current) {
+            current.extend(&source[index..=end]);
+            index = end + 1;
             continue;
         }
         if c == '#' && (current.is_empty() || current.ends_with(char::is_whitespace)) {
@@ -344,99 +385,20 @@ fn split_command_chain(command: &str) -> Vec<Segment> {
     segments
 }
 
-struct Expansion {
-    value: String,
-    end: usize,
-    dynamic: bool,
-}
-
-fn closing_paren(chars: &[char], open: usize) -> usize {
-    let mut depth = 0;
-    let mut single = false;
-    let mut double = false;
-    let mut index = open;
-    while index < chars.len() {
-        let c = chars[index];
-        if c == '\\' && !single {
-            index += 2;
-            continue;
+fn rebound_names(command: &Parsed) -> impl Iterator<Item = &str> {
+    let args = match command.name.as_str() {
+        "printf" => {
+            let option = command.args.iter().position(|arg| arg.value == "-v");
+            option
+                .and_then(|index| command.args.get(index + 1..index + 2))
+                .unwrap_or_default()
         }
-        if c == '\'' && !double {
-            single = !single;
-        } else if c == '"' && !single {
-            double = !double;
-        } else if !single && !double {
-            if c == '(' {
-                depth += 1;
-            }
-            if c == ')' {
-                depth -= 1;
-                if depth == 0 {
-                    return index;
-                }
-            }
-        }
-        index += 1;
-    }
-    chars.len()
-}
-
-fn unquoted_parens(command: &str) -> (i32, usize) {
-    let mut balance = 0;
-    let mut count = 0;
-    let mut single = false;
-    let mut double = false;
-    let mut chars = command.chars();
-    while let Some(c) = chars.next() {
-        if c == '\\' && !single {
-            chars.next();
-            continue;
-        }
-        if c == '\'' && !double {
-            single = !single;
-            continue;
-        }
-        if c == '"' && !single {
-            double = !double;
-            continue;
-        }
-        if single || double {
-            continue;
-        }
-        if c == '(' {
-            balance += 1;
-            count += 1;
-        }
-        if c == ')' {
-            balance -= 1;
-            count += 1;
-        }
-    }
-    (balance, count)
-}
-
-fn statement_assignments(tokens: &[Token]) -> Option<Assignments> {
-    let start = usize::from(tokens.first().is_some_and(|t| t.value == "export"));
-    let mut assignments = Assignments::new();
-    for token in &tokens[start..] {
-        let (name, append, value) = parse_assignment(&token.value)?;
-        let resolvable = !append && !token.dynamic && !token.glob;
-        assignments.insert(name, resolvable.then_some(value));
-    }
-    (!assignments.is_empty()).then_some(assignments)
-}
-
-fn merge_assignments(head: Option<Assignments>, other: Option<Assignments>) -> Option<Assignments> {
-    let (head, other) = (head?, other?);
-    let mut merged = Assignments::new();
-    for name in head.keys().chain(other.keys()) {
-        let value = head.get(name).cloned().flatten();
-        let shared = head.contains_key(name)
-            && other.contains_key(name)
-            && other.get(name).cloned().flatten() == value;
-        merged.insert(name.clone(), if shared { value } else { None });
-    }
-    Some(merged)
+        name if REBINDING_COMMANDS.contains(&name) => &command.args[..],
+        _ => &[],
+    };
+    args.iter()
+        .map(|arg| arg.value.as_str())
+        .filter(|name| is_valid_name(name))
 }
 
 fn consumes_next(option: &str, options: &[&str]) -> bool {
@@ -447,14 +409,19 @@ fn unwrap_command(tokens: &[Token]) -> Option<Parsed> {
     let mut index = 0;
     while let Some(token) = tokens.get(index) {
         let value = token.value.as_str();
-        if CONTROL_WORDS.contains(&value) || value.is_empty() || starts_with_assignment(value) {
+        if CONTROL_WORDS.contains(&value)
+            || value.is_empty()
+            || is_all_unknown(value)
+            || starts_with_assignment(value)
+        {
             index += 1;
             continue;
         }
         break;
     }
     while let Some(token) = tokens.get(index) {
-        let name = basename(token.value.trim_start_matches(['(', '{']));
+        let value = token.value.replace(is_unknown, "");
+        let name = basename(value.trim_start_matches(['(', '{']));
         let Some(options) = wrapper_options(name) else {
             return (!name.is_empty()).then(|| Parsed {
                 name: name.to_owned(),
@@ -720,7 +687,11 @@ fn check_git(command: &Parsed) -> Check {
     let Some((name, args)) = git_subcommand(&command.args) else {
         return Ok(());
     };
-    let options: Vec<&str> = args.iter().map(|token| token.value.as_str()).collect();
+    let known: Vec<String> = args
+        .iter()
+        .map(|token| token.value.replace(is_unknown, ""))
+        .collect();
+    let options: Vec<&str> = known.iter().map(String::as_str).collect();
     let has = |option: &str| options.contains(&option);
     let has_short = |flag: char| {
         options.iter().any(|option| {
@@ -890,13 +861,12 @@ impl CommandAnalyzer {
                 if candidate.starts_with(root) || root.starts_with(candidate) {
                     return true;
                 }
-                if !token.glob {
-                    return false;
-                }
                 let candidate = candidate.to_string_lossy();
-                candidate.find(is_glob).is_some_and(|wildcard| {
-                    root.to_string_lossy().starts_with(&candidate[..wildcard])
-                })
+                candidate
+                    .find(|c| is_unknown(c) || (token.glob && is_glob(c)))
+                    .is_some_and(|wildcard| {
+                        root.to_string_lossy().starts_with(&candidate[..wildcard])
+                    })
             })
         })
     }
@@ -917,17 +887,34 @@ impl CommandAnalyzer {
             || (policy != PathPolicy::Delete && under(DEVICE_PATHS))
     }
 
-    fn protected_name(&self, path: &Path, token: &Token) -> Option<&'static str> {
-        if !path.starts_with(&self.root) {
-            return None;
-        }
+    fn directories_in_root<'a>(&'a self, path: &'a Path) -> impl Iterator<Item = &'a Path> {
         path.ancestors()
             .skip(1)
             .take_while(|base| base.starts_with(&self.root))
-            .filter(|base| {
-                *base == self.root || std::fs::symlink_metadata(base.join(".git")).is_ok()
-            })
+    }
+
+    fn is_repository(&self, directory: &Path) -> bool {
+        directory == self.root || std::fs::symlink_metadata(directory.join(".git")).is_ok()
+    }
+
+    fn protected_name(&self, path: &Path, token: &Token) -> Option<&'static str> {
+        self.directories_in_root(path)
+            .filter(|base| self.is_repository(base) || base.to_string_lossy().contains(is_unknown))
             .find_map(|base| Self::protected_in(path, base, token))
+    }
+
+    fn has_unknown_entry(&self, path: &Path) -> bool {
+        self.directories_in_root(path)
+            .filter(|base| self.is_repository(base))
+            .any(|base| {
+                let entry = path
+                    .strip_prefix(base)
+                    .ok()
+                    .and_then(|path| path.iter().next())
+                    .map(|entry| entry.to_string_lossy())
+                    .unwrap_or_default();
+                entry.contains(UNKNOWN_TEXT) && is_all_unknown(&entry)
+            })
     }
 
     fn protected_in(path: &Path, base: &Path, token: &Token) -> Option<&'static str> {
@@ -944,9 +931,8 @@ impl CommandAnalyzer {
             return Some(".git directory");
         }
         let first = relative.split('/').next().unwrap_or_default();
-        if token.glob
-            && first.starts_with('.')
-            && let Some(wildcard) = first.find(is_glob)
+        if first.starts_with('.')
+            && let Some(wildcard) = first.find(|c| is_unknown(c) || (token.glob && is_glob(c)))
         {
             let prefix = &first[..wildcard];
             if prefix.starts_with(".env") || ".env".starts_with(prefix) {
@@ -959,22 +945,45 @@ impl CommandAnalyzer {
         None
     }
 
+    fn locate(&self, value: &str, cwd: &Path) -> Option<PathBuf> {
+        let first = value.split('/').next().unwrap_or_default();
+        let unknown_home = first.starts_with('~') && first.contains(is_unknown);
+        (!value.starts_with(UNKNOWN_TEXT) && !unknown_home)
+            .then(|| normalize(&cwd.join(self.expand_home(value))))
+    }
+
     fn check_target(&self, command: &str, token: &Token, cwd: &Path, policy: PathPolicy) -> Check {
-        if token.dynamic {
-            return Err(format!(
-                "Command \"{command}\" has a target path that cannot be safely resolved."
-            ));
+        self.check_path(command, token, cwd, policy)?;
+        let directory = cwd.to_string_lossy();
+        if !token.value.contains(UNKNOWN_TEXT) && !directory.contains(UNKNOWN_TEXT) {
+            return Ok(());
         }
+        let without_unknown = Token {
+            value: token.value.replace(UNKNOWN_TEXT, ""),
+            glob: token.glob,
+        };
+        let directory = PathBuf::from(directory.replace(UNKNOWN_TEXT, ""));
+        self.check_path(command, &without_unknown, &directory, policy)
+    }
+
+    fn check_path(&self, command: &str, token: &Token, cwd: &Path, policy: PathPolicy) -> Check {
         if token.value.is_empty() || token.value == "-" {
             return Ok(());
         }
-        let lexical = normalize(&cwd.join(self.expand_home(&token.value)));
+        let unresolved = || {
+            Err(format!(
+                "Command \"{command}\" has a target path that cannot be safely resolved."
+            ))
+        };
+        let Some(lexical) = self.locate(&token.value, cwd) else {
+            return unresolved();
+        };
         let resolved = self.resolve_symlinks(&token.value, cwd);
+        let shown = token.value.replace(is_unknown, "…");
         let candidates = [lexical.clone(), resolved.clone()];
         if self.matches_denied(&candidates, token) {
             return Err(format!(
-                "Command \"{command}\" targets a denied path: {}",
-                token.value
+                "Command \"{command}\" targets a denied path: {shown}"
             ));
         }
         if self.matches_allowed(&candidates) {
@@ -982,8 +991,7 @@ impl CommandAnalyzer {
         }
         let protected = |name: &str| {
             Err(format!(
-                "Command \"{command}\" targets protected path {name}: {}",
-                token.value
+                "Command \"{command}\" targets protected path {name}: {shown}"
             ))
         };
         if self.is_inside(&lexical)
@@ -996,9 +1004,11 @@ impl CommandAnalyzer {
                 return Ok(());
             }
             return Err(format!(
-                "Command \"{command}\" targets a path outside the working directory: {}",
-                token.value
+                "Command \"{command}\" targets a path outside the working directory: {shown}"
             ));
+        }
+        if self.has_unknown_entry(&lexical) || self.has_unknown_entry(&resolved) {
+            return unresolved();
         }
         match self.protected_name(&resolved, token) {
             Some(name) => protected(name),
@@ -1018,28 +1028,30 @@ impl CommandAnalyzer {
             .try_for_each(|target| self.check_target(command, target, cwd, policy))
     }
 
-    fn tokens(&self, command: &str, cwd: &Path, scope: &Scope) -> Vec<Token> {
+    fn tokens(&self, command: &str, state: &State) -> Vec<Token> {
         let chars: Vec<char> = command.chars().collect();
         let mut tokens = Vec::new();
         let mut value = String::new();
         let mut started = false;
-        let mut dynamic = false;
         let mut glob = false;
         let mut single = false;
         let mut double = false;
+        let mut redirected = false;
 
         let mut push =
-            |value: &mut String, started: &mut bool, dynamic: &mut bool, glob: &mut bool| {
+            |value: &mut String, started: &mut bool, glob: &mut bool, redirected: &mut bool| {
                 if *started {
-                    tokens.push(Token {
+                    let token = Token {
                         value: std::mem::take(value),
-                        dynamic: *dynamic,
                         glob: *glob,
-                    });
+                    };
+                    if !*redirected {
+                        tokens.push(token);
+                    }
+                    *redirected = false;
                 }
                 value.clear();
                 *started = false;
-                *dynamic = false;
                 *glob = false;
             };
 
@@ -1073,29 +1085,45 @@ impl CommandAnalyzer {
                 continue;
             }
             if !single && c == '`' {
-                dynamic = true;
-                started = true;
-                index += 1;
-                continue;
-            }
-            if !single && c == '$' {
-                let expansion = self.expand_variable(&chars, index, cwd, scope);
+                let expansion = self.expand_backticks(&chars, index, state);
                 value.push_str(&expansion.value);
-                dynamic |= expansion.dynamic;
                 started = true;
                 index = expansion.end + 1;
                 continue;
             }
-            if !single && (c == '<' || c == '>') && next == Some('(') {
-                let end = closing_paren(&chars, index + 1);
-                value.extend(&chars[index..(end + 1).min(chars.len())]);
-                dynamic = true;
+            if !single && c == '$' {
+                let expansion = self.expand_variable(&chars, index, state);
+                value.push_str(&expansion.value);
                 started = true;
-                index = end + 1;
+                index = expansion.end + 1;
+                continue;
+            }
+            if !single && !double && (c == '<' || c == '>') && next == Some('(') {
+                value.push(UNKNOWN_TEXT);
+                started = true;
+                index = closing(&chars, index + 1).unwrap_or(chars.len()) + 1;
+                continue;
+            }
+            if !single && !double && (c == '<' || c == '>') {
+                if value.ends_with('&') {
+                    value.pop();
+                }
+                if value.chars().all(|c| c.is_ascii_digit()) {
+                    value.clear();
+                    started = false;
+                }
+                push(&mut value, &mut started, &mut glob, &mut redirected);
+                redirected = true;
+                index += 1;
+                while chars.get(index).is_some_and(|c| "<>&|".contains(*c))
+                    && chars.get(index + 1) != Some(&'(')
+                {
+                    index += 1;
+                }
                 continue;
             }
             if !single && !double && (c == '(' || c == ')') {
-                push(&mut value, &mut started, &mut dynamic, &mut glob);
+                push(&mut value, &mut started, &mut glob, &mut redirected);
                 index += 1;
                 continue;
             }
@@ -1103,7 +1131,7 @@ impl CommandAnalyzer {
                 glob = true;
             }
             if !single && !double && c.is_whitespace() {
-                push(&mut value, &mut started, &mut dynamic, &mut glob);
+                push(&mut value, &mut started, &mut glob, &mut redirected);
                 index += 1;
                 continue;
             }
@@ -1111,78 +1139,11 @@ impl CommandAnalyzer {
             started = true;
             index += 1;
         }
-        push(&mut value, &mut started, &mut dynamic, &mut glob);
+        push(&mut value, &mut started, &mut glob, &mut redirected);
         tokens
     }
 
-    fn lookup(&self, name: &str, cwd: &Path, scope: &Scope) -> (String, bool) {
-        if let Some(assigned) = scope.get(name) {
-            return match assigned {
-                Some(value) => (value.clone(), false),
-                None => (String::new(), true),
-            };
-        }
-        if name == "PWD" {
-            return (cwd.to_string_lossy().into_owned(), false);
-        }
-        match self.env.get(name) {
-            Some(value) => (value.clone(), false),
-            None => (String::new(), true),
-        }
-    }
-
-    fn expand_variable(
-        &self,
-        chars: &[char],
-        index: usize,
-        cwd: &Path,
-        scope: &Scope,
-    ) -> Expansion {
-        let next = chars.get(index + 1).copied();
-        let dynamic = |end| Expansion {
-            value: String::new(),
-            end,
-            dynamic: true,
-        };
-        match next {
-            Some('(') => return dynamic(index + 1),
-            Some('\'') | Some('"') => return dynamic(index),
-            Some('{') => {
-                let Some(offset) = chars[index + 2..].iter().position(|c| *c == '}') else {
-                    return dynamic(index);
-                };
-                let end = index + 2 + offset;
-                let name: String = chars[index + 2..end].iter().collect();
-                if !is_valid_name(&name) {
-                    return dynamic(end);
-                }
-                let (value, dynamic) = self.lookup(&name, cwd, scope);
-                return Expansion {
-                    value,
-                    end,
-                    dynamic,
-                };
-            }
-            _ => {}
-        }
-        let length = name_at(chars, index + 1);
-        if length == 0 {
-            return Expansion {
-                value: "$".into(),
-                end: index,
-                dynamic: next.is_some_and(|c| c.is_ascii_digit() || "@*#?$!-".contains(c)),
-            };
-        }
-        let name: String = chars[index + 1..index + 1 + length].iter().collect();
-        let (value, dynamic) = self.lookup(&name, cwd, scope);
-        Expansion {
-            value,
-            end: index + length,
-            dynamic,
-        }
-    }
-
-    fn check_redirects(&self, command: &str, cwd: &Path, scope: &Scope) -> Check {
+    fn check_redirects(&self, command: &str, state: &State) -> Check {
         let chars: Vec<char> = command.chars().collect();
         let mut single = false;
         let mut double = false;
@@ -1201,6 +1162,10 @@ impl CommandAnalyzer {
             if c == '"' && !single {
                 double = !double;
                 index += 1;
+                continue;
+            }
+            if !single && let Some(end) = substitution_end(&chars, index) {
+                index = end + 1;
                 continue;
             }
             index += 1;
@@ -1228,16 +1193,19 @@ impl CommandAnalyzer {
                 }
             }
             let rest: String = chars[cursor.min(chars.len())..].iter().collect();
-            if let Some(target) = self.tokens(&rest, cwd, scope).first() {
-                self.check_target("redirect", target, cwd, PathPolicy::Write)?;
+            if let Some(target) = self.tokens(&rest, state).first() {
+                self.check_target("redirect", target, &state.cwd, PathPolicy::Write)?;
             }
         }
         Ok(())
     }
 
-    fn check_compound(&self, command: &Parsed, all_args: &[Token], cwd: &Path) -> Check {
+    fn check_compound(&self, command: &Parsed, segments: &[Segment], state: &State) -> Check {
+        let all_args: Vec<Token>;
         let values: Vec<&str> = command.args.iter().map(|t| t.value.as_str()).collect();
-        let runs_xargs_command = values.iter().any(|v| XARGS_COMMANDS.contains(&basename(v)));
+        let runs_xargs_command = values
+            .iter()
+            .any(|value| XARGS_COMMANDS.contains(&basename(&value.replace(is_unknown, ""))));
         let mut name = None;
         let mut candidates = command.args.as_slice();
         if command.name == "find" && values.contains(&"-delete") {
@@ -1248,7 +1216,12 @@ impl CommandAnalyzer {
         }
         if command.name == "xargs" && runs_xargs_command {
             name = Some("xargs");
-            candidates = all_args;
+            all_args = segments
+                .iter()
+                .filter_map(|segment| unwrap_command(&self.tokens(&segment.command, state)))
+                .flat_map(|parsed| parsed.args)
+                .collect();
+            candidates = &all_args;
         }
         if command.name == "rsync" && values.contains(&"--delete") {
             name = Some("rsync --delete");
@@ -1257,7 +1230,7 @@ impl CommandAnalyzer {
             Some(name) => self.check_targets(
                 name,
                 &compound_candidates(candidates),
-                cwd,
+                &state.cwd,
                 PathPolicy::Delete,
             ),
             None => Ok(()),
@@ -1289,18 +1262,12 @@ impl CommandAnalyzer {
         self.check_target(command, &destination, cwd, PathPolicy::Write)?;
         if !parsed.no_target_directory && self.is_directory(&destination, cwd, sources.len()) {
             for source in &sources {
-                if source.dynamic {
-                    return Err(format!(
-                        "Command \"{command}\" has a target path that cannot be safely resolved."
-                    ));
-                }
                 let derived = Token {
                     value: format!(
                         "{}/{}",
                         destination.value.trim_end_matches('/'),
                         basename(&source.value)
                     ),
-                    dynamic: false,
                     glob: source.glob || destination.glob,
                 };
                 self.check_target(command, &derived, cwd, PathPolicy::Write)?;
@@ -1345,84 +1312,147 @@ impl CommandAnalyzer {
         }
         match simple_operands(&command.args).first() {
             None => Some(self.resolve_symlinks(&self.home.to_string_lossy(), cwd)),
-            Some(target) if target.dynamic || target.value == "-" => None,
-            Some(target) => Some(self.resolve_symlinks(&target.value, cwd)),
+            Some(target) if target.value == "-" => None,
+            Some(target) => {
+                self.locate(&target.value, cwd)?;
+                Some(self.resolve_symlinks(&target.value, cwd))
+            }
         }
     }
 
     pub fn analyze(&self, command: &str) -> Check {
+        self.run(
+            command,
+            State {
+                cwd: self.cwd.clone(),
+                variables: BTreeMap::new(),
+                depth: 0,
+            },
+        )
+    }
+
+    fn run(&self, command: &str, state: State) -> Check {
         let segments = split_command_chain(command);
-        let mut directories = vec![self.cwd.clone()];
-        let mut variables = Scope::new();
-        let mut depth = 0;
+        let mut flow = Flow::new(state);
         for segment in &segments {
-            let pipeline =
-                segment.before == Some(Separator::Pipe) || segment.after == Some(Separator::Pipe);
-            let (balance, count) = unquoted_parens(&segment.command);
-            let plain = depth == 0 && count == 0;
-            depth += balance;
-            let parsed: Vec<(PathBuf, Vec<Token>, Option<Parsed>)> = directories
-                .iter()
-                .map(|cwd| {
-                    let tokens = self.tokens(&segment.command, cwd, &variables);
-                    let command = unwrap_command(&tokens);
-                    (cwd.clone(), tokens, command)
-                })
-                .collect();
-
-            for (cwd, _, command) in &parsed {
-                self.check_redirects(&segment.command, cwd, &variables)?;
-                let Some(command) = command else {
-                    continue;
-                };
-                check_git(command)?;
-                self.check_guarded(command, cwd)?;
-                let all_args: Vec<Token> = segments
-                    .iter()
-                    .flat_map(|candidate| {
-                        unwrap_command(&self.tokens(&candidate.command, cwd, &variables))
-                            .map(|parsed| parsed.args)
-                            .unwrap_or_default()
-                    })
-                    .collect();
-                self.check_compound(command, &all_args, cwd)?;
+            let (rest, opened) = flow.enter(&segment.command);
+            let mut parsed = Vec::new();
+            for state in &flow.states {
+                self.check_substitutions(&segment.command, state)?;
+                self.check_redirects(rest, state)?;
+                let tokens = self.tokens(rest, state);
+                let command = unwrap_command(&tokens);
+                if let Some(command) = &command {
+                    check_git(command)?;
+                    self.check_guarded(command, &state.cwd)?;
+                    self.check_compound(command, &segments, state)?;
+                }
+                parsed.push((tokens, command));
             }
 
-            if pipeline {
-                continue;
+            let balance = paren_balance(rest);
+            for _ in 0..balance {
+                flow.open(Block::Subshell, true);
             }
-            if plain && segment.after != Some(Separator::Background) {
-                let assignments = parsed
-                    .iter()
-                    .map(|(_, tokens, _)| statement_assignments(tokens))
-                    .reduce(merge_assignments)
-                    .flatten();
-                if let Some(assignments) = assignments {
-                    variables.extend(assignments);
-                }
-            }
-            let mut changed: Vec<PathBuf> = Vec::new();
-            for (cwd, _, command) in &parsed {
-                if let Some(target) = command.as_ref().and_then(|c| self.cd_target(c, cwd))
-                    && !changed.contains(&target)
-                {
-                    changed.push(target);
-                }
-            }
-            if changed.is_empty() {
-                continue;
-            }
-            if matches!(segment.before, Some(Separator::And) | Some(Separator::Or)) {
-                for directory in changed {
-                    if !directories.contains(&directory) {
-                        directories.push(directory);
-                    }
-                }
+            if is_for(rest) {
+                Self::enter_loop(rest, &parsed, &mut flow);
             } else {
-                directories = changed;
+                let piped = (segment.before == Some(Separator::Pipe) && !opened)
+                    || (segment.after == Some(Separator::Pipe) && balance >= 0);
+                self.apply(segment, piped, &parsed, &mut flow.states);
+            }
+            for _ in balance..0 {
+                flow.close(Block::Subshell);
+            }
+            if flow.states.len() > MAX_STATES {
+                return Err("The command has too many branches to check.".into());
             }
         }
         Ok(())
+    }
+
+    fn enter_loop(header: &str, parsed: &[(Vec<Token>, Option<Parsed>)], flow: &mut Flow) {
+        let loops: Vec<_> = parsed
+            .iter()
+            .map(|(tokens, _)| loop_values(header, tokens))
+            .collect();
+        let always_runs = loops.iter().all(|values| {
+            let values = values.iter().flat_map(|(_, values)| values);
+            values.into_iter().any(|value| !value.contains(is_unknown))
+        });
+        flow.open(Block::Loop, always_runs);
+        let count = flow.states.len();
+        let mut states = Vec::new();
+        for (state, values) in std::mem::take(&mut flow.states).into_iter().zip(loops) {
+            let Some((name, mut values)) = values else {
+                add_states(&mut states, [state]);
+                continue;
+            };
+            if values.len() * count > MAX_STATES {
+                values = vec![summary(&values)];
+            }
+            for value in values {
+                let mut state = state.clone();
+                state.variables.insert(name.clone(), limited(value));
+                add_states(&mut states, [state]);
+            }
+        }
+        flow.states = states;
+    }
+
+    fn apply(
+        &self,
+        segment: &Segment,
+        piped: bool,
+        parsed: &[(Vec<Token>, Option<Parsed>)],
+        states: &mut Vec<State>,
+    ) {
+        let conditional = matches!(segment.before, Some(Separator::And | Separator::Or));
+        let mut changed = Vec::new();
+        for (mut state, (tokens, command)) in std::mem::take(states).into_iter().zip(parsed) {
+            for name in command.iter().flat_map(rebound_names) {
+                state.variables.insert(name.to_owned(), unknown_text());
+            }
+            if !piped {
+                if segment.after != Some(Separator::Background) {
+                    self.assign(tokens, &mut state);
+                }
+                if let Some(command) = command
+                    && let Some(cwd) = self.cd_target(command, &state.cwd)
+                {
+                    if conditional {
+                        add_states(&mut changed, [state.clone()]);
+                    }
+                    state.cwd = cwd;
+                }
+            }
+            add_states(&mut changed, [state]);
+        }
+        *states = changed;
+    }
+
+    fn assign(&self, tokens: &[Token], state: &mut State) {
+        let declares = tokens
+            .first()
+            .is_some_and(|token| DECLARING_COMMANDS.contains(&token.value.as_str()));
+        let mut assigned = Vec::new();
+        for token in &tokens[usize::from(declares)..] {
+            let Some((name, append, _)) = parse_assignment(&token.value) else {
+                if declares {
+                    continue;
+                }
+                return;
+            };
+            let text = without_globs(token);
+            let (_, value) = text.split_once('=').unwrap_or_default();
+            let value = if append {
+                format!("{}{value}", self.value_of(&name, state))
+            } else {
+                value.to_owned()
+            };
+            assigned.push((name, limited(value)));
+        }
+        state.variables.extend(assigned);
     }
 
     pub fn validate_path(&self, path: &str) -> Check {

@@ -79,9 +79,20 @@ The paths in `deny_paths` can be absolute, start with `~`, or be relative to the
 ### How the check works
 
 - The check examines each command in `&&`, `||`, `;`, `|`, and newline chains.
-- It starts in the [working directory](sessions.md#working-directory) of the session. It follows `cd`, the variables that the command set before, and the environment of commands.
+- It starts in the [working directory](sessions.md#working-directory) of the session. It follows `cd`, the variables that the command set before, and the environment of commands. This includes `for` loops, `if` and `case` branches, and subshells.
 - It resolves symbolic links. This also applies to files that do not exist yet.
 - It does not examine heredoc bodies, quoted text, and shell comments.
-- If it cannot find the path of a target, such as `$(...)`, the call can be harmful.
+- It examines the commands in `$(...)` and backticks.
+
+### Variables and substitutions in paths
+
+The check finds the value of a substitution when it can, and then examines the path as usual. It knows variables, expansions such as `${OUT:-build}` and `${file%.txt}`, and the output of simple commands such as `$(pwd)`, `$(mktemp -d)`, `$(dirname ...)`, and `$(git rev-parse --show-toplevel)`.
+
+If a part of the path stays unknown, the known part before it decides:
+
+- The change is not harmful when the known part keeps the path in a safe directory, for example `build/$name.txt`, `report-$name.txt`, or `/tmp/$name`. The check assumes that the unknown part does not leave this directory with `..` or a symbolic link.
+- The change can be harmful when the path starts with the unknown part, for example `$name/cache`.
+- The change can be harmful when the unknown part is a full name directly in the workspace or in a git repository, for example `./$name`. It can be empty, `.git`, or `.env`.
+- The change can be harmful when the unknown part can be a denied path.
 
 The check is not a sandbox. It cannot find all harmful commands, for example commands in a script file.

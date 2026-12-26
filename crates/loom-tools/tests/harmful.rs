@@ -253,15 +253,203 @@ fn blocks_targets_that_cannot_be_resolved() {
     let f = Fixture::new();
     let reason = "cannot be safely resolved";
     f.blocks("echo hi > \"$LOOM_UNSET_VAR/file\"", reason);
-    f.blocks("P=$(pwd); rm -rf \"$P/nested\"", reason);
-    f.blocks("P=./nest*; rm -rf \"$P/file\"", reason);
-    f.blocks("P=./nested; P+=/deeper; rm -rf \"$P\"", reason);
+    f.blocks("P=$(cat path.txt); rm -rf \"$P/nested\"", reason);
+    f.blocks("P=$(cat path.txt); P+=/deeper; rm -rf \"$P\"", reason);
+    f.blocks("rm -rf \"`cat path.txt`\"", reason);
     f.blocks("echo hi | P=./nested tee \"${P}/file\"", reason);
     f.blocks("P=./nested | cat; rm -rf \"$P/file\"", reason);
     f.blocks("P=./nested & rm -rf \"$P/file\"", reason);
     f.blocks("(P=./nested); rm -rf \"$P/file\"", reason);
     f.blocks("rm \"$(printf /etc/passwd)\"", reason);
     f.blocks("rm $'/etc/passwd'", reason);
+}
+
+#[test]
+fn allows_unknown_parts_only_below_a_safe_directory() {
+    let f = Fixture::new();
+    let unresolved = "cannot be safely resolved";
+    let outside = "outside the working directory";
+    f.allows("echo hi > \"nested/$NAME.txt\"");
+    f.allows("echo hi > \"report-$NAME.txt\"");
+    f.allows("rm -rf \"/tmp/build-$(cat id)/cache\"");
+    f.allows("cp source.txt nested/$1");
+    f.allows("rm -f /tmp/loom.$$ $RANDOM.log out$((1 + 2)).txt");
+    f.allows("cd nested/$NAME && rm -rf cache");
+    f.allows("$SUDO rm -rf nested/cache");
+    f.blocks("rm -rf \"$NAME\"", unresolved);
+    f.blocks("rm -rf \"./$NAME\"", unresolved);
+    f.blocks("rm -rf \"$PWD/$NAME/cache\"", unresolved);
+    f.blocks("rm -rf ~$NAME/cache", unresolved);
+    f.blocks("cp \"$FILE\" .", unresolved);
+    f.blocks("rm -rf \"/$NAME\"", outside);
+    f.blocks("rm -rf \"/tm$NAME\"", outside);
+    f.blocks("rm -rf \"../$NAME\"", outside);
+    f.blocks("rm -rf \"nested/$NAME/../../../outside\"", outside);
+    f.blocks("rm -rf \"nested/$NAME/../../outside\"", outside);
+    f.blocks("echo hi > \"escape/$NAME\"", outside);
+    f.blocks("rm -rf \"$HOME_DIR/$NAME\"", unresolved);
+    f.blocks("$SUDO rm -rf /etc/hosts", outside);
+    f.blocks("rm \".$NAME\"", "protected path");
+    f.blocks("rm \".env.$NAME\"", "protected path");
+    f.blocks("rm -rf \"nested/$NAME/.git\"", "protected path");
+    let denied = Fixture::with_paths(&[], &["./nested/production"]);
+    denied.allows("rm -rf \"source-$NAME\"");
+    denied.blocks("rm -rf \"nested/$NAME\"", "denied path");
+    denied.blocks("rm -rf \"nested/$NAME/cache\"", "denied path");
+}
+
+#[test]
+fn resolves_command_substitutions() {
+    let f = Fixture::new();
+    let unresolved = "cannot be safely resolved";
+    let outside = "outside the working directory";
+    f.allows("P=$(pwd); rm -rf \"$P/nested\"");
+    f.allows("P=`pwd`; rm -rf \"$P/nested\"");
+    f.allows("D=$(mktemp -d); echo hi > \"$D/a\"; rm -rf \"$D\"");
+    f.allows("D=\"$(mktemp -d 2>/dev/null || exit 1)\" && rm -rf \"$D\"");
+    f.allows("D=$(mktemp -d /tmp/loom.XXXXXX); rm -rf $D");
+    f.allows("D=$(mktemp -d -p nested); rm -rf $D");
+    f.allows("rm -rf \"$(git rev-parse --show-toplevel)/nested\"");
+    f.allows("T=$(date +%s); mv source.txt $T.txt");
+    f.allows("rm \"nested/$(basename \"$FILE\")\"");
+    f.allows("rm -rf \"$(dirname nested/a/b)\"");
+    f.allows("P=$(cd nested && pwd); rm -rf \"$P/cache\"");
+    f.allows("rm -rf \"$(realpath nested)/cache\"");
+    f.blocks("P=$(cd .. && pwd); rm -rf \"$P/outside\"", outside);
+    f.blocks("P=$(dirname \"$PWD\"); rm -rf \"$P/outside\"", outside);
+    f.blocks("P=$(realpath ..); rm -rf \"$P/outside\"", outside);
+    f.blocks("D=$(mktemp -d -p /etc); rm -rf \"$D\"", outside);
+    f.blocks("D=$(mktemp -d ../loom.XXXXXX); rm -rf \"$D\"", outside);
+    f.blocks("rm \"$(echo /etc/passwd)\"", outside);
+    f.blocks("rm \"$(echo ../outside)\"", outside);
+    f.blocks("rm -rf \"$(mktemp -d || cat path.txt)\"", unresolved);
+    f.blocks("rm -rf \"$(pwd | cut -c1-2)\"", unresolved);
+    f.blocks("rm -rf \"$(dirname \"$FILE\")\"", unresolved);
+    f.blocks("rm -rf \"$(realpath \"$FILE\")\"", unresolved);
+}
+
+#[test]
+fn resolves_parameter_expansions() {
+    let f = Fixture::new();
+    let unresolved = "cannot be safely resolved";
+    let outside = "outside the working directory";
+    f.allows("rm -rf \"${OUT:-./nested}/cache\"");
+    f.allows("rm -rf \"${OUT:-${OTHER:-/tmp/loom}}/cache\"");
+    f.allows("F=nested/a.txt; mv $F ${F%.txt}.md");
+    f.allows("F=nested/a.txt; rm -rf ${F%/*}");
+    f.allows("F=/etc/hosts; rm ${F##*/}");
+    f.allows("F=./nested; rm \"${F:?}/cache\"");
+    f.allows("rm \"nested/${NAME//[^a-z]/_}.log\"");
+    f.blocks("rm -rf \"${OUT:-/etc}/cache\"", outside);
+    f.blocks("OUT=/etc; rm -rf \"${OUT:-./nested}/cache\"", outside);
+    f.blocks("F=/etc/hosts; rm -rf ${F%/*}", outside);
+    f.blocks("F=nested/etc; rm -rf ${F#nested}", outside);
+    f.blocks("F=$(cat a); rm -rf \"${F:-./nested}\"", unresolved);
+    f.blocks("F=$(cat a); rm -rf \"${F%/*}/cache\"", unresolved);
+    f.blocks("rm -rf \"${1:-./nested}\"", unresolved);
+}
+
+#[test]
+fn checks_the_commands_in_substitutions() {
+    let f = Fixture::new();
+    let outside = "outside the working directory";
+    f.blocks("echo $(rm -rf /etc/hosts)", outside);
+    f.blocks("X=\"$(echo a; rm -rf /etc/hosts)\"", outside);
+    f.blocks("X=\"$(echo a > /etc/hosts)\"", outside);
+    f.blocks("echo \"`rm -rf /etc/hosts`\"", outside);
+    f.blocks("echo \"${X:-$(rm /etc/hosts)}\"", outside);
+    f.blocks("X=$(git reset --hard)", "git reset --hard");
+    f.allows("echo '$(rm -rf /etc/hosts)'");
+    f.allows("X=$(cd /etc && ls); rm nested/cache");
+    let commit = "git commit -m \"$(cat <<'EOF'\nfix: don't stop (yet\n\n1) rm /etc/hosts > /etc/a\nEOF\n)\"";
+    f.allows(commit);
+    f.blocks(&format!("{commit} && rm /etc/hosts"), outside);
+    f.blocks("cat <<< word\nrm /etc/hosts", outside);
+    f.blocked(&format!("{}pwd{}", "echo $(".repeat(50), ")".repeat(50)));
+}
+
+#[test]
+fn follows_loops() {
+    let f = Fixture::new();
+    let unresolved = "cannot be safely resolved";
+    let outside = "outside the working directory";
+    f.allows("for n in a b; do echo $n > \"$n.txt\"; rm -rf nested/$n; done");
+    f.allows("for i in {1..5}; do echo $i > $i.txt; done");
+    f.allows("for ((i = 0; i < 3; i++)); do echo $i > $i.txt; done");
+    f.allows("for i in $(seq 1 3); do P=nested/$i; echo $i > $P/a; done");
+    f.allows("for f in nested/*.txt; do mv \"$f\" \"${f%.txt}.md\"; done");
+    f.allows("for f in *.txt; do\n  mv \"$f\" \"$f.bak\"\ndone");
+    f.allows("for d in nested other; do P=$d/x; done; rm -rf $P");
+    f.allows("ls nested | while read -r f; do echo > \"nested/$f.txt\"; done");
+    let names: Vec<String> = (0..500).map(|i| format!("f{i}")).collect();
+    f.allows(&format!("for f in {}; do rm $f; done", names.join(" ")));
+    f.blocks("for d in nested /etc; do rm -rf $d/cache; done", outside);
+    f.blocks(
+        "L='nested /etc'; for d in $L; do rm -rf $d/a; done",
+        outside,
+    );
+    f.blocks(
+        "for d in {nested,/etc}; do rm -rf $d/cache; done",
+        unresolved,
+    );
+    f.blocks("for f in $(cat list); do rm $f; done", unresolved);
+    f.blocks("cat list | while read -r f; do rm $f; done", unresolved);
+    f.blocks("P=nested; read -r P; rm -rf $P", unresolved);
+    f.blocks("for f in .*; do rm -rf $f; done", "protected path");
+    f.blocks("for f in .env a; do rm $f; done", "protected path");
+    f.blocks("for i in 1 2; do echo; done > /etc/hosts", outside);
+}
+
+#[test]
+fn follows_branches_and_subshells() {
+    let f = Fixture::new();
+    let unresolved = "cannot be safely resolved";
+    let outside = "outside the working directory";
+    f.allows("if true; then P=nested; else P=/tmp/a; fi; rm -rf $P/cache");
+    f.allows("case $X in a) P=nested ;; b|c) P=/tmp/a ;; *) P=other ;; esac; rm -rf $P");
+    f.allows("(cd /etc && ls); rm source.txt");
+    f.allows("(D=nested; rm -rf $D)");
+    f.allows("clean() { local d=nested; rm -rf \"$d/$1\"; }; clean cache");
+    f.blocks("if true; then P=nested; fi; rm -rf $P/cache", unresolved);
+    f.blocks(
+        "P=nested; if true; then P=/etc; fi; rm -rf $P/cache",
+        outside,
+    );
+    f.blocks(
+        "if true; then P=nested; elif true; then P=/etc; else P=a; fi; rm $P/b",
+        outside,
+    );
+    f.blocks("case $X in a) P=nested ;; esac; rm -rf $P", unresolved);
+    f.blocks(
+        "case $X in a) P=nested ;; *) P=/etc ;; esac; rm -rf $P/a",
+        outside,
+    );
+    f.blocks("case $X in a) rm /etc/hosts ;; esac", outside);
+    f.blocks("case $X in a) ls ;; b) rm /etc/hosts ;; esac", outside);
+    f.blocks("P=/etc; (P=nested); rm -rf $P/a", outside);
+    f.blocks("clean() { rm -rf \"$1\"; }; clean cache", unresolved);
+    f.blocks("cd /etc; (cd /tmp); rm a", outside);
+}
+
+#[test]
+fn separates_redirects_from_operands() {
+    let f = Fixture::new();
+    f.allows("rm nested/cache > /dev/null 2>&1");
+    f.allows("rm nested/cache &>/dev/null");
+    f.blocks(
+        "cp source.txt /etc/hosts 2>/dev/null",
+        "outside the working directory",
+    );
+}
+
+#[test]
+fn recognizes_commands_with_unknown_parts() {
+    let f = Fixture::new();
+    let outside = "outside the working directory";
+    f.blocks("rm$X /etc/hosts", outside);
+    f.blocks("\"$BIN/rm\" /etc/hosts", outside);
+    f.blocks("echo /etc/hosts | xargs rm$X", outside);
+    f.blocks("git reset --hard$X", "git reset --hard");
 }
 
 #[test]
