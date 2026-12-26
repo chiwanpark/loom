@@ -4,20 +4,22 @@ use std::time::Duration;
 
 use gpui::{
     App, AppContext, AsyncWindowContext, Context, Entity, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Window, div, prelude::FluentBuilder, px,
+    IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Window, div,
+    prelude::FluentBuilder, px,
 };
 use gpui_component::button::{Button, ButtonVariant, ButtonVariants};
 use gpui_component::dialog::Dialog;
 use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::list::{List, ListState};
 use gpui_component::{ActiveTheme, Sizable, WindowExt, h_flex, v_flex};
 use loom_client::BrowserCallback;
 use loom_client::proto::{
-    LoginInput, LoginMethod, LoginMethodInfo, LoginPrompt, ModelInfo, ProviderStatus, SessionId,
+    LoginInput, LoginMethod, LoginMethodInfo, LoginPrompt, ProviderStatus, SessionId,
 };
 
 use crate::state::{AgentConnection, ConnectionEvent};
 use crate::ui::notify;
+use crate::ui::picker::{self, PickerDelegate, PickerItem};
 
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(600);
 
@@ -301,12 +303,8 @@ fn focus_later(input: Option<Entity<InputState>>, window: &mut Window, cx: &mut 
 pub struct ModelPicker {
     connection: Entity<AgentConnection>,
     session: Option<SessionId>,
-    filter: Entity<InputState>,
-    models: Vec<ModelInfo>,
-    accounts: HashMap<String, String>,
+    list: Entity<ListState<PickerDelegate>>,
     errors: Vec<String>,
-    loading: bool,
-    _subscriptions: Vec<Subscription>,
 }
 
 impl ModelPicker {
@@ -337,40 +335,60 @@ impl ModelPicker {
             }
             Ok::<_, loom_client::ClientError>((models, errors, accounts))
         });
-        self.loading = true;
         cx.spawn_in(window, async move |this, cx: &mut AsyncWindowContext| {
             let result = task.await;
-            let _ = this.update(cx, |this, cx| {
-                this.loading = false;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let mut items = Vec::new();
                 match result {
                     Some(Ok((models, errors, accounts))) => {
-                        this.models = models;
                         this.errors = errors;
-                        this.accounts = accounts;
+                        items.extend(models.into_iter().map(|model| {
+                            let model_ref = model.model_ref();
+                            let detail = match accounts.get(model.provider.as_str()) {
+                                Some(account) => format!("{model_ref} · {account}"),
+                                None => model_ref.clone(),
+                            };
+                            let (connection, session) =
+                                (this.connection.clone(), this.session.clone());
+                            PickerItem::new(model.display_name, move |window, cx| {
+                                if let Some(session) = session.clone() {
+                                    set_model(&connection, session, model_ref.clone(), window, cx);
+                                }
+                            })
+                            .detail(detail)
+                        }));
                     }
                     Some(Err(err)) => this.errors = vec![err.to_string()],
                     None => {}
                 }
+                let empty_text = (items.is_empty() && this.errors.is_empty())
+                    .then(|| "No models. Sign in to a provider first.".into());
+                this.list.update(cx, |list, cx| {
+                    picker::set_items(list, items, empty_text, window, cx)
+                });
                 cx.notify();
             });
         })
         .detach();
     }
+}
 
-    fn choose(&mut self, model: String, window: &mut Window, cx: &mut Context<Self>) {
-        window.close_dialog(cx);
-        let Some(session) = self.session.clone() else {
-            return;
-        };
-        let connection = self.connection.clone();
-        let conn = connection.read(cx);
-        let client = conn.client.clone();
-        let task = conn
-            .backend
-            .run(async move { client.set_model(&session, &model).await });
-        cx.spawn_in(
-            window,
-            async move |_, cx: &mut AsyncWindowContext| match task.await {
+fn set_model(
+    connection: &Entity<AgentConnection>,
+    session: SessionId,
+    model: String,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let connection = connection.clone();
+    let conn = connection.read(cx);
+    let client = conn.client.clone();
+    let task = conn
+        .backend
+        .run(async move { client.set_model(&session, &model).await });
+    window
+        .spawn(cx, async move |cx: &mut AsyncWindowContext| {
+            match task.await {
                 Some(Ok(info)) => {
                     connection.update(cx, |conn, cx| conn.update_session_info(info, cx));
                 }
@@ -378,32 +396,16 @@ impl ModelPicker {
                     let _ = cx.update(|window, cx| notify::error(window, cx, err.to_string()));
                 }
                 None => {}
-            },
-        )
+            }
+        })
         .detach();
-    }
 }
 
 impl Render for ModelPicker {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let query = self.filter.read(cx).value().to_lowercase();
-        let models: Vec<ModelInfo> = self
-            .models
-            .iter()
-            .filter(|m| query.is_empty() || m.model_ref().to_lowercase().contains(&query))
-            .cloned()
-            .collect();
         v_flex()
             .gap_2()
-            .child(Input::new(&self.filter))
-            .when(self.loading, |el| {
-                el.child(
-                    div()
-                        .text_color(theme.muted_foreground)
-                        .child("Loading models…"),
-                )
-            })
             .children(self.errors.iter().map(|e| {
                 div()
                     .text_sm()
@@ -411,48 +413,12 @@ impl Render for ModelPicker {
                     .whitespace_normal()
                     .child(e.clone())
             }))
-            .when(
-                !self.loading && self.models.is_empty() && self.errors.is_empty(),
-                |el| {
-                    el.child(
-                        div()
-                            .text_color(theme.muted_foreground)
-                            .child("No models. Sign in to a provider first."),
-                    )
-                },
-            )
             .child(
-                v_flex()
-                    .id("models")
-                    .max_h(px(420.))
-                    .overflow_y_scroll()
-                    .children(models.into_iter().enumerate().map(|(ix, model)| {
-                        let model_ref = model.model_ref();
-                        let chosen = model_ref.clone();
-                        let detail = match self.accounts.get(model.provider.as_str()) {
-                            Some(account) => format!("{model_ref} · {account}"),
-                            None => model_ref,
-                        };
-                        h_flex()
-                            .id(("model", ix))
-                            .w_full()
-                            .px_2()
-                            .py_1()
-                            .gap_2()
-                            .rounded_sm()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(theme.list_hover))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.choose(chosen.clone(), window, cx)
-                            }))
-                            .child(div().flex_1().child(model.display_name.clone()))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(detail),
-                            )
-                    })),
+                div().h(px(420.)).child(
+                    List::new(&self.list)
+                        .search_placeholder("Filter models")
+                        .scrollbar_visible(true),
+                ),
             )
     }
 }
@@ -464,33 +430,29 @@ pub fn open_model_picker(
     cx: &mut App,
 ) {
     let view = cx.new(|cx| {
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter models"));
-        let subscriptions = vec![cx.subscribe_in(
-            &filter,
-            window,
-            |_: &mut ModelPicker, _, _: &InputEvent, _, cx| cx.notify(),
-        )];
+        let list = cx.new(|cx| {
+            let delegate = PickerDelegate::new(Vec::new()).empty_text("Loading models…");
+            ListState::new(delegate, window, cx).searchable(true)
+        });
         let mut picker = ModelPicker {
             connection,
             session,
-            filter,
-            models: Vec::new(),
-            accounts: HashMap::new(),
+            list,
             errors: Vec::new(),
-            loading: false,
-            _subscriptions: subscriptions,
         };
         picker.load(window, cx);
         picker
     });
-    let filter = view.read(cx).filter.clone();
+    let list = view.read(cx).list.clone();
     open_dialog(window, cx, move |dialog, _, _| {
         dialog
             .title("Choose a model")
             .w(px(560.))
             .child(view.clone())
     });
-    focus_later(Some(filter), window, cx);
+    window.defer(cx, move |window, cx| {
+        list.update(cx, |list, cx| list.focus(window, cx));
+    });
 }
 
 enum Pending {

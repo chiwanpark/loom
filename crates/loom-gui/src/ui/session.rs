@@ -1660,6 +1660,52 @@ mod tests {
         }
 
         #[gpui::test]
+        fn the_arrow_keys_select_a_model(cx: &mut TestAppContext) {
+            let mut config = loom_config::AgentConfig::default();
+            let providers = &mut config.llm.providers.0;
+            for provider in loom_llm::known_providers() {
+                providers.insert(provider.to_string(), None);
+            }
+            providers.insert(
+                "local".into(),
+                Some(serde_json::json!({
+                    "type": "openai-compatible",
+                    "base_url": "http://127.0.0.1:1/v1",
+                    "api": "chat",
+                    "models": ["alpha", "beta", "gamma"],
+                })),
+            );
+            let agent = TestAgent::start_with(config);
+            let (view, conversation, cx) = open(&agent, cx);
+            let (_, cx) =
+                cx.add_window_view(|window, cx| Root::new(cx.new(|_| StatusBar(view)), window, cx));
+            cx.run_until_parked();
+
+            for (keys, model) in [
+                ("down enter", "local/beta"),
+                ("down down enter", "local/gamma"),
+                ("down down up up enter", "local/alpha"),
+                ("g a m enter", "local/gamma"),
+            ] {
+                click("status-model", cx);
+                for _ in 0..1000 {
+                    if cx.debug_bounds("picker-item-2").is_some() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                    cx.run_until_parked();
+                }
+                assert!(cx.debug_bounds("picker-item-2").is_some());
+                cx.simulate_keystrokes(keys);
+                wait_until(cx, |cx| {
+                    conversation.read(cx).info.model.as_deref() == Some(model)
+                });
+                cx.run_until_parked();
+                assert!(!cx.update(|window, cx| window.has_active_dialog(cx)));
+            }
+        }
+
+        #[gpui::test]
         fn unavailable_and_wrong_commands_stay_in_the_prompt(cx: &mut TestAppContext) {
             let agent = TestAgent::start();
             let (view, conversation, cx) = open(&agent, cx);

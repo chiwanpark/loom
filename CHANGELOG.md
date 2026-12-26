@@ -15,6 +15,10 @@ All notable changes to Loom are listed here, newest first. Versions follow [Sema
 - **Long durations are shown in days.** For example, 90 days is `90d` instead of `2months 29days 2h 52m 48s`. Loom still reads the old form.
 - **Change the session settings in the desktop status bar.** Click the model, the reasoning effort, the policy action, or the comment guard in the status bar to change it, and click **Archived** to restore the session. The slash commands still work. See [Tabs of a codespace](doc/desktop.md#tabs-of-a-codespace).
 
+### Fixes
+
+- **Arrow keys in the model picker of the desktop client.** The up and down arrow keys select a model, and Enter chooses it, as in the other pickers. Before, you could choose a model only with the mouse. The filter now also finds the display name and the account of a model.
+
 ## 0.21.0
 
 ### Changes
