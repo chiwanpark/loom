@@ -34,6 +34,7 @@ pub struct OracleConfig {
     pub master_key: Option<PathBuf>,
     pub limits: RelayLimits,
     pub codespaces: CodespaceLifecycle,
+    pub web: WebConfig,
     pub logging: LoggingConfig,
 }
 
@@ -63,6 +64,22 @@ impl Default for CodespaceLifecycle {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct WebConfig {
+    pub enabled: bool,
+    pub session: HumanDuration,
+}
+
+impl Default for WebConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            session: HumanDuration::from_secs(30 * 24 * 3600),
+        }
+    }
+}
+
 impl Default for OracleConfig {
     fn default() -> Self {
         Self {
@@ -77,6 +94,7 @@ impl Default for OracleConfig {
             master_key: None,
             limits: RelayLimits::default(),
             codespaces: CodespaceLifecycle::default(),
+            web: WebConfig::default(),
             logging: LoggingConfig::default(),
         }
     }
@@ -148,6 +166,15 @@ impl OracleConfig {
         }
     }
 
+    pub fn web_url(&self) -> String {
+        let url = self.public_url();
+        match url.split_once("://") {
+            Some(("wss", rest)) => format!("https://{rest}/"),
+            Some((_, rest)) => format!("http://{rest}/"),
+            None => url,
+        }
+    }
+
     pub fn relay_config(&self) -> RelayServerConfig {
         RelayServerConfig {
             version: self.version,
@@ -198,6 +225,9 @@ impl OracleConfig {
                 "must be one second or more",
             ));
         }
+        if self.web.session.as_duration().as_secs() < 60 {
+            return Err(invalid("web.session", "must be one minute or more"));
+        }
         self.relay_config().validate(origin)
     }
 }
@@ -230,6 +260,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(config.public_url(), "wss://oracle.example.com");
+        assert_eq!(config.web_url(), "https://oracle.example.com/");
         assert_eq!(
             config.data_dir(&dirs()),
             PathBuf::from("/var/lib/loom-oracle")
@@ -256,6 +287,8 @@ mod tests {
         let empty = OracleConfig::parse("", "oracle.yaml", &dirs()).unwrap();
         assert_eq!(empty, OracleConfig::default());
         assert_eq!(empty.public_url(), "ws://127.0.0.1:8090");
+        assert_eq!(empty.web_url(), "http://127.0.0.1:8090/");
+        assert!(empty.web.enabled);
         assert_eq!(
             empty.master_key_path(&dirs()),
             PathBuf::from("/home/u/.local/share/loom/oracle/master.key")
@@ -283,6 +316,7 @@ mod tests {
                 "codespaces:\n  check_interval: 0s\n",
                 "codespaces.check_interval",
             ),
+            ("web:\n  session: 1s\n", "web.session"),
         ] {
             match OracleConfig::parse(text, "oracle.yaml", &dirs()) {
                 Err(ConfigError::Invalid { field: actual, .. }) => assert_eq!(actual, field),
@@ -303,6 +337,7 @@ mod tests {
             "master_key",
             "limits",
             "codespaces",
+            "web",
         ] {
             assert!(properties.contains_key(section), "missing {section}");
         }

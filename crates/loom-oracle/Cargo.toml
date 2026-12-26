@@ -13,12 +13,13 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1.0.105"
 async-trait = "0.1.92"
-axum = { version = "0.8.9", features = ["tokio", "http1"] }
+axum = { version = "0.8.9", features = ["tokio", "http1", "json", "ws"] }
 base64 = "0.23.1"
 blake3 = "1.8.9"
 bytes = "1.12.2"
 chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc"] }
 clap = { version = "4.6.10", features = ["derive", "env"] }
+futures = "0.3.34"
 loom-config = { path = "../loom-config" }
 loom-crypto = { path = "../loom-crypto" }
 loom-github = { path = "../loom-github" }
@@ -47,6 +48,8 @@ workspace = true
 [dev-dependencies]
 flate2 = "1.1.11"
 loom-client = { path = "../loom-client" }
+reqwest = { version = "0.13.5", default-features = false, features = ["json"] }
 tar = "0.4"
 tempfile = "3.27.0"
+tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect", "handshake"] }
 wiremock = "0.6.5"

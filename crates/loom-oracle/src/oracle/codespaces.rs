@@ -1472,6 +1472,7 @@ impl Oracle {
             .store
             .peers(Some(Role::Device))?
             .into_iter()
+            .filter(|peer| !peer.browser)
             .map(|peer| DeviceKey {
                 label: peer.label,
                 pubkey: loom_crypto::encode_key(&peer.pubkey),

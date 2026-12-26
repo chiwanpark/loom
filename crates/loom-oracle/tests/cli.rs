@@ -114,6 +114,16 @@ async fn pair_shows_a_link_for_the_first_device_and_waits() {
     assert!(ok);
     assert!(out.contains("This link pairs one host."), "{out}");
     assert_eq!(oracle.store().pairings().unwrap().len(), 2);
+    let (ok, out, _) = output(home, &["pair", "--web", "--no-wait", "--no-qr"]).await;
+    assert!(ok);
+    let page = format!("http://{addr}/#loom+ws://{addr}/");
+    assert!(out.starts_with(&page), "{out}");
+    assert!(out.contains("This link pairs one browser."), "{out}");
+    let link = out.lines().next().unwrap().split_once('#').unwrap().1;
+    oracle
+        .sign_in_browser(&link.replace("%23", "#"), "web")
+        .unwrap();
+    assert_eq!(oracle.store().pairings().unwrap().len(), 2);
 
     let mut pair = oracle_cmd(home)
         .args(["pair", "--no-qr"])

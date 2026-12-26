@@ -6,6 +6,7 @@ All notable changes to Loom are listed here, newest first. Versions follow [Sema
 
 ### New features
 
+- **Web page of the oracle.** The oracle has a web page at its address. There you can edit `oracle.yaml` and restart the oracle, delete the stored sessions of closed codespaces, change the notes, and sign in to the model providers. You can also change the presets, skills, environments, hosts, Git providers, secrets, and devices. Run `loom-oracle pair --web` on the oracle machine, and open the link that it shows. A browser stays signed in for 30 days, or for the time in `web.session`. Set `web.enabled` to `false` in `oracle.yaml` to turn the page off.
 - **Rename a codespace.** The menu of a codespace in the desktop client and the Android app has **Rename codespace**. The codespace does not restart, and it keeps its sessions, terminals, and files. The oracle must have this version too. See [Codespace menu](doc/desktop.md#codespace-menu).
 
 ### Changes

@@ -482,6 +482,29 @@ impl Relay {
         });
     }
 
+    pub async fn check_access(
+        &self,
+        headers: &HeaderMap,
+        addr: SocketAddr,
+    ) -> Result<(), &'static str> {
+        let Some(access) = &self.access else {
+            return Ok(());
+        };
+        let token = headers.get(JWT_HEADER).and_then(|v| v.to_str().ok());
+        let Some(token) = token else {
+            bump(&self.stats.rejected_access, 1);
+            return Err("missing Access token");
+        };
+        match access.verify(token).await {
+            Ok(()) => Ok(()),
+            Err(err) => {
+                bump(&self.stats.rejected_access, 1);
+                tracing::info!(%addr, error = %err, "rejected a request without a valid Access token");
+                Err("invalid Access token")
+            }
+        }
+    }
+
     fn client_ip(&self, headers: &HeaderMap, addr: SocketAddr) -> IpAddr {
         if self.access.is_some()
             && let Some(ip) = headers
@@ -523,17 +546,8 @@ async fn upgrade(
     ws: WebSocketUpgrade,
     role: Role,
 ) -> Response {
-    if let Some(access) = &relay.access {
-        let token = headers.get(JWT_HEADER).and_then(|v| v.to_str().ok());
-        let Some(token) = token else {
-            bump(&relay.stats.rejected_access, 1);
-            return (StatusCode::FORBIDDEN, "missing Access token").into_response();
-        };
-        if let Err(err) = access.verify(token).await {
-            bump(&relay.stats.rejected_access, 1);
-            tracing::info!(%addr, error = %err, "rejected a request without a valid Access token");
-            return (StatusCode::FORBIDDEN, "invalid Access token").into_response();
-        }
+    if let Err(message) = relay.check_access(&headers, addr).await {
+        return (StatusCode::FORBIDDEN, message).into_response();
     }
     let ip = relay.client_ip(&headers, addr);
     if !relay.limits.connect(LimitKey::Ip(ip)) {

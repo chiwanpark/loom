@@ -36,7 +36,7 @@ pub use load::{
 };
 pub use oracle::{
     CodespaceLifecycle, ORACLE_CONFIG_ENV, ORACLE_CONFIG_FILE, ORACLE_DATA_DIR,
-    ORACLE_MASTER_KEY_FILE, OracleConfig, oracle_config_schema,
+    ORACLE_MASTER_KEY_FILE, OracleConfig, WebConfig, oracle_config_schema,
 };
 pub use relay_server::{
     AccessVerifyConfig, FCM_API_URL, FcmConfig, PushConfig, RelayLimits, RelayServerConfig,

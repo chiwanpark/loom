@@ -11,7 +11,7 @@ use loom_config::{
 use loom_crypto::HostIdentity;
 use loom_oracle::{
     CREDENTIALS_ENV, Oracle, STORE_FILE, master_key_path, open_store, pairing_link, pairing_ttl,
-    serve, serve_tls,
+    serve, serve_tls, web_link,
 };
 use loom_oracle_proto::Role;
 use loom_relay::{TlsListener, load_tls};
@@ -46,6 +46,12 @@ enum Command {
         no_qr: bool,
         #[arg(long, help = "Make a link for a host, not for a device")]
         host: bool,
+        #[arg(
+            long,
+            conflicts_with = "host",
+            help = "Make a link that signs a web browser in to the web page of the oracle"
+        )]
+        web: bool,
     },
 }
 
@@ -107,11 +113,16 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             no_wait,
             no_qr,
             host,
+            web,
         } => {
             let config = OracleConfig::load(&path, &dirs)?;
             init_logging(LogLevel::Warn);
-            let role = if host { Role::Host } else { Role::Device };
-            return pair(&config, &dirs, role, ttl, no_wait, no_qr);
+            let target = match (host, web) {
+                (true, _) => PairTarget::Host,
+                (_, true) => PairTarget::Browser,
+                _ => PairTarget::Device,
+            };
+            return pair(&config, &dirs, target, ttl, no_wait, no_qr);
         }
         Command::Serve { wait } => {
             let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -122,7 +133,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             }
             let config = OracleConfig::load(&path, &dirs)?;
             init_logging(config.logging.level);
-            let restart = runtime.block_on(serve_main(config, dirs))?;
+            let restart = runtime.block_on(serve_main(config, dirs, path))?;
             if restart {
                 runtime.shutdown_timeout(Duration::from_secs(5));
                 let err = loom_update::restart();
@@ -198,14 +209,28 @@ fn init_logging(level: LogLevel) {
         .init();
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PairTarget {
+    Device,
+    Host,
+    Browser,
+}
+
 fn pair(
     config: &OracleConfig,
     dirs: &Dirs,
-    role: Role,
+    target: PairTarget,
     ttl: Duration,
     no_wait: bool,
     no_qr: bool,
 ) -> anyhow::Result<ExitCode> {
+    if target == PairTarget::Browser && !config.web.enabled {
+        anyhow::bail!("the web page is off; set web.enabled to true in oracle.yaml");
+    }
+    let role = match target {
+        PairTarget::Host => Role::Host,
+        _ => Role::Device,
+    };
     let ttl = pairing_ttl(Some(ttl.as_secs())).map_err(|e| anyhow::anyhow!(e.message))?;
     let store = open_store(config, dirs)?;
     let data_dir = config.data_dir(dirs);
@@ -223,7 +248,12 @@ fn pair(
         "pairing_created",
         &format!("{role} pairing {} from loom-oracle pair", row.id),
     )?;
-    let link = pairing_link(&config.public_url(), &identity, &secret);
+    let mut link = pairing_link(&config.public_url(), &identity, &secret);
+    let mut what = role.as_str();
+    if target == PairTarget::Browser {
+        link = web_link(config, &link);
+        what = "browser";
+    }
     if !no_qr && let Ok(code) = qrcode::QrCode::new(link.as_bytes()) {
         let image = code
             .render::<qrcode::render::unicode::Dense1x2>()
@@ -233,7 +263,7 @@ fn pair(
     }
     println!("{link}");
     println!(
-        "This link pairs one {role}. It works once and expires in {}.",
+        "This link pairs one {what}. It works once and expires in {}.",
         HumanDuration(ttl)
     );
     if no_wait {
@@ -255,13 +285,14 @@ fn pair(
     Ok(ExitCode::FAILURE)
 }
 
-async fn serve_main(config: OracleConfig, dirs: Dirs) -> anyhow::Result<bool> {
+async fn serve_main(config: OracleConfig, dirs: Dirs, path: PathBuf) -> anyhow::Result<bool> {
     let addr = config.relay_config().listen_addr()?;
     let handshake = config.limits.handshake_timeout.as_duration();
     if config.cloudflare_access.is_none() {
         tracing::warn!("cloudflare_access is not set, so Access tokens are not checked");
     }
     let oracle = Oracle::open(&config, &dirs)?;
+    oracle.set_config_file(path, dirs.clone(), config.clone());
     tracing::info!(
         url = %oracle.url(),
         host = %oracle.identity().host_id(),
