@@ -2,11 +2,11 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    App, AppContext, Context, FontWeight, HighlightStyle, ParentElement, SharedString, Styled,
-    StyledText, Task, Window, div, px,
+    App, AppContext, Context, FontWeight, HighlightStyle, InteractiveElement, IntoElement,
+    ParentElement, SharedString, Styled, StyledText, Task, Window, div, px,
 };
 use gpui_component::list::{List, ListDelegate, ListItem, ListState};
-use gpui_component::{ActiveTheme, IndexPath, WindowExt, h_flex};
+use gpui_component::{ActiveTheme, Icon, IconName, IndexPath, WindowExt, h_flex};
 
 use crate::fuzzy;
 
@@ -48,20 +48,30 @@ pub struct PickerDelegate {
     items: Vec<PickerItem>,
     matches: Vec<fuzzy::FuzzyMatch>,
     selected: Option<IndexPath>,
+    query: String,
+    empty_text: Option<SharedString>,
 }
 
 impl PickerDelegate {
-    fn new(items: Vec<PickerItem>) -> Self {
+    pub fn new(items: Vec<PickerItem>) -> Self {
         let mut this = Self {
             items,
             matches: Vec::new(),
             selected: None,
+            query: String::new(),
+            empty_text: None,
         };
         this.search("");
         this
     }
 
+    pub fn empty_text(mut self, text: impl Into<SharedString>) -> Self {
+        self.empty_text = Some(text.into());
+        self
+    }
+
     fn search(&mut self, query: &str) {
+        self.query = query.to_owned();
         let candidates: Vec<String> = self
             .items
             .iter()
@@ -73,6 +83,22 @@ impl PickerDelegate {
         self.matches = fuzzy::filter(query, candidates.iter().map(String::as_str));
         self.selected = (!self.matches.is_empty()).then(|| IndexPath::new(0));
     }
+}
+
+pub fn set_items(
+    state: &mut ListState<PickerDelegate>,
+    items: Vec<PickerItem>,
+    empty_text: Option<SharedString>,
+    window: &mut Window,
+    cx: &mut Context<ListState<PickerDelegate>>,
+) {
+    let delegate = state.delegate_mut();
+    delegate.items = items;
+    delegate.empty_text = empty_text;
+    let query = delegate.query.clone();
+    delegate.search(&query);
+    let selected = delegate.selected;
+    state.set_selected_index(selected, window, cx);
 }
 
 fn label_highlights(
@@ -115,6 +141,26 @@ impl ListDelegate for PickerDelegate {
         self.matches.len()
     }
 
+    fn render_empty(
+        &mut self,
+        _: &mut Window,
+        cx: &mut Context<ListState<Self>>,
+    ) -> impl IntoElement {
+        let color = cx.theme().muted_foreground;
+        let content = match &self.empty_text {
+            Some(text) => text.clone().into_any_element(),
+            None => Icon::new(IconName::Inbox)
+                .size_12()
+                .text_color(color.opacity(0.6))
+                .into_any_element(),
+        };
+        h_flex()
+            .size_full()
+            .justify_center()
+            .text_color(color)
+            .child(content)
+    }
+
     fn render_item(
         &mut self,
         ix: IndexPath,
@@ -132,6 +178,7 @@ impl ListDelegate for PickerDelegate {
                 .selected(selected)
                 .child(
                     h_flex()
+                        .debug_selector(|| format!("picker-item-{}", ix.row))
                         .w_full()
                         .gap_3()
                         .child(

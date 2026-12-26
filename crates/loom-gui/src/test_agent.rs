@@ -27,6 +27,10 @@ pub struct TestAgent {
 
 impl TestAgent {
     pub fn start() -> Self {
+        Self::start_with(AgentConfig::default())
+    }
+
+    pub fn start_with(config: AgentConfig) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let workspace = root.join("ws");
@@ -39,7 +43,7 @@ impl TestAgent {
             runtime_dir: None,
         };
         let backend = Backend::new().unwrap();
-        let mut options = AgentOptions::new(&workspace, AgentConfig::default(), dirs);
+        let mut options = AgentOptions::new(&workspace, config, dirs);
         options.config_path = Some(root.join("agent.yaml"));
         let agent = futures::executor::block_on(backend.run(async move { Agent::new(options) }))
             .unwrap()
