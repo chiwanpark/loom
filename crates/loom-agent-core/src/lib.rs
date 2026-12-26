@@ -20,6 +20,7 @@ pub mod observer;
 pub mod policy;
 pub mod ports;
 pub mod repositories;
+mod request_meter;
 pub mod runtime;
 mod session;
 pub mod shared_notes;
@@ -39,7 +40,10 @@ pub use error::{CoreError, Result};
 pub use events::{EventHub, Subscription};
 pub use loom_llm::{Refusal, TraceData};
 pub use metrics::Metrics;
-pub use observer::{Observers, RequestReport, RequestSource, RequestStatus, SessionObserver};
+pub use observer::{
+    CompactionReport, CompactionTrigger, Observers, RequestReport, RequestSource, RequestStatus,
+    SessionObserver,
+};
 pub use policy::SessionPolicy;
 pub use repositories::Repositories;
 pub use runtime::Runtime;

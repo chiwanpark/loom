@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use futures::StreamExt;
 use loom_llm::{
@@ -35,8 +35,9 @@ use crate::instructions::{PromptInputs, SystemPrompt, build_system_prompt};
 use crate::metrics::Metrics;
 use crate::notes::{AgentNotes, NOTES_EDIT_TOOL, NOTES_READ_TOOL, NOTES_WRITE_TOOL, NotesBook};
 use crate::notes_cleanup::CleanupInput;
-use crate::observer::{RequestReport, RequestSource, RequestStatus, SessionObserver};
+use crate::observer::{CompactionReport, CompactionTrigger, RequestSource, SessionObserver};
 use crate::policy::{self, SessionPolicy};
+use crate::request_meter::{RequestMeter, collect_metered};
 use crate::runtime::{Runtime, RuntimeCell};
 use crate::skills::{Catalog, SKILL_TOOL};
 use crate::store::{
@@ -466,6 +467,9 @@ impl Session {
     fn observe(&self, observer: Option<Arc<dyn SessionObserver>>) {
         if let Some(observer) = observer {
             self.core.hub.observe(self.core.id.clone(), observer);
+            if let Some(model) = self.model_ref() {
+                self.core.hub.model_selected(&model);
+            }
         }
     }
 
@@ -699,6 +703,7 @@ impl Session {
     pub fn set_model(&self, model: &str) -> Result<()> {
         let runtime = self.core.runtime.current();
         let model = runtime.parse_model(model)?;
+        self.core.hub.model_selected(&model);
         self.core.lock().model = Some(model);
         self.core.persist();
         Ok(())
@@ -1144,6 +1149,7 @@ async fn run_compaction(core: Arc<Core>, cancel: CancellationToken, instructions
             &capabilities,
             provider.as_ref(),
             &cancel,
+            CompactionTrigger::Manual,
             instructions.as_deref(),
         )
         .await
@@ -1294,7 +1300,7 @@ async fn turn_loop(core: &Arc<Core>, cancel: &CancellationToken) -> Result<(), T
         // Until the first output, the model counts as thinking; the stream
         // then tells reasoning from the answer.
         core.hub.set_state(SessionState::Thinking);
-        let mut meter = RequestMeter::new(&model, RequestSource::Main, &request);
+        let mut meter = RequestMeter::new(&model, RequestSource::Main, &request.trace);
         let result = tokio::select! {
             result = stream_response(core, provider.as_ref(), request, &mut meter) => Some(result),
             _ = cancel.cancelled() => None,
@@ -1303,12 +1309,12 @@ async fn turn_loop(core: &Arc<Core>, cancel: &CancellationToken) -> Result<(), T
             Some(Ok(message)) => message,
             Some(Err(err)) => {
                 if let TurnError::Failed(error) = &err {
-                    meter.failed(core, error.clone());
+                    core.hub.report_request(&meter.failed(error.clone()));
                 }
                 return Err(err);
             }
             None => {
-                meter.cancelled(core);
+                core.hub.report_request(&meter.cancelled());
                 return Err(TurnError::Interrupted);
             }
         };
@@ -1320,7 +1326,7 @@ async fn turn_loop(core: &Arc<Core>, cancel: &CancellationToken) -> Result<(), T
         core.emit(SessionEvent::Usage {
             usage: convert::usage(&message.usage),
         });
-        meter.completed(core, &message.usage);
+        core.hub.report_request(&meter.completed(&message.usage));
         let cut_off = message.stop_reason == StopReason::Length;
         let calls: Vec<LlmToolCall> = message.tool_calls().cloned().collect();
         {
@@ -1428,7 +1434,16 @@ async fn maybe_compact(
     if (used as f64) < limit {
         return Ok(());
     }
-    compact(core, model, capabilities, provider, cancel, None).await
+    compact(
+        core,
+        model,
+        capabilities,
+        provider,
+        cancel,
+        CompactionTrigger::Auto,
+        None,
+    )
+    .await
 }
 
 /// The context window to compact against: the configured one, else the one
@@ -1448,50 +1463,53 @@ async fn compact(
     capabilities: &ModelCapabilities,
     provider: &dyn loom_llm::LlmProvider,
     cancel: &CancellationToken,
+    trigger: CompactionTrigger,
     focus: Option<&str>,
 ) -> Result<(), TurnError> {
-    let history = core.lock().history.clone();
+    let (history, context_tokens) = {
+        let state = core.lock();
+        (state.history.clone(), state.context_tokens)
+    };
     match compaction::plan(&history) {
         compaction::Plan::Nothing => Ok(()),
         compaction::Plan::Elide => {
-            let removed = {
+            let meter = CompactionMeter::new(model, trigger, &history, context_tokens);
+            let (removed, estimate) = {
                 let mut state = core.lock();
                 let removed = compaction::elide_tool_results(&mut state.history);
+                let estimate = compaction::estimate_tokens(&state.history);
                 state.context_tokens = None;
                 // The notes' text may have been in the removed results.
                 core.notes.unsee(&core.id);
                 core.persist_state(&state);
-                removed
+                (removed, estimate)
             };
             core.emit(SessionEvent::ContextCompacted {
                 removed_messages: removed as u32,
                 summarized: false,
             });
+            meter.completed(core, estimate);
             Ok(())
         }
         compaction::Plan::Summarize { split } => {
             core.hub.set_state(SessionState::Responding);
             let mut request = compaction::summary_request(&model.model, &history[..split], focus);
             request.capabilities = capabilities.clone();
-            let mut meter = RequestMeter::new(model, RequestSource::Compact, &request);
+            let compaction_meter = CompactionMeter::new(model, trigger, &history, context_tokens);
+            let mut meter = RequestMeter::new(model, RequestSource::Compact, &request.trace);
             let summary = tokio::select! {
                 result = collect_metered(provider, request, &mut meter) => Some(result),
                 _ = cancel.cancelled() => None,
             };
             let Some(summary) = summary else {
-                meter.cancelled(core);
+                core.hub.report_request(&meter.cancelled());
+                compaction_meter.failed(core, "the compaction was interrupted".into());
                 return Err(TurnError::Interrupted);
             };
-            match &summary {
-                Ok(message) => meter.completed(core, &message.usage),
-                Err(err) => {
-                    meter.note_error(err);
-                    meter.failed(core, err.to_string());
-                }
-            }
+            core.hub.report_request(&meter.finished(&summary));
             match summary {
                 Ok(message) if !message.text().trim().is_empty() => {
-                    {
+                    let estimate = {
                         let mut state = core.lock();
                         if state.history.len() >= split {
                             let mut summary = message.text().trim().to_owned();
@@ -1504,125 +1522,76 @@ async fn compact(
                         state.context_tokens = None;
                         core.notes.unsee(&core.id);
                         core.persist_state(&state);
-                    }
+                        compaction::estimate_tokens(&state.history)
+                    };
                     core.emit(SessionEvent::ContextCompacted {
                         removed_messages: split as u32,
                         summarized: true,
                     });
+                    compaction_meter.completed(core, estimate);
                 }
-                Ok(_) => core.emit(SessionEvent::Warning {
-                    message: "could not compact the context: the summary was empty".into(),
-                }),
-                Err(err) => core.emit(SessionEvent::Warning {
-                    message: format!("could not compact the context: {err}"),
-                }),
+                Ok(_) => {
+                    core.emit(SessionEvent::Warning {
+                        message: "could not compact the context: the summary was empty".into(),
+                    });
+                    compaction_meter.failed(core, "the summary was empty".into());
+                }
+                Err(err) => {
+                    core.emit(SessionEvent::Warning {
+                        message: format!("could not compact the context: {err}"),
+                    });
+                    compaction_meter.failed(core, err.to_string());
+                }
             }
             Ok(())
         }
     }
 }
 
-struct RequestMeter {
+struct CompactionMeter {
     model: String,
-    source: RequestSource,
-    trace: loom_llm::RequestTrace,
+    trigger: CompactionTrigger,
     started: Instant,
-    first_chunk: Option<Duration>,
-    usage: Option<loom_llm::Usage>,
-    output_chars: u64,
-    status_code: Option<u16>,
+    estimate: u64,
+    pre_tokens: u64,
 }
 
-impl RequestMeter {
-    fn new(model: &ModelRef, source: RequestSource, request: &CompletionRequest) -> Self {
+impl CompactionMeter {
+    fn new(
+        model: &ModelRef,
+        trigger: CompactionTrigger,
+        history: &[Message],
+        context_tokens: Option<u64>,
+    ) -> Self {
+        let started = Instant::now();
+        let estimate = compaction::estimate_tokens(history);
         Self {
             model: model.to_string(),
-            source,
-            trace: request.trace.clone(),
-            started: Instant::now(),
-            first_chunk: None,
-            usage: None,
-            output_chars: 0,
-            status_code: None,
+            trigger,
+            started,
+            estimate,
+            pre_tokens: context_tokens.unwrap_or(estimate),
         }
     }
 
-    fn chunk(&mut self, chunk: &CompletionChunk) {
-        if self.first_chunk.is_none() {
-            self.first_chunk = Some(self.started.elapsed());
-        }
-        match chunk {
-            CompletionChunk::Usage(usage) => self.usage = Some(*usage),
-            CompletionChunk::TextDelta { delta, .. }
-            | CompletionChunk::ReasoningDelta { delta, .. }
-            | CompletionChunk::ToolCallDelta { delta, .. } => {
-                self.output_chars += delta.chars().count() as u64;
-            }
-            _ => {}
-        }
-    }
-
-    fn note_error(&mut self, error: &loom_llm::LlmError) {
-        if let loom_llm::LlmError::Api { status, .. } = error {
-            self.status_code = Some(*status);
-        }
-    }
-
-    fn completed(&self, core: &Core, usage: &loom_llm::Usage) {
-        self.report(core, RequestStatus::Completed, Some(usage));
-    }
-
-    fn cancelled(&self, core: &Core) {
-        self.report(core, RequestStatus::Cancelled, None);
+    fn completed(&self, core: &Core, estimate: u64) {
+        let scale = self.pre_tokens as f64 / self.estimate.max(1) as f64;
+        self.report(core, Ok((estimate as f64 * scale).round() as u64));
     }
 
     fn failed(&self, core: &Core, error: String) {
-        self.report(
-            core,
-            RequestStatus::Failed {
-                error,
-                status_code: self.status_code,
-            },
-            None,
-        );
+        self.report(core, Err(error));
     }
 
-    fn report(&self, core: &Core, status: RequestStatus, usage: Option<&loom_llm::Usage>) {
-        let usage = match usage {
-            Some(usage) => convert::usage(usage),
-            None => {
-                let mut usage = convert::usage(&self.usage.unwrap_or_default());
-                usage.output = usage.output.max(self.output_chars.div_ceil(4));
-                usage.total = usage.context_tokens();
-                usage
-            }
-        };
-        core.hub.report_request(&RequestReport {
+    fn report(&self, core: &Core, post_tokens: std::result::Result<u64, String>) {
+        core.hub.report_compaction(&CompactionReport {
             model: self.model.clone(),
-            source: self.source,
-            status,
-            usage,
+            trigger: self.trigger,
             duration: self.started.elapsed(),
-            first_chunk: self.first_chunk,
-            trace: self.trace.get(),
+            pre_tokens: self.pre_tokens,
+            post_tokens,
         });
     }
-}
-
-async fn collect_metered(
-    provider: &dyn loom_llm::LlmProvider,
-    request: CompletionRequest,
-    meter: &mut RequestMeter,
-) -> loom_llm::Result<AssistantMessage> {
-    let mut stream = provider.stream(request).await?;
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk?;
-        meter.chunk(&chunk);
-        if let CompletionChunk::Done(message) = chunk {
-            return Ok(message);
-        }
-    }
-    loom_llm::collect(stream).await
 }
 
 async fn stream_response(

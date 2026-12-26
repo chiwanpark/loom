@@ -5,6 +5,7 @@ use loom_llm::ModelRef;
 
 use crate::notes::AgentNotes;
 use crate::notes_cleanup::{self, CleanupInput, Merge};
+use crate::request_meter::RequestReporter;
 use crate::runtime::RuntimeCell;
 
 const MAX_TRIES: usize = 3;
@@ -41,6 +42,7 @@ pub(crate) async fn sync(
     runtime: &RuntimeCell,
     model: Option<ModelRef>,
     mut cleanup: Option<CleanupInput>,
+    reporter: &RequestReporter,
 ) -> Result<SyncOutcome, String> {
     let _held = sync.lock.lock().await;
     let directory = notes.directory();
@@ -60,7 +62,7 @@ pub(crate) async fn sync(
                 .map(|input| input.model.clone())
                 .or_else(|| model.clone())
                 .ok_or("no model to merge the notes with")?;
-            notes_cleanup::pass(notes, runtime, &model, cleanup.as_ref(), merge).await?;
+            notes_cleanup::pass(notes, runtime, &model, cleanup.as_ref(), merge, reporter).await?;
         } else if merge.is_some() {
             notes
                 .set(latest.text.clone(), None)

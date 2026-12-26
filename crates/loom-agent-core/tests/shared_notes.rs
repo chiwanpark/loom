@@ -5,9 +5,12 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use common::{Harness, MODEL_REF, calls, run_turn, test_config, text};
-use loom_agent_core::{SharedNotes, SharedText, SyncOutcome};
+use loom_agent_core::{
+    RequestReport, RequestSource, SessionObserver, SharedNotes, SharedText, SyncOutcome,
+};
 use loom_config::PolicyAction;
 use loom_llm::{CompletionRequest, InputContent, Message};
+use loom_proto::{SessionEvent, SessionId};
 use serde_json::json;
 
 #[derive(Default)]
@@ -288,4 +291,51 @@ async fn the_oracle_keeps_its_notes_when_each_save_is_refused() {
     assert_eq!(state.oracle.text, "# Theirs\n- change 4\n");
     assert_eq!(state.base.revision, 1);
     assert_eq!(h.agent.notes(), "# Mine\n");
+}
+
+#[derive(Default)]
+struct Requests(Mutex<Vec<(SessionId, RequestReport)>>);
+
+impl SessionObserver for Requests {
+    fn event(&self, _session: &SessionId, _event: &SessionEvent) {}
+
+    fn request(&self, session: &SessionId, report: &RequestReport) {
+        self.0
+            .lock()
+            .unwrap()
+            .push((session.clone(), report.clone()));
+    }
+}
+
+#[tokio::test]
+async fn merges_are_reported_with_the_latest_session_or_a_new_id() {
+    let shared = FakeShared::new("", SharedText::default(), 1);
+    let requests = Arc::new(Requests::default());
+    let (notes, observer) = (shared.clone(), requests.clone());
+    let h = Harness::with_workspace(
+        test_config(PolicyAction::Allow),
+        vec![text("NO CHANGES"), text("NO CHANGES")],
+        |_| {},
+        move |options| {
+            options.shared_notes = Some(notes);
+            options.observer = Some(observer);
+        },
+    );
+    h.agent.set_notes("# Mine\n".into()).unwrap();
+    h.agent.save_shared_notes().await.unwrap();
+    let session = h.agent.create_session(Some(MODEL_REF)).unwrap();
+    h.agent.set_notes("# Mine\n- more\n".into()).unwrap();
+    shared.lock().refusals = 1;
+    h.agent.save_shared_notes().await.unwrap();
+
+    let reports = requests.0.lock().unwrap();
+    assert_eq!(reports.len(), 2, "{reports:?}");
+    assert!(reports.iter().all(|(_, report)| {
+        report.source == RequestSource::Notes
+            && report.model == MODEL_REF
+            && report.usage.output == 3
+    }));
+    assert!(!reports[0].0.0.is_empty());
+    assert_ne!(reports[0].0, *session.id());
+    assert_eq!(reports[1].0, *session.id());
 }

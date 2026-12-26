@@ -21,6 +21,7 @@ use crate::metrics::Metrics;
 use crate::notes::{NotesBook, join_slash_notes, merge_session_notes};
 use crate::notes_cleanup;
 use crate::observer::{Observers, SessionObserver};
+use crate::request_meter::RequestReporter;
 use crate::runtime::{Runtime, RuntimeCell};
 use crate::session::{Session, SessionParams};
 use crate::shared_notes::{self, NotesSync, SharedNotes, SyncOutcome};
@@ -657,37 +658,58 @@ impl Agent {
             .flatten();
         let notes = session.notes();
         let runtime = self.inner.runtime.clone();
+        let reporter = self.request_reporter(session.id().clone());
         let Some(sync) = self.inner.notes_sync.clone() else {
             if let Some(input) = cleanup {
-                handle.spawn(notes_cleanup::run(notes, runtime, input));
+                handle.spawn(notes_cleanup::run(notes, runtime, input, reporter));
             }
             return;
         };
         let model = session.model_ref();
         handle.spawn(async move {
-            log_sync(&shared_notes::sync(&sync, &notes, &runtime, model, cleanup).await);
+            log_sync(&shared_notes::sync(&sync, &notes, &runtime, model, cleanup, &reporter).await);
         });
+    }
+
+    fn request_reporter(&self, session: SessionId) -> RequestReporter {
+        RequestReporter {
+            observer: self.inner.observer.clone(),
+            session,
+        }
     }
 
     pub async fn save_shared_notes(&self) -> std::result::Result<SyncOutcome, String> {
         let Some(sync) = &self.inner.notes_sync else {
             return Ok(SyncOutcome::Unchanged);
         };
-        let model = self
+        let latest = self
             .sessions()
             .into_iter()
-            .filter_map(|session| Some((session.updated_at(), session.model_ref()?)))
-            .max_by_key(|(updated_at, _)| *updated_at)
-            .map(|(_, model)| model)
-            .or_else(|| {
+            .filter_map(|session| Some((session.model_ref()?, session)))
+            .max_by_key(|(_, session)| session.updated_at());
+        let (model, id) = match latest {
+            Some((model, session)) => (Some(model), session.id().clone()),
+            None => {
                 let runtime = self.inner.runtime.current();
-                new_session_model(&runtime, None).ok().flatten()
-            });
+                (
+                    new_session_model(&runtime, None).ok().flatten(),
+                    SessionId(uuid::Uuid::new_v4().to_string()),
+                )
+            }
+        };
+        let reporter = self.request_reporter(id);
         let mut outcome = SyncOutcome::Unchanged;
         let mut failed = None;
         for notes in self.inner.notes.all() {
-            let result =
-                shared_notes::sync(sync, &notes, &self.inner.runtime, model.clone(), None).await;
+            let result = shared_notes::sync(
+                sync,
+                &notes,
+                &self.inner.runtime,
+                model.clone(),
+                None,
+                &reporter,
+            )
+            .await;
             log_sync(&result);
             match result {
                 Ok(SyncOutcome::Unchanged) => {}

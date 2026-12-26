@@ -8,7 +8,10 @@ use std::time::{Duration, Instant, SystemTime};
 
 use jiff::Timestamp;
 use loom_agent_core::policy::DENIED_BY_POLICY;
-use loom_agent_core::{Refusal, RequestReport, RequestSource, RequestStatus, SessionObserver};
+use loom_agent_core::{
+    CompactionReport, CompactionTrigger, Refusal, RequestReport, RequestSource, RequestStatus,
+    SessionObserver,
+};
 use loom_config::TelemetryConfig;
 use loom_proto::{
     ContentPart, Decision, SessionEvent, SessionId, SessionState, ToolResult, ToolResultDetails,
@@ -28,6 +31,7 @@ const ANTHROPIC: &str = "anthropic";
 const MAIN_QUERY_SOURCE: &str = "repl_main_thread";
 const MAIN_QUERY_CATEGORY: &str = "main";
 const COMPACT_QUERY_SOURCE: &str = "compact";
+const NOTES_QUERY_SOURCE: &str = "notes";
 const AUXILIARY_QUERY_CATEGORY: &str = "auxiliary";
 
 pub(crate) struct Counters {
@@ -93,6 +97,8 @@ impl Counters {
 /// What the recorder remembers about one session between its events.
 #[derive(Default)]
 struct Track {
+    claude_selected: bool,
+    uncounted: bool,
     /// `provider/model` of the last response.
     model: Option<String>,
     /// When the session last left the idle state.
@@ -155,6 +161,12 @@ fn provider(model: Option<&str>) -> Option<&str> {
     model
         .and_then(|m| m.split_once('/'))
         .map(|(provider, _)| provider)
+}
+
+fn is_claude(model: Option<&str>) -> bool {
+    model
+        .and_then(|m| m.split_once('/'))
+        .is_some_and(|(_, name)| name.contains("claude"))
 }
 
 /// Splits `provider/model` into its parts.
@@ -539,6 +551,7 @@ impl Recorder {
         let now = Instant::now();
         if !state.is_busy() {
             if let Some(since) = track.busy_since.take()
+                && track.claude_selected
                 && let Some(counters) = &self.counters
             {
                 let mut attributes = self.base(session);
@@ -555,9 +568,14 @@ impl Recorder {
 
 impl SessionObserver for Recorder {
     fn session_created(&self, session: &SessionId) {
-        let mut attributes = self.base(session);
-        attributes.push(kv("start_type", "fresh"));
-        self.add(|c| &c.session, 1, &attributes);
+        let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        sessions.entry(session.clone()).or_default().uncounted = true;
+    }
+
+    fn model_selected(&self, session: &SessionId, model: &str) {
+        let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let track = sessions.entry(session.clone()).or_default();
+        track.claude_selected = is_claude(Some(model));
     }
 
     fn event(&self, session: &SessionId, event: &SessionEvent) {
@@ -574,6 +592,14 @@ impl SessionObserver for Recorder {
                     track.prompt_id = Some(new_prompt_id());
                 }
                 track.in_turn = true;
+                if !track.claude_selected {
+                    return;
+                }
+                if std::mem::take(&mut track.uncounted) {
+                    let mut attributes = self.base(session);
+                    attributes.push(kv("start_type", "fresh"));
+                    self.add(|c| &c.session, 1, &attributes);
+                }
                 let prompt_id = track.prompt_id.as_deref();
                 let mut attributes = self.base(session);
                 attributes.extend([
@@ -591,7 +617,7 @@ impl SessionObserver for Recorder {
             SessionEvent::StateChanged { state } => self.state(session, track, *state),
             SessionEvent::AssistantMessage { text, model, .. } => {
                 track.model = Some(model.clone());
-                if !text.is_empty() {
+                if !text.is_empty() && is_claude(Some(model)) {
                     let mut attributes = self.base(session);
                     attributes.extend(model_attributes(Some(model)));
                     attributes.extend([
@@ -605,6 +631,9 @@ impl SessionObserver for Recorder {
                 }
             }
             SessionEvent::ToolCallRequested { call } => {
+                if !is_claude(track.model.as_deref()) {
+                    return;
+                }
                 let arguments = serde_json::from_str(&call.arguments)
                     .unwrap_or_else(|_| Json::String(call.arguments.clone()));
                 track.tools.insert(
@@ -666,6 +695,9 @@ impl SessionObserver for Recorder {
     }
 
     fn request(&self, session: &SessionId, report: &RequestReport) {
+        if !is_claude(Some(&report.model)) {
+            return;
+        }
         let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
         let prompt = sessions
             .get(session)
@@ -673,6 +705,7 @@ impl SessionObserver for Recorder {
         let source = match report.source {
             RequestSource::Main => (MAIN_QUERY_SOURCE, MAIN_QUERY_CATEGORY),
             RequestSource::Compact => (COMPACT_QUERY_SOURCE, AUXILIARY_QUERY_CATEGORY),
+            RequestSource::Notes => (NOTES_QUERY_SOURCE, AUXILIARY_QUERY_CATEGORY),
         };
         let failure = match &report.status {
             RequestStatus::Failed { error, status_code } => Some((error, *status_code)),
@@ -687,5 +720,35 @@ impl SessionObserver for Recorder {
         if let Some((error, status_code)) = failure {
             self.api_error(session, prompt, report, source.0, error, status_code);
         }
+    }
+
+    fn compaction(&self, session: &SessionId, report: &CompactionReport) {
+        if !is_claude(Some(&report.model)) {
+            return;
+        }
+        let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let prompt = sessions
+            .get(session)
+            .and_then(|track| track.prompt_id.as_deref());
+        let trigger = match report.trigger {
+            CompactionTrigger::Auto => "auto",
+            CompactionTrigger::Manual => "manual",
+        };
+        let success = report.post_tokens.is_ok();
+        let mut attributes = self.base(session);
+        attributes.extend([
+            kv("trigger", trigger),
+            kv("success", if success { "true" } else { "false" }),
+            kv("duration_ms", millis(report.duration)),
+            kv("pre_tokens", int(report.pre_tokens)),
+        ]);
+        attributes.push(match &report.post_tokens {
+            Ok(tokens) => kv("post_tokens", int(*tokens)),
+            Err(error) => kv(
+                "error",
+                mappers::truncate(error, self.config.content_max_length),
+            ),
+        });
+        self.event("compaction", prompt, attributes);
     }
 }
