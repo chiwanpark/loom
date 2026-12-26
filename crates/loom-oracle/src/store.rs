@@ -10,6 +10,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use crate::seal::{MasterKey, SealError, Sealer};
 
 mod access;
+mod browsers;
 mod codespaces;
 mod environments;
 mod features;
@@ -356,6 +357,9 @@ ALTER TABLE environments ADD COLUMN is_default INTEGER NOT NULL DEFAULT 0;
 CREATE UNIQUE INDEX environments_default ON environments (is_default) WHERE is_default = 1;
 ",
     environments::DETACH_WORKSPACES_SQL,
+    "
+ALTER TABLE peers ADD COLUMN browser INTEGER NOT NULL DEFAULT 0;
+",
 ];
 
 const SKILLS_MIGRATION: usize = 10;
@@ -401,6 +405,7 @@ pub struct PeerRow {
     pub pairing: Option<String>,
     pub added_at: u64,
     pub last_seen: Option<u64>,
+    pub browser: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -438,7 +443,8 @@ fn to_u64(value: i64) -> u64 {
     u64::try_from(value).unwrap_or_default()
 }
 
-const PEER_COLUMNS: &str = "id, role, label, pubkey, push_token, pairing, added_at, last_seen";
+const PEER_COLUMNS: &str =
+    "id, role, label, pubkey, push_token, pairing, added_at, last_seen, browser";
 
 fn peer_row(row: &Row<'_>) -> rusqlite::Result<PeerRow> {
     let pubkey: Vec<u8> = row.get(3)?;
@@ -458,6 +464,7 @@ fn peer_row(row: &Row<'_>) -> rusqlite::Result<PeerRow> {
         pairing: row.get(5)?,
         added_at: to_u64(row.get(6)?),
         last_seen: row.get::<_, Option<i64>>(7)?.map(to_u64),
+        browser: row.get(8)?,
     })
 }
 
@@ -588,7 +595,7 @@ impl Store {
         Ok(self
             .conn()
             .query_row(
-                &format!("SELECT {PEER_COLUMNS} FROM peers WHERE pubkey = ?1"),
+                &format!("SELECT {PEER_COLUMNS} FROM peers WHERE pubkey = ?1 AND browser = 0"),
                 [pubkey.as_slice()],
                 peer_row,
             )
@@ -644,6 +651,7 @@ impl Store {
                 pairing: pairing.map(str::to_owned),
                 added_at: now,
                 last_seen: None,
+                browser: false,
             },
             replaced,
         ))

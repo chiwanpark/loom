@@ -6,8 +6,8 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use loom_oracle_proto::{
     ARCHIVE_CHUNK, ArchiveChunk, ArchiveFile, ArchiveFiles, ArchivePage, ArchivedSession,
-    ArchivedSessionPart, CodespaceArchive, CodespaceState, ErrorCode, HostCall, OracleError,
-    valid_archive_file,
+    ArchivedSessionPart, CodespaceArchive, CodespaceState, ErrorCode, Event, HostCall, OracleError,
+    SessionArchive, SessionArchiveEntry, valid_archive_file,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use sha2::{Digest, Sha256};
@@ -21,6 +21,8 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(3 * 60);
 const MAX_PAGE: usize = 1024 * 1024;
 const PARTIAL: &str = ".partial";
 const TITLE_CHARS: usize = 80;
+const SESSION_TABLES: [&str; 4] = ["events", "tasks", "notes", "threads"];
+const DELETE_WAIT: Duration = Duration::from_secs(10);
 
 fn internal(message: impl Into<String>) -> OracleError {
     OracleError::new(ErrorCode::Internal, message)
@@ -234,6 +236,45 @@ fn read_page(
         page.last = u64::try_from(seq).ok();
     }
     Ok(Some(page))
+}
+
+fn remove_session(dir: &Path, session: &str) -> Result<Option<u64>, OracleError> {
+    let mut found = false;
+    for path in stores(dir)? {
+        let mut conn = Connection::open(&path).map_err(sqlite)?;
+        conn.busy_timeout(DELETE_WAIT).map_err(sqlite)?;
+        let tx = conn.transaction().map_err(sqlite)?;
+        let mut removed = tx
+            .execute("DELETE FROM sessions WHERE id = ?1", [session])
+            .map_err(sqlite)?;
+        for table in SESSION_TABLES {
+            if tx.table_exists(None, table).map_err(sqlite)? {
+                removed += tx
+                    .execute(
+                        &format!("DELETE FROM {table} WHERE session_id = ?1"),
+                        [session],
+                    )
+                    .map_err(sqlite)?;
+            }
+        }
+        tx.commit().map_err(sqlite)?;
+        if removed > 0 {
+            found = true;
+            conn.execute_batch("VACUUM").map_err(sqlite)?;
+        }
+    }
+    if !found {
+        return Ok(None);
+    }
+    if read_sessions(dir)?.is_empty() {
+        return Ok(Some(0));
+    }
+    let size = stores(dir)?
+        .iter()
+        .filter_map(|path| path.metadata().ok())
+        .map(|meta| meta.len())
+        .sum();
+    Ok(Some(size))
 }
 
 fn read_part(
@@ -605,6 +646,109 @@ impl Oracle {
                 caller.id
             ),
         );
+        Ok(())
+    }
+
+    pub fn session_archives(&self) -> Result<Vec<SessionArchive>, OracleError> {
+        let mut archives = Vec::new();
+        for row in self.store.codespaces()? {
+            if !Self::has_archive(&row) {
+                continue;
+            }
+            let Some(dir) = self.archive_dir(&row.id) else {
+                continue;
+            };
+            let (mut sessions, error) = match read_sessions(&dir) {
+                Ok(sessions) => (sessions, None),
+                Err(err) => (Vec::new(), Some(err.message)),
+            };
+            sessions.sort_by(|a, b| (b.updated_at, &b.id).cmp(&(a.updated_at, &a.id)));
+            let resumed = self.store.resumed_sessions(&row.id)?;
+            let view = self.view(&row).archive.unwrap_or_default();
+            archives.push(SessionArchive {
+                codespace: row.id,
+                name: row.name,
+                environment: row.environment_name,
+                size: view.size,
+                saved_at: view.saved_at,
+                delete_at: view.delete_at,
+                error,
+                sessions: sessions
+                    .into_iter()
+                    .map(|session| SessionArchiveEntry {
+                        resumed: resumed.contains(&session.id),
+                        id: session.id,
+                        title: session.title,
+                        model: session.model,
+                        created_at: session.created_at,
+                        updated_at: session.updated_at,
+                    })
+                    .collect(),
+            });
+        }
+        archives.sort_by(|a, b| (b.saved_at, &b.codespace).cmp(&(a.saved_at, &a.codespace)));
+        Ok(archives)
+    }
+
+    pub async fn delete_session_archive(
+        &self,
+        codespace: &str,
+        session: Option<&str>,
+        by: Option<u64>,
+    ) -> Result<(), OracleError> {
+        let _guard = self.archive_lock.lock().await;
+        let missing = || not_found(format!("the codespace {codespace} has no session archive"));
+        self.store
+            .codespace(codespace)?
+            .filter(Self::has_archive)
+            .ok_or_else(missing)?;
+        let dir = self.archive_dir(codespace).ok_or_else(missing)?;
+        let left = match session {
+            None => 0,
+            Some(session) => {
+                let id = session.to_owned();
+                tokio::task::spawn_blocking(move || remove_session(&dir, &id))
+                    .await
+                    .map_err(|err| internal(err.to_string()))??
+                    .ok_or_else(|| {
+                        not_found(format!(
+                            "the archive of {codespace} has no session {session}"
+                        ))
+                    })?
+            }
+        };
+        let removed: Vec<String> = session.map(str::to_owned).into_iter().collect();
+        let removed = self
+            .store
+            .put_sessions(codespace, &[], &removed, left == 0)?;
+        self.change_codespace(codespace, false, |row| {
+            if left == 0 {
+                row.archive = None;
+            } else if let Some(archive) = &mut row.archive {
+                archive.size = left;
+            }
+            true
+        })?;
+        if left == 0 {
+            self.remove_archive(codespace);
+        }
+        for id in removed {
+            self.emit(Event::SessionRemoved {
+                codespace: codespace.to_owned(),
+                id,
+            });
+        }
+        let (action, detail) = match session {
+            Some(session) => (
+                "archived_session_deleted",
+                format!("session {session} of codespace {codespace}"),
+            ),
+            None => (
+                "session_archive_deleted",
+                format!("sessions of codespace {codespace}"),
+            ),
+        };
+        self.audit(by, action, &detail);
         Ok(())
     }
 }

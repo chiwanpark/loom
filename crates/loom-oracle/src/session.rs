@@ -10,8 +10,8 @@ use loom_oracle_proto::{
     FirstMessageResult, GitCredentialResult, GitCredentials, GitProviderResult, GitProviders,
     HostResult, Hosts, InvalidMessage, ModelAccountResult, ModelAccounts, OracleError,
     PROTOCOL_VERSION, Pairings, PeerInfo, PresetResult, Presets, Request, Response, Role,
-    SecretResult, Secrets, ServerHello, ServerMessage, Sessions, SkillResult, Skills, VolumeResult,
-    Volumes, encode, parse_client_message,
+    SecretResult, Secrets, ServerHello, ServerMessage, SessionArchives, Sessions, SkillResult,
+    Skills, VolumeResult, Volumes, encode, parse_client_message,
 };
 use loom_transport::{FrameReceiver, FrameStream};
 use serde::Serialize;
@@ -387,6 +387,18 @@ impl Session {
             Command::UpdateCodespaceAgent { id, version } => {
                 Box::pin(async move { ok(oracle.update_codespace_agent(&id, &version, me).await?) })
             }
+            Command::ListSessionArchives => Box::pin(async move {
+                let archives = tokio::task::spawn_blocking(move || oracle.session_archives())
+                    .await
+                    .map_err(|err| OracleError::new(ErrorCode::Internal, err.to_string()))??;
+                ok(SessionArchives { archives })
+            }),
+            Command::DeleteSessionArchive { codespace, session } => Box::pin(async move {
+                oracle
+                    .delete_session_archive(&codespace, session.as_deref(), me)
+                    .await?;
+                ok(Empty {})
+            }),
             other => return Err(Box::new(other)),
         })
     }
@@ -681,6 +693,14 @@ impl Session {
             Command::ListVolumes => ok(Volumes {
                 volumes: oracle.volumes()?,
             }),
+            Command::GetOracleConfig => ok(oracle.config_file()?),
+            Command::SetOracleConfig { text, base } => {
+                ok(oracle.write_config_file(&text, base.as_deref(), me)?)
+            }
+            Command::RestartOracle => {
+                oracle.restart_oracle(me)?;
+                ok(Empty {})
+            }
             Command::HostReport { .. }
             | Command::HostInstances { .. }
             | Command::InstanceProgress { .. } => Err(forbidden(self.peer.role, "hosts")),

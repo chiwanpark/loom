@@ -574,6 +574,7 @@ impl Oracle {
     }
 
     pub fn check_lifecycle(self: &Arc<Self>, now: u64) {
+        self.expire_browsers(now);
         let rows = match self.store.codespaces() {
             Ok(rows) => rows,
             Err(err) => {

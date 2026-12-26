@@ -113,31 +113,26 @@ pub fn load_tls(cert: &Path, key: &Path) -> anyhow::Result<TlsAcceptor> {
     Ok(TlsAcceptor::from(Arc::new(config)))
 }
 
-pub async fn serve(
-    relay: Arc<Relay>,
-    listener: TcpListener,
-    shutdown: CancellationToken,
-) -> io::Result<()> {
-    let app = relay
-        .router()
-        .into_make_service_with_connect_info::<PeerAddr>();
-    let stop = relay.clone();
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async move {
-            shutdown.cancelled().await;
-            stop.shutdown();
-        })
-        .await
+pub async fn serve<L>(relay: Arc<Relay>, listener: L, shutdown: CancellationToken) -> io::Result<()>
+where
+    L: Listener<Addr = SocketAddr>,
+    PeerAddr: for<'a> Connected<IncomingStream<'a, L>>,
+{
+    let app = relay.router();
+    serve_app(relay, app, listener, shutdown).await
 }
 
-pub async fn serve_tls(
+pub async fn serve_app<L>(
     relay: Arc<Relay>,
-    listener: TlsListener,
+    app: axum::Router,
+    listener: L,
     shutdown: CancellationToken,
-) -> io::Result<()> {
-    let app = relay
-        .router()
-        .into_make_service_with_connect_info::<PeerAddr>();
+) -> io::Result<()>
+where
+    L: Listener<Addr = SocketAddr>,
+    PeerAddr: for<'a> Connected<IncomingStream<'a, L>>,
+{
+    let app = app.into_make_service_with_connect_info::<PeerAddr>();
     let stop = relay.clone();
     axum::serve(listener, app)
         .with_graceful_shutdown(async move {

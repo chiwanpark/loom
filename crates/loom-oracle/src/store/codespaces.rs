@@ -120,6 +120,7 @@ pub(super) fn add_host_peer(
                 pairing: pairing.map(str::to_owned),
                 added_at: now,
                 last_seen: None,
+                browser: false,
             }
         }
     };
@@ -132,8 +133,8 @@ pub(super) fn add_host_peer(
 }
 
 const HOST_SELECT: &str = "SELECT p.id, p.role, p.label, p.pubkey, p.push_token, p.pairing, \
-     p.added_at, p.last_seen, h.report, h.reported_at, h.environment, h.ssh, h.checks, \
-     h.checked_at, h.limits \
+     p.added_at, p.last_seen, p.browser, h.report, h.reported_at, h.environment, h.ssh, \
+     h.checks, h.checked_at, h.limits \
      FROM hosts h JOIN peers p ON p.id = h.peer";
 
 struct RawHost {
@@ -150,13 +151,13 @@ struct RawHost {
 fn raw_host(row: &Row<'_>) -> rusqlite::Result<RawHost> {
     Ok(RawHost {
         peer: peer_row(row)?,
-        report: row.get(8)?,
-        reported_at: row.get(9)?,
-        environment: row.get(10)?,
-        ssh: row.get(11)?,
-        checks: row.get(12)?,
-        checked_at: row.get(13)?,
-        limits: row.get(14)?,
+        report: row.get(9)?,
+        reported_at: row.get(10)?,
+        environment: row.get(11)?,
+        ssh: row.get(12)?,
+        checks: row.get(13)?,
+        checked_at: row.get(14)?,
+        limits: row.get(15)?,
     })
 }
 

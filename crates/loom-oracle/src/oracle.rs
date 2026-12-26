@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
-use loom_config::{CodespaceLifecycle, Dirs, ORACLE_MASTER_KEY_FILE, OracleConfig};
+use loom_config::{CodespaceLifecycle, Dirs, ORACLE_MASTER_KEY_FILE, OracleConfig, WebConfig};
 use loom_crypto::{HostIdentity, PairingUri, Responder, Zeroizing, validate_label};
 use loom_oracle_proto::{
     DEFAULT_PAIRING_TTL_SECS, Device, ErrorCode, Event, MAX_PAIRING_TTL_SECS, ORACLE_INSTANCE,
@@ -14,7 +14,7 @@ use loom_oracle_proto::{
 use loom_proto::InstanceId;
 use loom_proto::relay::{AgentId, HostId};
 use loom_relay::{HostCheck, Relay};
-use loom_transport::{IncomingChannel, LocalLink, serve_local_link};
+use loom_transport::{FrameStream, IncomingChannel, LocalLink, serve_local_link};
 use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -24,7 +24,9 @@ use crate::session::Session;
 use crate::store::{PairingRow, PeerRow, Store, StoreError};
 
 mod archive;
+mod browsers;
 mod codespaces;
+mod config_file;
 mod features;
 mod git;
 mod lifecycle;
@@ -35,6 +37,7 @@ mod skills;
 mod update;
 mod volumes;
 
+pub use browsers::web_link;
 pub use codespaces::{NewCodespaceArgs, validate_image};
 pub use git::{normalize_url, parse_preset, provider_path, select_credential};
 
@@ -196,6 +199,9 @@ pub struct Oracle {
     transitions: Mutex<HashSet<String>>,
     deleting: Mutex<HashSet<String>>,
     archive_root: Option<PathBuf>,
+    archive_lock: tokio::sync::Mutex<()>,
+    web: WebConfig,
+    config_file: Mutex<Option<config_file::ConfigFile>>,
     updates: Mutex<update::UpdateSource>,
     update_lock: tokio::sync::Mutex<()>,
     shutdown: Mutex<Option<CancellationToken>>,
@@ -255,6 +261,9 @@ impl Oracle {
             transitions: Mutex::new(HashSet::new()),
             deleting: Mutex::new(HashSet::new()),
             archive_root,
+            archive_lock: tokio::sync::Mutex::new(()),
+            web: config.web,
+            config_file: Mutex::new(None),
             updates: Mutex::new(update::UpdateSource::default()),
             update_lock: tokio::sync::Mutex::new(()),
             shutdown: Mutex::new(None),
@@ -276,6 +285,10 @@ impl Oracle {
 
     pub fn url(&self) -> &str {
         &self.url
+    }
+
+    pub fn web(&self) -> WebConfig {
+        self.web
     }
 
     pub fn agent_id(&self) -> AgentId {
@@ -349,6 +362,7 @@ impl Oracle {
             last_seen: row.last_seen,
             push: row.push_token.is_some(),
             connected: self.is_connected(row.id),
+            browser: row.browser,
         }
     }
 
@@ -513,6 +527,10 @@ impl Oracle {
         if !self.relay.vouch(id, &peer.pubkey) {
             tracing::debug!(peer = %row.label, "the relay kept the limits of the address");
         }
+        self.serve_peer(row, stream).await;
+    }
+
+    pub async fn serve_peer(self: Arc<Self>, row: PeerRow, stream: FrameStream) {
         let (session, kill) = self.add_session(row.id);
         if let Err(err) = self.store.touch_peer(row.id) {
             tracing::warn!(error = %err, "cannot note when a peer was seen");

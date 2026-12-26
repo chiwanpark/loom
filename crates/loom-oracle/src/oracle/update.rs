@@ -135,6 +135,18 @@ impl Oracle {
         })
     }
 
+    pub(super) fn begin_restart(&self) -> Result<(), OracleError> {
+        let Ok(_guard) = self.update_lock.try_lock() else {
+            return Err(conflict("the oracle is updating"));
+        };
+        if self.restart_requested() {
+            return Err(conflict("the oracle is restarting already"));
+        }
+        self.refuse_while_provisioning(None)?;
+        self.schedule_restart();
+        Ok(())
+    }
+
     fn schedule_restart(&self) {
         self.restart.store(true, Ordering::SeqCst);
         let shutdown = self

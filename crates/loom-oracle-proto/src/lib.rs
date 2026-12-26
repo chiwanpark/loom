@@ -346,6 +346,19 @@ pub enum Command {
         id: String,
         version: String,
     },
+    GetOracleConfig,
+    SetOracleConfig {
+        text: String,
+        #[serde(default)]
+        base: Option<String>,
+    },
+    RestartOracle,
+    ListSessionArchives,
+    DeleteSessionArchive {
+        codespace: String,
+        #[serde(default)]
+        session: Option<String>,
+    },
 }
 
 pub const DEFAULT_AUDIT_LIMIT: u32 = 100;
@@ -460,6 +473,21 @@ pub struct Device {
     pub push: bool,
     #[serde(default)]
     pub connected: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub browser: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OracleConfigFile {
+    pub path: String,
+    pub text: String,
+    pub revision: String,
+    #[serde(default)]
+    pub writable: bool,
+    #[serde(default)]
+    pub restart_needed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -851,6 +879,7 @@ mod tests {
                         last_seen: None,
                         push: false,
                         connected: false,
+                        browser: false,
                     }
                 })
             })
