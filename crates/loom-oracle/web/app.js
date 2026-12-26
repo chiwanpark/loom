@@ -11,9 +11,10 @@ import { presets, skills } from "./presets.js";
 import secrets from "./secrets.js";
 import server from "./server.js";
 import sessions from "./sessions.js";
+import usage from "./usage.js";
 
 const GROUPS = [
-  ["Data", [sessions, notes]],
+  ["Data", [sessions, notes, usage]],
   ["Settings", [models, presets, skills, environments, hosts, git, secrets, devices]],
   ["Oracle", [server, audit]],
 ];

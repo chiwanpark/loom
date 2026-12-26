@@ -21,8 +21,8 @@ use loom_oracle_proto::{
     PairingLink, Pairings, PrebuildResult, Preset, PresetDetail, PresetResult, Presets, Reply,
     Request, SavedNotes, Secret, SecretInfo, SecretResult, Secrets, ServerHello, ServerMessage,
     SessionSummary, Sessions, SharedNotes, Skill, SkillDetail, SkillFile, SkillResult, Skills,
-    UpdateResult, Volume, VolumeInput, VolumeResult, VolumeUsage, VolumeUsages, Volumes, encode,
-    parse_server_message,
+    UpdateResult, UsageDay, UsageDays, UsageRecord, Volume, VolumeInput, VolumeResult, VolumeUsage,
+    VolumeUsages, Volumes, encode, parse_server_message,
 };
 use loom_proto::relay::{AgentId, HostId};
 use loom_proto::{InstanceId, SequencedEvent};
@@ -798,6 +798,17 @@ impl OracleClient {
             self.call(Command::CodespaceActivity { active, metrics })
                 .await,
         )
+    }
+
+    pub async fn report_usage(&self, records: Vec<UsageRecord>) -> Result<()> {
+        done(self.call(Command::ReportUsage { records }).await)
+    }
+
+    pub async fn usage(&self, since: u64, offset_secs: i32) -> Result<Vec<UsageDay>> {
+        Ok(self
+            .call::<UsageDays>(Command::ListUsage { since, offset_secs })
+            .await?
+            .days)
     }
 
     pub async fn git_providers(&self) -> Result<Vec<GitProvider>> {

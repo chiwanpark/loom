@@ -37,6 +37,7 @@ pub struct ServeOptions {
     pub repository_dirs: Vec<PathBuf>,
     pub shared_notes: Option<Arc<dyn SharedNotes>>,
     pub legacy_notes_directory: Option<PathBuf>,
+    pub observer: Option<Arc<dyn SessionObserver>>,
 }
 
 pub struct Started {
@@ -70,6 +71,7 @@ pub async fn serve(options: ServeOptions) -> anyhow::Result<i32> {
         repository_dirs,
         shared_notes,
         legacy_notes_directory,
+        observer,
     } = options;
     let workspace = resolve_workspace(workspace.as_deref(), &config, &dirs)?;
     let instance = new_instance_id();
@@ -120,6 +122,7 @@ pub async fn serve(options: ServeOptions) -> anyhow::Result<i32> {
         .map(Telemetry::observer)
         .into_iter()
         .chain(push_observer)
+        .chain(observer)
         .collect();
     options.observer = (!observers.is_empty()).then(|| Arc::new(Observers(observers)) as _);
     options.telemetry = report;

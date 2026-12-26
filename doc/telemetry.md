@@ -108,6 +108,8 @@ An Anthropic model without a price gets the price of the closest model of its fa
 
 Requests to Claude models of other providers without a price add no cost, and their `api_request` events have no `cost_usd`.
 
+The [usage page of the oracle](oracle.md#usage) uses the same prices, also when the export is off.
+
 ## User attributes
 
 Each metric and event has the user attributes of Claude Code:

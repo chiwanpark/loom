@@ -1314,6 +1314,114 @@ async fn a_codespace_starts_its_first_turn_with_the_model_account_of_its_preset(
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_stopping_codespace_reports_its_usage_and_still_exports_telemetry() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/oauth/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "access_token": "access", "refresh_token": "refresh", "expires_in": 7200,
+            "account": {"uuid": "account", "email_address": "work@example.com"},
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [{"id": "claude-test", "display_name": "Claude Test"}], "has_more": false,
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(answer("Hi"))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path_regex("^/v1/(logs|metrics)$"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .mount(&server)
+        .await;
+    let env = start(&root).await;
+    let device = &env.device;
+    env.oracle
+        .set_model_auth_base_url("anthropic", &server.uri());
+    sign_in(device, "work", "code").await;
+    let preset = format!(
+        "llm:\n  default_model: anthropic/claude-test\n  accounts:\n    anthropic: work\n  \
+         providers:\n    anthropic:\n      base_url: {uri}\n\
+         telemetry:\n  enabled: true\n  endpoint: {uri}\n  protocol: http/json\n  \
+         model_costs:\n    anthropic/claude-test: {{input: 1000000, output: 2000000, cache_write: 0, cache_read: 0}}\n",
+        uri = server.uri()
+    );
+    device.set_preset("dev", &preset).await.unwrap();
+    device
+        .set_environment("acme", environment(None))
+        .await
+        .unwrap();
+    let created = device
+        .create_codespace(NewCodespace {
+            first_message: Some(FirstMessage {
+                text: "Hello".into(),
+                model: None,
+            }),
+            ..new_codespace("main", "dev")
+        })
+        .await
+        .unwrap();
+    wait_for("the oracle has no completed session", async || {
+        let sessions = device.sessions(Some(&created.id)).await.unwrap();
+        sessions
+            .iter()
+            .any(|s| s.session.state == "completed")
+            .then_some(())
+    })
+    .await;
+    let ready = wait_codespace(device, &created.id, |c| c.state == CodespaceState::Ready).await;
+    let agent = connect_agent(&env.url, &ready, &env.laptop).await.unwrap();
+    let notes = agent.notes(None).await.unwrap();
+    agent
+        .write_notes(None, "FROM THE AGENT".into(), notes.version)
+        .await
+        .unwrap();
+    device
+        .set_notes("acme", "/workspaces", "FROM A DEVICE")
+        .await
+        .unwrap();
+    device.close_codespace(&created.id).await.unwrap();
+    wait_codespace(device, &created.id, |c| c.state == CodespaceState::Closed).await;
+
+    let usage = device.usage(0, 0).await.unwrap();
+    assert_eq!(usage.len(), 1, "{usage:?}");
+    assert_eq!(usage[0].provider, "anthropic");
+    assert_eq!(usage[0].model, "claude-test");
+    let totals = usage[0].totals;
+    assert_eq!(
+        (totals.requests, totals.failed),
+        (2, 0),
+        "the answer and the merge of the notes"
+    );
+    assert_eq!((totals.input, totals.output), (2, 2));
+    assert_eq!(totals.cost_micros, Some(6_000_000));
+
+    let requests = server.received_requests().await.unwrap();
+    let exported = |signal: &str| -> String {
+        requests
+            .iter()
+            .filter(|request| request.url.path() == signal)
+            .map(|request| String::from_utf8_lossy(&request.body).into_owned())
+            .collect()
+    };
+    assert!(exported("/v1/logs").contains("api_request"), "{requests:?}");
+    let metrics = exported("/v1/metrics");
+    for name in ["token.usage", "cost.usage"] {
+        assert!(metrics.contains(name), "{metrics}");
+    }
+    env.shutdown.cancel();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_device_updates_the_agent_of_a_codespace() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();

@@ -6,11 +6,13 @@ use serde_json::Value;
 mod codespace;
 mod git;
 mod preset;
+mod usage;
 mod volume;
 
 pub use codespace::*;
 pub use git::*;
 pub use preset::*;
+pub use usage::*;
 pub use volume::*;
 
 pub const PROTOCOL_VERSION: u32 = 1;
@@ -317,6 +319,15 @@ pub enum Command {
         active: bool,
         #[serde(default)]
         metrics: Option<CodespaceMetrics>,
+    },
+    ReportUsage {
+        records: Vec<UsageRecord>,
+    },
+    ListUsage {
+        #[serde(default)]
+        since: u64,
+        #[serde(default)]
+        offset_secs: i32,
     },
     ArchiveEvents {
         codespace: String,

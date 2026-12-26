@@ -15,6 +15,7 @@ use loom_client::{ClientIdentity, OracleClient, OracleEndpoint, OracleEvents, pa
 use loom_config::{AgentConfig, Dirs, ManagedSettings};
 use loom_crypto::{AuthorizedClients, HostIdentity, decode_key, encode_key};
 use loom_llm::CredentialStore;
+use loom_telemetry::Pricing;
 use loom_transport::{AccessToken, LinkState};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, oneshot, watch};
@@ -30,6 +31,7 @@ use crate::codespace_repos::{CodespaceRepositories, repository_paths};
 use crate::codespace_setup::{
     STARTUP_TIMEOUT, SetupProgress, StartupContext, plan_startup, run_startup,
 };
+use crate::codespace_usage::{LAST_SEND, UsageLog, report_usage};
 use crate::serve::{ServeOptions, Started, serve};
 
 pub const BOOTSTRAP_FILE: &str = "bootstrap.json";
@@ -219,6 +221,7 @@ struct Link {
     shared: Option<(Arc<OracleNotes>, BTreeMap<String, OracleText>)>,
     codespace: String,
     wake: Arc<Notify>,
+    usage: Arc<UsageLog>,
 }
 
 impl Link {
@@ -328,7 +331,11 @@ impl Link {
             while let Some(event) = events.recv().await {
                 if let Event::CodespaceNotesWanted { codespace } = &event {
                     if *codespace == self.codespace {
-                        tokio::spawn(save_for_oracle(agent.clone(), client.clone()));
+                        tokio::spawn(save_for_oracle(
+                            agent.clone(),
+                            client.clone(),
+                            self.usage.clone(),
+                        ));
                     }
                     continue;
                 }
@@ -518,6 +525,12 @@ pub async fn serve_managed(options: ManagedOptions) -> anyhow::Result<i32> {
         bundle.notes.clone(),
     ));
     let legacy_notes_directory = local_directory(&canonical_root, &legacy_notes);
+    let usage = UsageLog::load(
+        &data_dir,
+        Pricing::new(config.telemetry.model_costs.clone()),
+    );
+    let usage_clients = client_watch.clone();
+    let usage_reporter = tokio::spawn(report_usage(usage.clone(), client_watch.clone()));
     let repositories =
         CodespaceRepositories::new(root.clone(), setup_watch, client_watch, &git.dir)?;
     let (ready, started) = oneshot::channel();
@@ -536,6 +549,7 @@ pub async fn serve_managed(options: ManagedOptions) -> anyhow::Result<i32> {
         shared: shared.clone(),
         codespace: bundle.codespace.clone(),
         wake,
+        usage: usage.clone(),
     };
     let shared_notes = shared.map(|(notes, _)| notes as Arc<dyn SharedNotes>);
     let task = tokio::spawn(link.run(client, events, started));
@@ -552,8 +566,12 @@ pub async fn serve_managed(options: ManagedOptions) -> anyhow::Result<i32> {
         repository_dirs,
         shared_notes,
         legacy_notes_directory,
+        observer: Some(usage.clone()),
     })
     .await;
+    usage_reporter.abort();
+    let client = usage_clients.borrow().clone();
+    usage.send(&client, LAST_SEND).await;
     task.abort();
     refresher.abort();
     helper.abort();

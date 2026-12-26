@@ -168,6 +168,30 @@ When `metrics_listen` is set, `/metrics` gives the metrics of the relay and thes
 
 The agents send their session metrics every 5 minutes and when their activity changes.
 
+## Usage
+
+The oracle keeps the usage of each model provider: the requests of the codespaces, their tokens, their estimated cost, and their times. Read it on the **Usage** page of the web page of the oracle. To sign a browser in to the web page, run `loom-oracle pair --web` on the oracle machine and open the link.
+
+The page shows a chart per day and a table of the providers and their models for the selected period. The days start at midnight in the time zone of the browser. The table has these columns:
+
+| Column | Meaning |
+| --- | --- |
+| Requests | All requests, with the failed and the interrupted requests. |
+| Failed | The requests that ended with an error. |
+| Input | The input tokens that are not read from or written to the prompt cache. |
+| Cache write, Cache read | The input tokens that are written to and read from the prompt cache. |
+| Output | The output tokens. |
+| Cost | The estimated cost in USD. `No price` shows that no model has a known price. A `+` after the cost shows that some requests are to models without a known price. |
+| First output, Duration | The average time of a completed request until its first output, and until its end. |
+
+The usage has the requests of the conversations, the summaries of compaction, and the cleanups and merges of the notes. It does not have the web searches.
+
+The cost is an estimate from the prices per token, not billing data. The agent knows the prices of the Anthropic models of the `anthropic` provider. For the models of other providers, also models other than Claude, set the prices in `telemetry.model_costs` of the preset. See [Cost](telemetry.md#cost). A new price applies to the requests after the next start of the agent, also when `telemetry.enabled` is `false`.
+
+The agents send new usage every 10 seconds, and before their codespace stops or closes. When the oracle is not reachable, the agent keeps the usage in its data directory and sends it later. The oracle keeps the usage of deleted codespaces, and does not delete old usage.
+
+The usage has the models of all providers. It is apart from the [OpenTelemetry export](telemetry.md) of the agents, which has only Claude models. Each of them works without the other.
+
 ## Audit log
 
 The oracle records each change: pairings, devices, hosts, environments, presets, credentials, and codespaces. The entries show the device that made the change. Entries without a device are changes of the oracle itself, such as an idle stop (`codespace_idle_stopped`) or a deletion after the retention (`codespace_expired`). Read the log in **Settings > Audit log** of the desktop app.
@@ -445,6 +469,7 @@ Commands of devices:
 | `get_notes`, `set_notes` | `environment`, `directory`, and `text` to set | `environment`, `directory`, `text`, `updated_at` |
 | `list_sessions` | optional `codespace` | `sessions` |
 | `list_volumes` | | `volumes` |
+| `list_usage` | optional `since` (Unix time) and `offset_secs` (the time zone of the days, in seconds east of UTC) | `days`: the usage of each model on each day, with `day` (the Unix time of its start), `provider`, `model`, `requests`, `failed`, `cancelled`, `input`, `output`, `cache_read`, `cache_write`, `duration_ms`, `first_chunk_ms`, and optional `cost_micros` (millionths of a USD) |
 | `create_volume` | `host`, `name`, `kind` (`incus` or `directory`), optional `size_mib` or `path` | `volume` |
 | `delete_volume` | `host`, `name` | |
 | `list_codespaces` | | `codespaces` |
@@ -530,6 +555,7 @@ Commands of codespace agents:
 | `codespace_latest_notes` | `directory` | `text` and `revision` of the notes of the directory |
 | `codespace_notes_done` | | The oracle stops waiting for the notes of the codespace. |
 | `session_summaries` | `sessions`, `removed`, `full` | With `full`, the oracle removes the sessions that are not in the list. |
+| `report_usage` | `records`: up to 500 records, each with `run`, `hour` (the Unix time of its start), `provider`, `model`, and the values of `list_usage` | A record has the totals of its hour so far. The oracle keeps the highest values for the same codespace, `run`, `hour`, `provider`, and `model`, so an agent can send a record again. |
 | `take_first_message` | | `message`, or no message. The oracle gives the first message only once. |
 | `list_archived_sessions` | | `sessions`: the sessions of the archives of the closed codespaces of the same environment that have a conversation and were not resumed, newest first. Each has `codespace`, `name`, `id`, `title`, `model`, `created_at`, and `updated_at`. |
 | `get_archived_session` | `codespace`, `session`, optional `offset` | `session`, `state` (a part of at most 1 MiB of the session state from `offset`, in base64), `size` (the size of the whole state), and `tasks` |

@@ -17,6 +17,7 @@ mod features;
 mod git;
 mod models;
 mod skills;
+mod usage;
 mod volumes;
 
 pub use codespaces::{ArchiveRow, CodespaceRow, HostRow};
@@ -359,6 +360,26 @@ CREATE UNIQUE INDEX environments_default ON environments (is_default) WHERE is_d
     environments::DETACH_WORKSPACES_SQL,
     "
 ALTER TABLE peers ADD COLUMN browser INTEGER NOT NULL DEFAULT 0;
+",
+    "
+CREATE TABLE usage (
+    hour INTEGER NOT NULL,
+    provider TEXT NOT NULL,
+    model TEXT NOT NULL,
+    codespace TEXT NOT NULL,
+    run TEXT NOT NULL,
+    requests INTEGER NOT NULL,
+    failed INTEGER NOT NULL,
+    cancelled INTEGER NOT NULL,
+    input INTEGER NOT NULL,
+    output INTEGER NOT NULL,
+    cache_read INTEGER NOT NULL,
+    cache_write INTEGER NOT NULL,
+    duration_ms INTEGER NOT NULL,
+    first_chunk_ms INTEGER NOT NULL,
+    cost_micros INTEGER,
+    PRIMARY KEY (hour, provider, model, codespace, run)
+) WITHOUT ROWID;
 ",
 ];
 

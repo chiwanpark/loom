@@ -67,6 +67,7 @@ static ASSETS: LazyLock<HashMap<&'static str, Asset>> = LazyLock::new(|| {
         "secrets.js" JS,
         "presets.js" JS,
         "audit.js" JS,
+        "usage.js" JS,
     ]
     .into_iter()
     .map(|(name, kind, body)| {
