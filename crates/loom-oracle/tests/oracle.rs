@@ -9,7 +9,7 @@ use loom_client::oracle_proto::{
     AgentAddress, ArchiveFile, Codespace, CodespaceConnection, CodespaceMetrics, CodespaceState,
     Environment, EnvironmentDefaults, ErrorCode, Event, Feature, HostCall, HostEnvironment,
     HostLimits, HostReport, Image, InstanceReport, OracleError, Role, SavedNotes, SessionSummary,
-    SharedNotes, ssh_command,
+    SharedNotes, UsageRecord, UsageTotals, ssh_command,
 };
 use loom_client::{
     ClientError, ClientIdentity, NewCodespace, OracleCalls, OracleClient, OracleEndpoint,
@@ -346,6 +346,8 @@ async fn hosts_and_codespaces_cannot_use_device_operations() {
         client.subscribe().await.unwrap_err(),
         client.create_device_pairing(None).await.unwrap_err(),
         client.codespaces().await.unwrap_err(),
+        client.usage(0, 0).await.unwrap_err(),
+        client.report_usage(Vec::new()).await.unwrap_err(),
     ] {
         assert_eq!(code(err), ErrorCode::Forbidden);
     }
@@ -1168,6 +1170,35 @@ async fn codespaces_stop_when_idle_resume_and_expire() {
         .codespace_activity(true, Some(metrics.clone()))
         .await
         .unwrap();
+    let record = UsageRecord {
+        run: "r1".into(),
+        hour: 3600,
+        provider: "openai".into(),
+        model: "gpt-5".into(),
+        totals: UsageTotals {
+            requests: 2,
+            input: 10,
+            ..Default::default()
+        },
+    };
+    for _ in 0..2 {
+        agent.report_usage(vec![record.clone()]).await.unwrap();
+    }
+    for bad in [
+        UsageRecord {
+            hour: 3601,
+            ..record.clone()
+        },
+        UsageRecord {
+            provider: String::new(),
+            ..record.clone()
+        },
+    ] {
+        let err = agent.report_usage(vec![bad]).await.unwrap_err();
+        assert_eq!(code(err), ErrorCode::BadRequest);
+    }
+    let err = agent.usage(0, 0).await.unwrap_err();
+    assert_eq!(code(err), ErrorCode::Forbidden);
     let active = wait_codespace(&laptop, &created.id, |c| c.active == Some(true)).await;
     assert_eq!(active.metrics, Some(metrics));
     assert_eq!(active.stop_at, None);
@@ -1482,6 +1513,10 @@ async fn codespaces_stop_when_idle_resume_and_expire() {
             .any(|c| c.id == created.id)
     );
     assert!(!archive_dir.exists());
+    let usage = laptop.usage(0, 0).await.unwrap();
+    assert_eq!(usage.len(), 1, "{usage:?}");
+    assert_eq!(usage[0].provider, "openai");
+    assert_eq!(usage[0].totals, record.totals);
 
     let audit = laptop.audit(Some(50), None).await.unwrap();
     let actions: Vec<&str> = audit.entries.iter().map(|e| e.action.as_str()).collect();

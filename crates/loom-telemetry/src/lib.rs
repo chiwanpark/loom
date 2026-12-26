@@ -38,6 +38,7 @@ use opentelemetry_sdk::logs::{
 use opentelemetry_sdk::metrics::exporter::PushMetricExporter;
 use opentelemetry_sdk::metrics::{PeriodicReader, SdkMeterProvider};
 
+pub use pricing::Pricing;
 pub use recorder::REDACTED;
 
 use recorder::{Counters, Recorder};

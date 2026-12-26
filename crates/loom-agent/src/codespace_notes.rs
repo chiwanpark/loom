@@ -11,6 +11,8 @@ use loom_client::oracle_proto::{SharedNotes as OracleText, WORKSPACES_ROOT};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
+use crate::codespace_usage::{LAST_SEND, UsageLog};
+
 pub const NOTES_BASE_FILE: &str = "notes_base.json";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -222,10 +224,12 @@ impl SharedNotes for OracleNotes {
     }
 }
 
-pub async fn save_for_oracle(agent: Agent, client: OracleClient) {
+pub async fn save_for_oracle(agent: Agent, client: OracleClient, usage: Arc<UsageLog>) {
+    usage.send(&client, LAST_SEND).await;
     if let Err(err) = agent.save_shared_notes().await {
         tracing::warn!(error = %err, "cannot save the notes for the oracle");
     }
+    usage.send(&client, LAST_SEND).await;
     if let Err(err) = client.codespace_notes_done().await {
         tracing::warn!(error = %err, "cannot tell the oracle that the notes are saved");
     }

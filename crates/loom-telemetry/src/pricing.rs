@@ -151,16 +151,16 @@ fn apply(cost: &ModelCost, usage: &Usage) -> f64 {
     .sum()
 }
 
-pub(crate) struct Pricing {
+pub struct Pricing {
     configured: BTreeMap<String, ModelCost>,
 }
 
 impl Pricing {
-    pub(crate) fn new(configured: BTreeMap<String, ModelCost>) -> Self {
+    pub fn new(configured: BTreeMap<String, ModelCost>) -> Self {
         Self { configured }
     }
 
-    pub(crate) fn cost(&self, model: &str, usage: &Usage) -> Option<f64> {
+    pub fn cost(&self, model: &str, usage: &Usage) -> Option<f64> {
         if let Some(cost) = self.configured.get(model) {
             return Some(apply(cost, usage));
         }

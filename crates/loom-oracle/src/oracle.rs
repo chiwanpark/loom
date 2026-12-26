@@ -35,6 +35,7 @@ mod notes;
 mod presets;
 mod skills;
 mod update;
+mod usage;
 mod volumes;
 
 pub use browsers::web_link;

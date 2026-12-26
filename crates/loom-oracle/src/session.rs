@@ -483,6 +483,10 @@ impl Session {
                 self.oracle.codespace_activity(me, active, metrics)?;
                 ok(Empty {})
             }
+            Command::ReportUsage { records } => {
+                self.oracle.report_usage(me, &records)?;
+                ok(Empty {})
+            }
             Command::ListArchivedSessions => ok(ArchivedSessions {
                 sessions: self.oracle.archived_sessions(me)?,
             }),
@@ -693,6 +697,7 @@ impl Session {
             Command::ListVolumes => ok(Volumes {
                 volumes: oracle.volumes()?,
             }),
+            Command::ListUsage { since, offset_secs } => ok(oracle.usage(since, offset_secs)?),
             Command::GetOracleConfig => ok(oracle.config_file()?),
             Command::SetOracleConfig { text, base } => {
                 ok(oracle.write_config_file(&text, base.as_deref(), me)?)

@@ -4,6 +4,7 @@ pub mod codespace_git;
 pub mod codespace_notes;
 pub mod codespace_repos;
 pub mod codespace_setup;
+pub mod codespace_usage;
 pub mod logging;
 pub mod managed;
 pub mod push;
