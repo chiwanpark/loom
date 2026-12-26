@@ -46,7 +46,10 @@ const BUILT_IN: &[Entry] = &[
         &["claude-fable-5", "claude-mythos-5"],
         price(10.0, 50.0, 12.5, 1.0),
     ),
-    entry(&["claude-opus-5-5"], price(4.0, 20.0, 5.0, 0.2)),
+    entry(
+        &["claude-opus-5-6", "claude-opus-5-5"],
+        price(4.0, 20.0, 5.0, 0.2),
+    ),
     entry(
         &[
             "claude-opus-5",
@@ -61,7 +64,10 @@ const BUILT_IN: &[Entry] = &[
         &["claude-opus-4-1", "claude-opus-4"],
         price(15.0, 75.0, 18.75, 1.5),
     ),
-    entry(&["claude-sonnet-5-5"], price(2.0, 10.0, 2.5, 0.1)),
+    entry(
+        &["claude-sonnet-5-6", "claude-sonnet-5-5"],
+        price(2.0, 10.0, 2.5, 0.1),
+    ),
     entry(&["claude-sonnet-5"], price(2.0, 10.0, 2.5, 0.2)),
     entry(
         &[
@@ -96,11 +102,37 @@ fn canonical(model: &str) -> String {
     }
 }
 
+fn family_and_version(model: &str) -> Option<(&str, Vec<u32>)> {
+    let parts = model.strip_prefix("claude-")?.split(['-', '.']);
+    let (numbers, names): (Vec<&str>, Vec<&str>) =
+        parts.partition(|part| part.parse::<u32>().is_ok());
+    let version = numbers.iter().filter_map(|n| n.parse().ok()).collect();
+    Some((*names.first()?, version))
+}
+
+fn closest(model: &str) -> Option<&'static Entry> {
+    let (family, wanted) = family_and_version(model)?;
+    let known: Vec<_> = BUILT_IN
+        .iter()
+        .flat_map(|entry| entry.models.iter().map(move |name| (entry, name)))
+        .filter_map(|(entry, name)| {
+            let (known_family, version) = family_and_version(name)?;
+            (known_family == family).then_some((entry, version))
+        })
+        .collect();
+    let older = known.iter().filter(|(_, version)| *version <= wanted);
+    older
+        .max_by(|a, b| a.1.cmp(&b.1))
+        .or_else(|| known.iter().min_by(|a, b| a.1.cmp(&b.1)))
+        .map(|(entry, _)| *entry)
+}
+
 fn built_in(model: &str, usage: &Usage) -> Option<&'static ModelCost> {
     let model = canonical(model);
     let entry = BUILT_IN
         .iter()
-        .find(|entry| entry.models.contains(&model.as_str()))?;
+        .find(|entry| entry.models.contains(&model.as_str()))
+        .or_else(|| closest(&model))?;
     Some(match &entry.long_prompt {
         Some(long) if usage.prompt_tokens() > long.above => &long.cost,
         _ => &entry.cost,
@@ -172,6 +204,14 @@ mod tests {
             pricing.cost("anthropic/claude-sonnet-4-6", &usage(2_000, 500, 0, 10_000)),
             0.006 + 0.0075 + 0.003,
         );
+        close(
+            pricing.cost("anthropic/claude-opus-5-6", &one_each),
+            4.0 + 20.0 + 5.0 + 0.2,
+        );
+        close(
+            pricing.cost("anthropic/claude-sonnet-5-6", &one_each),
+            2.0 + 10.0 + 2.5 + 0.1,
+        );
     }
 
     #[test]
@@ -191,8 +231,33 @@ mod tests {
             75.0,
         );
         close(pricing.cost("anthropic/claude-opus-4-6[1m]", &output), 25.0);
-        assert_eq!(pricing.cost("anthropic/claude-opus-4-9", &output), None);
+    }
+
+    #[test]
+    fn unknown_models_cost_as_much_as_the_closest_one_of_their_family() {
+        let pricing = Pricing::new(BTreeMap::new());
+        let output = usage(0, 1_000_000, 0, 0);
+        for (model, price) in [
+            ("claude-opus-5-7", 20.0),
+            ("claude-opus-6", 20.0),
+            ("claude-opus-6-20270301", 20.0),
+            ("claude-opus-5-1", 25.0),
+            ("claude-opus-4-9", 25.0),
+            ("claude-3-opus-20240229", 75.0),
+            ("claude-sonnet-5-7", 10.0),
+            ("claude-sonnet-4-7", 15.0),
+            ("claude-3-haiku-20240307", 4.0),
+            ("claude-fable-6", 40.0),
+        ] {
+            close(pricing.cost(&format!("anthropic/{model}"), &output), price);
+        }
+        close(
+            pricing.cost("anthropic/claude-haiku-6", &usage(100_001, 0, 0, 0)),
+            0.0500005,
+        );
         assert_eq!(pricing.cost("anthropic/claude-x", &output), None);
+        assert_eq!(pricing.cost("anthropic/other-opus-5", &output), None);
+        assert_eq!(pricing.cost("copilot/claude-opus-5-7", &output), None);
     }
 
     #[test]

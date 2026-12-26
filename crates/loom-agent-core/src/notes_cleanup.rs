@@ -7,6 +7,8 @@ use loom_tools::patch::{Hunk, parse_hunks};
 
 use crate::compaction;
 use crate::notes::{AgentNotes, NOTES_EDIT_TOOL, NOTES_WRITE_TOOL};
+use crate::observer::RequestSource;
+use crate::request_meter::{RequestMeter, RequestReporter, collect_metered};
 use crate::runtime::RuntimeCell;
 
 pub(crate) const NO_CHANGES: &str = "NO CHANGES";
@@ -256,6 +258,7 @@ pub(crate) async fn pass(
     model: &ModelRef,
     cleanup: Option<&CleanupInput>,
     merge: Option<Merge<'_>>,
+    reporter: &RequestReporter,
 ) -> Result<bool, String> {
     let runtime = runtime.current();
     let provider = runtime
@@ -267,24 +270,35 @@ pub(crate) async fn pass(
         .models
         .capabilities(provider.as_ref(), &model.model)
         .await;
-    let answer = async {
-        let stream = provider.stream(request).await?;
-        loom_llm::collect(stream).await
-    }
-    .await
-    .map_err(|err| err.to_string())?
-    .text();
+    let mut meter = RequestMeter::new(model, RequestSource::Notes, &request.trace);
+    let result = collect_metered(provider.as_ref(), request, &mut meter).await;
+    reporter.report(&meter.finished(&result));
+    let answer = result.map_err(|err| err.to_string())?.text();
     match parse(&answer).map_err(|err| err.to_string())? {
         None => Ok(false),
         Some(hunks) => notes.apply(&hunks).map_err(|err| err.to_string()),
     }
 }
 
-pub(crate) async fn run(notes: Arc<AgentNotes>, runtime: RuntimeCell, input: CleanupInput) {
+pub(crate) async fn run(
+    notes: Arc<AgentNotes>,
+    runtime: RuntimeCell,
+    input: CleanupInput,
+    reporter: RequestReporter,
+) {
     if notes.text().trim().is_empty() {
         return;
     }
-    match pass(&notes, &runtime, &input.model, Some(&input), None).await {
+    match pass(
+        &notes,
+        &runtime,
+        &input.model,
+        Some(&input),
+        None,
+        &reporter,
+    )
+    .await
+    {
         Ok(changed) => tracing::info!(changed, "cleaned up the notes"),
         Err(err) => tracing::warn!(error = %err, "cannot clean up the notes"),
     }

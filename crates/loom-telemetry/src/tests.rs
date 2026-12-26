@@ -1,7 +1,10 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use loom_agent_core::{Refusal, RequestReport, RequestSource, RequestStatus, TraceData};
+use loom_agent_core::{
+    CompactionReport, CompactionTrigger, Refusal, RequestReport, RequestSource, RequestStatus,
+    TraceData,
+};
 use loom_proto::{
     ContentPart, Decision, SessionEvent, SessionId, SessionState, ToolCall, ToolResult,
     ToolResultDetails, TurnOutcome, Usage,
@@ -211,7 +214,11 @@ fn report(
 /// command allowed by the policy, a write the policy denies, a read the user
 /// denies, and a failed request.
 fn turn(observer: &dyn SessionObserver) {
-    let s = SessionId("s1".into());
+    turn_of(observer, "s1", "anthropic/claude-x");
+}
+
+fn turn_of(observer: &dyn SessionObserver, session: &str, model: &str) {
+    let s = SessionId(session.into());
     let events = vec![
         SessionEvent::UserMessage {
             content: vec![ContentPart::text("fix the bug")],
@@ -221,7 +228,7 @@ fn turn(observer: &dyn SessionObserver) {
         SessionEvent::AssistantMessage {
             text: "Let me fix it".into(),
             reasoning: None,
-            model: "anthropic/claude-x".into(),
+            model: model.into(),
         },
         SessionEvent::Usage {
             usage: Usage {
@@ -290,13 +297,14 @@ fn turn(observer: &dyn SessionObserver) {
         },
         state(SessionState::Idle),
     ];
+    observer.model_selected(&s, model);
     observer.session_created(&s);
     for event in events {
         observer.event(&s, &event);
         match &event {
             SessionEvent::Usage { usage } => {
                 let mut report = report(
-                    "anthropic/claude-x",
+                    model,
                     RequestSource::Main,
                     RequestStatus::Completed,
                     *usage,
@@ -313,7 +321,7 @@ fn turn(observer: &dyn SessionObserver) {
             }
             SessionEvent::Error { message } => {
                 let mut report = report(
-                    "anthropic/claude-x",
+                    model,
                     RequestSource::Main,
                     RequestStatus::Failed {
                         error: message.clone(),
@@ -332,6 +340,63 @@ fn turn(observer: &dyn SessionObserver) {
             _ => {}
         }
     }
+}
+
+#[test]
+fn exports_only_the_usage_of_claude_models() {
+    let out = run(enabled(), |observer| {
+        let compaction = |session: &str, model: &str| {
+            observer.compaction(
+                &SessionId(session.into()),
+                &CompactionReport {
+                    model: model.into(),
+                    trigger: CompactionTrigger::Auto,
+                    duration: Duration::from_millis(10),
+                    pre_tokens: 100,
+                    post_tokens: Ok(10),
+                },
+            );
+        };
+        turn_of(observer, "gpt", "openai/gpt-5");
+        compaction("gpt", "openai/gpt-5");
+        turn_of(observer, "mixed", "claude-proxy/gpt-5");
+        turn_of(observer, "mixed", "github-copilot/claude-x");
+        compaction("mixed", "github-copilot/claude-x");
+        observer.request(
+            &SessionId("mixed".into()),
+            &report(
+                "openai/gpt-5",
+                RequestSource::Notes,
+                RequestStatus::Completed,
+                Usage::default(),
+                Some(1),
+            ),
+        );
+    });
+    let claude = run(enabled(), turn);
+    let mut expected = claude.names();
+    expected.push("loom.compaction");
+    assert_eq!(out.names(), expected);
+    for attributes in out
+        .events
+        .iter()
+        .map(|(_, attributes)| attributes)
+        .chain(out.points.iter().map(|(_, attributes, _)| attributes))
+    {
+        assert_eq!(attributes["session.id"], "mixed");
+        assert!(attributes.get("model").is_none_or(|m| m == "claude-x"));
+    }
+    for name in [
+        "loom.session.count",
+        "loom.token.usage",
+        "loom.lines_of_code.count",
+        "loom.commit.count",
+        "loom.pull_request.count",
+        "loom.code_edit_tool.decision",
+    ] {
+        assert_eq!(out.value(name, &[]), claude.value(name, &[]), "{name}");
+    }
+    assert!(out.value("loom.active_time.total", &[]) > 0.0);
 }
 
 #[test]
@@ -531,13 +596,14 @@ fn prompt_ids_link_the_events_of_a_prompt() {
     let response = || SessionEvent::AssistantMessage {
         text: "ok".into(),
         reasoning: None,
-        model: "openai/gpt-5".into(),
+        model: "anthropic/claude-x".into(),
     };
     let done = || SessionEvent::TurnFinished {
         outcome: TurnOutcome::Completed,
     };
     let out = run(enabled(), |observer| {
         let s = SessionId("s1".into());
+        observer.model_selected(&s, "anthropic/claude-x");
         observer.session_created(&s);
         for event in [
             message("first"),
@@ -587,6 +653,7 @@ fn reports_requests_that_end_early_and_compactions() {
     };
     let out = run(enabled(), |observer| {
         let s = SessionId("s1".into());
+        observer.model_selected(&s, sonnet);
         observer.event(
             &s,
             &SessionEvent::UserMessage {
@@ -606,8 +673,15 @@ fn reports_requests_that_end_early_and_compactions() {
             report(sonnet, main, failed(), partial, Some(100)),
             report(sonnet, main, failed(), Usage::default(), None),
             report(
-                "openai/gpt-5",
+                "github-copilot/claude-sonnet-4-6",
                 RequestSource::Compact,
+                RequestStatus::Completed,
+                partial,
+                Some(300),
+            ),
+            report(
+                sonnet,
+                RequestSource::Notes,
                 RequestStatus::Completed,
                 partial,
                 Some(300),
@@ -625,6 +699,7 @@ fn reports_requests_that_end_early_and_compactions() {
             "loom.api_request",
             "loom.api_error",
             "loom.api_error",
+            "loom.api_request",
             "loom.api_request",
         ]
     );
@@ -651,12 +726,14 @@ fn reports_requests_that_end_early_and_compactions() {
     assert_eq!(compaction["query_source"], "compact");
     assert_eq!(compaction["ttft_ms"], "300");
     assert_eq!(compaction["cache_creation_5m_tokens"], "0");
+    assert_eq!(request(4)["query_source"], "notes");
+    assert!(request(4).contains_key("cost_usd"));
     assert_eq!(
         out.value(
             "loom.token.usage",
             &[("type", "input"), ("query_source", "auxiliary")]
         ),
-        1_000.0
+        2_000.0
     );
     assert_eq!(
         out.value(
@@ -668,10 +745,62 @@ fn reports_requests_that_end_early_and_compactions() {
 }
 
 #[test]
+fn reports_compactions_as_claude_code_does() {
+    let out = run(enabled(), |observer| {
+        let s = SessionId("s1".into());
+        observer.model_selected(&s, "anthropic/claude-x");
+        observer.session_created(&s);
+        observer.event(
+            &s,
+            &SessionEvent::UserMessage {
+                content: vec![ContentPart::text("go")],
+            },
+        );
+        for (trigger, post_tokens) in [
+            (CompactionTrigger::Auto, Ok(1_500)),
+            (CompactionTrigger::Manual, Err("overloaded".to_owned())),
+        ] {
+            observer.compaction(
+                &s,
+                &CompactionReport {
+                    model: "anthropic/claude-x".into(),
+                    trigger,
+                    duration: Duration::from_millis(2_500),
+                    pre_tokens: 180_000,
+                    post_tokens,
+                },
+            );
+        }
+    });
+    assert_eq!(
+        out.names(),
+        ["loom.user_prompt", "loom.compaction", "loom.compaction"]
+    );
+    let completed = out.event("loom.compaction", 0);
+    assert_eq!(completed["event.name"], "compaction");
+    assert_eq!(completed["session.id"], "s1");
+    assert_eq!(
+        completed["prompt.id"],
+        out.event("loom.user_prompt", 0)["prompt.id"]
+    );
+    assert_eq!(completed["trigger"], "auto");
+    assert_eq!(completed["success"], "true");
+    assert_eq!(completed["duration_ms"], "2500");
+    assert_eq!(completed["pre_tokens"], "180000");
+    assert_eq!(completed["post_tokens"], "1500");
+    assert!(!completed.contains_key("error"));
+    let failed = out.event("loom.compaction", 1);
+    assert_eq!(failed["trigger"], "manual");
+    assert_eq!(failed["success"], "false");
+    assert_eq!(failed["error"], "overloaded");
+    assert!(!failed.contains_key("post_tokens"));
+}
+
+#[test]
 fn estimates_the_cost_of_priced_models() {
     let config = TelemetryConfig {
         model_costs: BTreeMap::from([(
-            "openai/gpt-5".to_owned(),
+            "github-copilot/claude-opus-4-6".to_owned(),
             loom_config::ModelCost {
                 input: 1.0,
                 output: 10.0,
@@ -684,7 +813,7 @@ fn estimates_the_cost_of_priced_models() {
     let out = run(config, |observer| {
         for (session, model) in [
             ("s1", "anthropic/claude-sonnet-4-6"),
-            ("s2", "openai/gpt-5"),
+            ("s2", "github-copilot/claude-opus-4-6"),
             ("s3", "anthropic/claude-x"),
         ] {
             let s = SessionId(session.into());
@@ -710,7 +839,7 @@ fn estimates_the_cost_of_priced_models() {
     });
     let cost = |model| out.value("loom.cost.usage", &[("model", model)]);
     assert!((cost("claude-sonnet-4-6") - 0.0165).abs() < 1e-9);
-    assert!((cost("gpt-5") - 0.008).abs() < 1e-9);
+    assert!((cost("claude-opus-4-6") - 0.008).abs() < 1e-9);
     assert_eq!(cost("claude-x"), 0.0);
     assert_eq!(
         out.value(

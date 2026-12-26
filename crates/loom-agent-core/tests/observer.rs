@@ -7,7 +7,8 @@ use common::{
     Harness, MODEL_REF, Script, ScriptedProvider, calls, collect_until, run_turn, test_config, text,
 };
 use loom_agent_core::{
-    Agent, AgentNotice, AgentOptions, RequestReport, RequestSource, RequestStatus, SessionObserver,
+    Agent, AgentNotice, AgentOptions, CompactionReport, CompactionTrigger, RequestReport,
+    RequestSource, RequestStatus, SessionObserver,
 };
 use loom_config::PolicyAction;
 use loom_proto::{SessionEvent, SessionId, SessionState};
@@ -17,7 +18,10 @@ use serde_json::json;
 struct Recorder {
     created: Mutex<Vec<SessionId>>,
     events: Mutex<Vec<(SessionId, SessionEvent)>>,
+    models: Mutex<Vec<(SessionId, String)>>,
     requests: Mutex<Vec<RequestReport>>,
+    request_sessions: Mutex<Vec<SessionId>>,
+    compactions: Mutex<Vec<CompactionReport>>,
     seen: Mutex<Vec<SessionId>>,
 }
 
@@ -33,8 +37,20 @@ impl SessionObserver for Recorder {
             .push((session.clone(), event.clone()));
     }
 
-    fn request(&self, _session: &SessionId, report: &RequestReport) {
+    fn model_selected(&self, session: &SessionId, model: &str) {
+        self.models
+            .lock()
+            .unwrap()
+            .push((session.clone(), model.to_owned()));
+    }
+
+    fn request(&self, session: &SessionId, report: &RequestReport) {
+        self.request_sessions.lock().unwrap().push(session.clone());
         self.requests.lock().unwrap().push(report.clone());
+    }
+
+    fn compaction(&self, _session: &SessionId, report: &CompactionReport) {
+        self.compactions.lock().unwrap().push(report.clone());
     }
 
     fn seen(&self, session: &SessionId) {
@@ -45,6 +61,16 @@ impl SessionObserver for Recorder {
 fn agent_with(h: &Harness, recorder: &Arc<Recorder>, scripts: Vec<common::Script>) -> Agent {
     let mut options =
         AgentOptions::new(&h.workspace, test_config(PolicyAction::Ask), h.dirs.clone());
+    options.providers.push(ScriptedProvider::new(scripts));
+    options.observer = Some(recorder.clone());
+    Agent::new(options).unwrap()
+}
+
+fn small_window_agent(h: &Harness, recorder: &Arc<Recorder>, scripts: Vec<Script>) -> Agent {
+    let mut config = test_config(PolicyAction::Allow);
+    config.context.window_tokens = Some(1000);
+    config.context.compaction_threshold = 0.5;
+    let mut options = AgentOptions::new(&h.workspace, config, h.dirs.clone());
     options.providers.push(ScriptedProvider::new(scripts));
     options.observer = Some(recorder.clone());
     Agent::new(options).unwrap()
@@ -108,6 +134,29 @@ async fn observers_hear_that_a_session_was_seen_in_any_state() {
     let agent = agent_with(&h, &reopened, Vec::new());
     agent.session(&id).unwrap().mark_seen();
     assert_eq!(*reopened.seen.lock().unwrap(), [id]);
+}
+
+#[tokio::test]
+async fn observers_hear_which_model_a_session_selects() {
+    let h = Harness::new(test_config(PolicyAction::Ask), Vec::new());
+    let recorder = Arc::new(Recorder::default());
+    let agent = agent_with(&h, &recorder, Vec::new());
+    let session = agent.create_session(None).unwrap();
+    session.set_model("scripted/other").unwrap();
+    let id = session.id().clone();
+    let other = (id.clone(), "scripted/other".to_owned());
+    assert_eq!(
+        *recorder.models.lock().unwrap(),
+        [(id, MODEL_REF.to_owned()), other.clone()]
+    );
+
+    agent.flush().await;
+    drop(session);
+    drop(agent);
+    let reopened = Arc::new(Recorder::default());
+    let _agent = agent_with(&h, &reopened, Vec::new());
+    assert_eq!(*reopened.models.lock().unwrap(), [other]);
+    assert!(reopened.created.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -200,6 +249,148 @@ async fn observers_get_a_report_of_each_model_request() {
         .collect();
     let expected: Vec<_> = (1..=6).map(|n| (format!("req_{n}"), 1)).collect();
     assert_eq!(ids, expected);
+}
+
+#[tokio::test]
+async fn observers_get_a_report_of_each_compaction() {
+    let h = Harness::new(test_config(PolicyAction::Allow), Vec::new());
+    let recorder = Arc::new(Recorder::default());
+    let mut first = text("first answer");
+    if let Script::Reply(message) = &mut first {
+        message.usage.input = 900;
+    }
+    let agent = small_window_agent(
+        &h,
+        &recorder,
+        vec![
+            first,
+            text("SUMMARY: hello"),
+            text("second answer"),
+            text("third answer"),
+            text(" "),
+            Script::Status(529),
+            Script::Hang,
+            text("SUMMARY: more"),
+        ],
+    );
+    let session = agent.create_session(None).unwrap();
+    let mut sub = session.subscribe(None);
+    run_turn(&session, &mut sub, &"hello ".repeat(200)).await;
+    run_turn(&session, &mut sub, "continue").await;
+    run_turn(&session, &mut sub, "more").await;
+    for interrupted in [false, false, true, false] {
+        session.compact(None).unwrap();
+        if interrupted {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert!(session.interrupt());
+        }
+        session.wait_idle().await;
+    }
+
+    let reports = recorder.compactions.lock().unwrap().clone();
+    let failure = |i: usize| reports[i].post_tokens.clone().unwrap_err();
+    assert_eq!(reports.len(), 5, "{reports:?}");
+    assert!(reports.iter().all(|r| r.model == MODEL_REF));
+    assert_eq!(reports[0].trigger, CompactionTrigger::Auto);
+    assert!(
+        reports[1..]
+            .iter()
+            .all(|r| r.trigger == CompactionTrigger::Manual)
+    );
+    assert_eq!(reports[0].pre_tokens, 903);
+    let post = reports[0].post_tokens.clone().unwrap();
+    assert!(post > 0 && post < 903, "{post}");
+    assert_eq!(failure(1), "the summary was empty");
+    assert_eq!(failure(2), "scripted API error (529): overloaded");
+    assert_eq!(failure(3), "the compaction was interrupted");
+    assert_eq!(reports[4].pre_tokens, 13);
+    assert!(reports[4].post_tokens.is_ok());
+    assert!(reports[3].duration >= Duration::from_millis(50));
+}
+
+#[tokio::test]
+async fn observers_get_a_report_when_old_tool_output_is_trimmed() {
+    let h = Harness::new(test_config(PolicyAction::Allow), Vec::new());
+    std::fs::write(h.workspace.join("big.txt"), "line\n".repeat(400)).unwrap();
+    let mut scripts: Vec<_> = (0..6)
+        .map(|i| calls(&[(&format!("c{i}"), "read", json!({"path": "big.txt"}))]))
+        .collect();
+    scripts.push(text("done"));
+    let recorder = Arc::new(Recorder::default());
+    let agent = small_window_agent(&h, &recorder, scripts);
+    let session = agent.create_session(None).unwrap();
+    let mut sub = session.subscribe(None);
+    run_turn(&session, &mut sub, "read it many times").await;
+
+    let reports = recorder.compactions.lock().unwrap().clone();
+    assert!(!reports.is_empty());
+    assert!(
+        reports.iter().all(|r| {
+            r.trigger == CompactionTrigger::Auto
+                && matches!(r.post_tokens, Ok(post) if post > 0 && post < r.pre_tokens)
+        }),
+        "{reports:?}"
+    );
+}
+
+#[tokio::test]
+async fn observers_get_a_report_of_each_notes_cleanup() {
+    let h = Harness::new(test_config(PolicyAction::Allow), Vec::new());
+    let recorder = Arc::new(Recorder::default());
+    let edit = |line: &str| {
+        calls(&[(
+            "e",
+            "notes_edit",
+            json!({"patch": format!("@@\n # A\n+- {line}\n")}),
+        )])
+    };
+    let mut options = AgentOptions::new(
+        &h.workspace,
+        test_config(PolicyAction::Allow),
+        h.dirs.clone(),
+    );
+    options.providers.push(ScriptedProvider::new(vec![
+        edit("one"),
+        text("ok"),
+        text("NO CHANGES"),
+        edit("two"),
+        text("ok"),
+        Script::Status(529),
+    ]));
+    options.observer = Some(recorder.clone());
+    let agent = Agent::new(options).unwrap();
+    agent.set_notes("# A\n".into()).unwrap();
+    for reports in [3, 6] {
+        let session = agent.create_session(None).unwrap();
+        run_turn(&session, &mut session.subscribe(None), "go").await;
+        agent.set_archived(session.id(), true).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while recorder.requests.lock().unwrap().len() < reports {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the cleanup was not reported");
+        assert_eq!(
+            recorder.request_sessions.lock().unwrap().last(),
+            Some(session.id())
+        );
+    }
+
+    let reports = recorder.requests.lock().unwrap().clone();
+    let (cleaned, failed) = (&reports[2], &reports[5]);
+    assert_eq!(cleaned.source, RequestSource::Notes);
+    assert_eq!(cleaned.status, RequestStatus::Completed);
+    assert_eq!(cleaned.model, MODEL_REF);
+    assert_eq!((cleaned.usage.input, cleaned.usage.output), (10, 3));
+    assert_eq!(failed.source, RequestSource::Notes);
+    assert!(matches!(
+        failed.status,
+        RequestStatus::Failed {
+            status_code: Some(529),
+            ..
+        }
+    ));
 }
 
 #[tokio::test]

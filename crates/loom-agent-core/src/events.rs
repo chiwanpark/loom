@@ -1,12 +1,13 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
+use loom_llm::ModelRef;
 use loom_proto::{
     ContextWindow, EventWindow, History, PendingMessage, SequencedEvent, SessionEvent, SessionId,
     SessionState, UsageSoFar,
 };
 
-use crate::observer::{RequestReport, SessionObserver};
+use crate::observer::{CompactionReport, RequestReport, SessionObserver};
 use crate::store::EventStore;
 use tokio::sync::broadcast;
 
@@ -148,9 +149,21 @@ impl EventHub {
         }
     }
 
+    pub(crate) fn model_selected(&self, model: &ModelRef) {
+        if let Some((session, observer)) = self.observer.get() {
+            observer.model_selected(session, &model.to_string());
+        }
+    }
+
     pub(crate) fn report_request(&self, report: &RequestReport) {
         if let Some((session, observer)) = self.observer.get() {
             observer.request(session, report);
+        }
+    }
+
+    pub(crate) fn report_compaction(&self, report: &CompactionReport) {
+        if let Some((session, observer)) = self.observer.get() {
+            observer.compaction(session, report);
         }
     }
 

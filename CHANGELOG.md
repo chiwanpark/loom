@@ -15,10 +15,14 @@ All notable changes to Loom are listed here, newest first. Versions follow [Sema
 - **Breaking: stricter durations in the configuration.** Durations no longer accept `M` for months, fractions of days or longer units, such as `1.5d`, and units that are repeated or not written from largest to smallest, such as `10m 1h`. A configuration file with such a duration does not load. Write `1month`, `36h`, and `1h 10m` instead.
 - **Long durations are shown in days.** For example, 90 days is `90d` instead of `2months 29days 2h 52m 48s`. Loom still reads the old form.
 - **Change the session settings in the desktop status bar.** Click the model, the reasoning effort, the policy action, or the comment guard in the status bar to change it, and click **Archived** to restore the session. The slash commands still work. See [Tabs of a codespace](doc/desktop.md#tabs-of-a-codespace).
+- **Telemetry only for Claude models.** The agent exports only the activity of Claude models, of any provider. It exports nothing for other models, such as GPT, also when `telemetry.model_costs` has their prices. A new session counts at its first prompt for a Claude model. See [Claude models only](doc/telemetry.md#claude-models-only).
 
 ### Fixes
 
 - **Arrow keys in the model picker of the desktop client.** The up and down arrow keys select a model, and Enter chooses it, as in the other pickers. Before, you could choose a model only with the mouse. The filter now also finds the display name and the account of a model.
+- **Cost of new Claude models in the telemetry.** The agent knows the prices of Claude Opus 5.6 and Sonnet 5.6, which had no cost before. An Anthropic model without a price gets the price of the closest model of its family. See [Cost](doc/telemetry.md#cost).
+- **Compactions in the telemetry.** Each compaction adds the `compaction` event of Claude Code, with its trigger, its result, and the tokens before and after it. See [Compaction](doc/telemetry.md#compaction).
+- **Requests for the notes in the telemetry.** The requests that clean up and merge the notes now add their tokens and cost, with `query_source: notes`.
 
 ## 0.21.0
 
