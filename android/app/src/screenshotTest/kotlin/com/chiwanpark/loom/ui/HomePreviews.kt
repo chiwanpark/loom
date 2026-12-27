@@ -179,6 +179,32 @@ fun SessionSwitcherLight() = PreviewTheme(dark = false) { SwitcherOverCodespace(
 @Composable
 fun SessionSwitcherDark() = PreviewTheme(dark = true) { SwitcherOverCodespace() }
 
+@Composable
+private fun ArchiveOverSwitcher(warning: String?) {
+    SwitcherOverCodespace()
+    ArchiveSessionDialog(warning, onArchive = {}, onDismiss = {})
+}
+
+@PreviewTest
+@Preview(name = "Archive dialog, light", widthDp = 392, heightDp = 860, showBackground = true)
+@Composable
+fun ArchiveDialogLight() = PreviewTheme(dark = false) {
+    ArchiveOverSwitcher("2 background jobs run in this session. Archiving the session stops them.")
+}
+
+@PreviewTest
+@Preview(
+    name = "Archive dialog, dark",
+    widthDp = 392,
+    heightDp = 860,
+    showBackground = true,
+    uiMode = Configuration.UI_MODE_NIGHT_YES,
+)
+@Composable
+fun ArchiveDialogDark() = PreviewTheme(dark = true) {
+    ArchiveOverSwitcher(null)
+}
+
 @PreviewTest
 @Preview(name = "Changes panel", widthDp = 392, heightDp = 240, showBackground = true)
 @Composable

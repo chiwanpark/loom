@@ -141,14 +141,6 @@ fun CodespaceScreen(app: LoomApplication, loom: Loom, link: AgentLink, session: 
         }
     }
 
-    fun requestArchive(id: String) {
-        if (link.runningJobs(id) > 0) {
-            archiving = id
-        } else {
-            archive(id)
-        }
-    }
-
     val ids = sessions.map { it.id }
     LaunchedEffect(selected, ids) {
         val shown = (selected as? CodespaceTab.Session)?.id
@@ -245,7 +237,7 @@ fun CodespaceScreen(app: LoomApplication, loom: Loom, link: AgentLink, session: 
                             onNewSessionIn = { newSessionIn(it) },
                             onChangeDirectory = { changingDirectory = true },
                             onResume = { resuming = true },
-                            onArchive = { requestArchive(selected.id) },
+                            onArchive = { archiving = selected.id },
                             onRename = { renaming = true },
                             onSystemPrompt = {
                                 app.navigator.push(Screen.SystemPrompt(link.host, link.instance, selected.id))
@@ -288,7 +280,7 @@ fun CodespaceScreen(app: LoomApplication, loom: Loom, link: AgentLink, session: 
             onSession = { show(CodespaceTab.Session(it)) },
             onTerminal = { show(CodespaceTab.Terminal(it)) },
             onNotes = { show(CodespaceTab.Notes) },
-            onArchive = { requestArchive(it) },
+            onArchive = { archiving = it },
             onNewSession = { newSession() },
             onNewTerminal = { show(CodespaceTab.Terminal(0)) },
             onResume = { resuming = true },
@@ -350,11 +342,9 @@ fun CodespaceScreen(app: LoomApplication, loom: Loom, link: AgentLink, session: 
         )
     }
     archiving?.let { id ->
-        ConfirmDialog(
-            title = "Archive the session?",
-            text = jobsWarning(link.runningJobs(id).toUInt(), JobsStop.ARCHIVE_SESSION).orEmpty(),
-            confirm = "Archive",
-            onConfirm = { archive(id) },
+        ArchiveSessionDialog(
+            warning = jobsWarning(link.runningJobs(id).toUInt(), JobsStop.ARCHIVE_SESSION),
+            onArchive = { archive(id) },
             onDismiss = { archiving = null },
         )
     }
