@@ -2,6 +2,12 @@
 
 All notable changes to Loom are listed here, newest first. Versions follow [Semantic Versioning](https://semver.org). While Loom is on 0.x, a minor version may include breaking changes.
 
+## Unreleased
+
+### Changes
+
+- **Confirmation before a session is archived.** The desktop client and the Android app always ask before they archive a session, also when you close its tab. Before, they asked only when the session had running jobs.
+
 ## 0.22.0
 
 ### New features

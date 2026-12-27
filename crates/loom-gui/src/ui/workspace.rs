@@ -2583,14 +2583,16 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let running = conn.read(cx).running_jobs(Some(&id));
-        let Some(warning) = loom_view_model::jobs::stop_warning(running, JobsStop::ArchiveSession)
-        else {
-            conn.update(cx, |conn, cx| conn.set_archived(id, true, cx));
-            return;
+        let warning = loom_view_model::jobs::stop_warning(running, JobsStop::ArchiveSession);
+        let effect = "The session closes on all clients. You can resume it later. \
+             An empty session is deleted instead.";
+        let description = match warning {
+            Some(warning) => format!("{warning} {effect}"),
+            None => effect.to_owned(),
         };
         dialogs::confirm(
             "Archive the session?",
-            warning,
+            description,
             "Archive",
             move |_, cx| {
                 let id = id.clone();
@@ -5763,7 +5765,22 @@ mod tests {
         ws.update_in(cx, |ws, window, cx| {
             ws.archive_session(conn.clone(), session.clone(), window, cx)
         });
+        cx.run_until_parked();
+        assert!(has_dialog(cx));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
         assert!(!has_dialog(cx));
+        assert!(conn.read_with(cx, |conn, _| {
+            conn.sessions.iter().any(|s| s.id == session && !s.archived)
+        }));
+        assert!(ws.read_with(cx, |ws, cx| ws.groups[0].find_chat(&session, cx).is_some()));
+
+        ws.update_in(cx, |ws, window, cx| {
+            ws.archive_session(conn.clone(), session.clone(), window, cx)
+        });
+        cx.run_until_parked();
+        assert!(has_dialog(cx));
+        cx.simulate_keystrokes("enter");
         wait_until(cx, |cx| {
             ws.read(cx).groups[0].find_chat(&session, cx).is_none()
         });
@@ -6052,6 +6069,9 @@ mod tests {
         ws.update_in(cx, |ws, window, cx| {
             ws.archive_session(conn, session, window, cx)
         });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
         assert!(!has_dialog(cx));
         wait_until(cx, |cx| ws.read(cx).groups[0].chats().next().is_none());
         assert_eq!(cx.update(|_, cx| notes_view(&ws, cx)), Some(view.clone()));
@@ -6451,6 +6471,8 @@ mod tests {
             ix
         });
         close(ix, cx);
+        assert!(has_dialog(cx));
+        cx.simulate_keystrokes("enter");
         wait_until(cx, |cx| {
             ws.read(cx).groups[0].find_chat(&first, cx).is_none()
         });
@@ -6466,7 +6488,14 @@ mod tests {
             .position(|kind| *kind == (PanelKind::Chat, true))
             .unwrap();
         ws.update_in(cx, |ws, window, cx| ws.activate_tab(pane, chat, window, cx));
-        cx.dispatch_action(CloseTab);
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-w");
+        cx.run_until_parked();
+        assert!(has_dialog(cx));
+        cx.simulate_keystrokes("ctrl-w");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("dialog-1").is_none(), "only one question");
+        cx.simulate_keystrokes("enter");
         wait_until(cx, |cx| ws.read(cx).groups[0].chats().next().is_none());
     }
 

@@ -332,6 +332,20 @@ fun RenameCodespaceDialog(codespace: Codespace, onRename: (String) -> Unit, onDi
 }
 
 @Composable
+fun ArchiveSessionDialog(warning: String?, onArchive: () -> Unit, onDismiss: () -> Unit) {
+    ConfirmDialog(
+        title = "Archive the session?",
+        text = listOfNotNull(
+            warning,
+            "The session closes on all clients. You can resume it later. An empty session is deleted instead.",
+        ).joinToString(" "),
+        confirm = "Archive",
+        onConfirm = onArchive,
+        onDismiss = onDismiss,
+    )
+}
+
+@Composable
 fun StopCodespaceDialog(warning: String? = null, onStop: () -> Unit, onDismiss: () -> Unit) {
     ConfirmDialog(
         title = "Stop codespace?",

@@ -182,6 +182,37 @@ fn new_session_dialog() {
     }
 }
 
+#[test]
+#[ignore = "renders with the GPU; run with --ignored to write target/screenshots"]
+fn archive_dialog() {
+    for (theme, mode) in [(Theme::Light, "light"), (Theme::Dark, "dark")] {
+        for (jobs, name) in [(0, "archive"), (2, "archive-jobs")] {
+            let mut shot = Shot::open(TestAgent::start(), theme);
+            let start = SessionStart {
+                title: Some("Fix the login form".into()),
+                ..SessionStart::default()
+            };
+            let conn = shot.connection.clone();
+            shot.in_workspace(move |ws, window, cx| ws.start_session(conn, start, window, cx));
+            shot.settle();
+            let workspace = shot.workspace.clone();
+            let session = shot.cx.update(|cx| {
+                let group = workspace.read(cx).active_group().unwrap();
+                group.session.clone().unwrap()
+            });
+            for _ in 0..jobs {
+                shot._agent.start_job(&session, "sleep 30");
+            }
+            shot.settle();
+            let conn = shot.connection.clone();
+            shot.in_workspace(move |ws, window, cx| {
+                ws.archive_session(conn, session, window, cx);
+            });
+            println!("{}", shot.save(&format!("{name}-{mode}")).display());
+        }
+    }
+}
+
 fn agent_with_worktree() -> TestAgent {
     let agent = TestAgent::start();
     let git = |directory: &str, args: &[&str]| {
