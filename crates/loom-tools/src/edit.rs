@@ -10,7 +10,7 @@ use similar::TextDiff;
 use crate::comments::{CommentGuard, FileText};
 use crate::error::{Result, ToolError};
 use crate::fsutil::{current_stamp, write_file};
-use crate::patch::{FilePatch, Hunk, apply_hunks, parse_patch};
+use crate::patch::{FilePatch, Hunk, apply_hunks, apply_hunks_to_changed_text, parse_patch};
 use crate::tool::{Risk, Tool, ToolContext, ToolDetails, ToolOutput, ToolSpec, parse_args};
 use crate::workspace::{FileAccess, FileStamp, Workspace};
 
@@ -50,6 +50,7 @@ struct Planned {
     /// The file the change writes: none for a deleted file.
     target: Option<PathBuf>,
     hunks: Vec<Hunk>,
+    changed_since_read: bool,
 }
 
 impl Planned {
@@ -135,6 +136,7 @@ fn plan(ctx: &ToolContext, file: FilePatch) -> Result<Planned> {
         source,
         target,
         hunks: file.hunks,
+        changed_since_read: false,
     })
 }
 
@@ -172,6 +174,12 @@ fn prepare(workspace: &Workspace, planned: Planned) -> Result<Prepared> {
     let label = display(&planned.target.clone().or(planned.source.clone()));
     let new_text = if planned.hunks.is_empty() {
         old_text.clone()
+    } else if planned.changed_since_read {
+        apply_hunks_to_changed_text(&old_text, &planned.hunks, &label).map_err(|err| {
+            ToolError::failed(format!(
+                "{err}\n{label} was modified since it was last read."
+            ))
+        })?
     } else {
         apply_hunks(&old_text, &planned.hunks, &label)?
     };
@@ -206,7 +214,9 @@ fn write_one(prepared: &Prepared, written: &mut Written) -> std::io::Result<()> 
     let planned = &prepared.planned;
     if let Some(target) = &planned.target {
         let (stamp, _) = write_file(target, &prepared.bytes)?;
-        written.record.push((target.clone(), stamp));
+        if !planned.changed_since_read {
+            written.record.push((target.clone(), stamp));
+        }
     }
     if matches!(planned.kind, Kind::Delete | Kind::Move)
         && let Some(source) = &planned.source
@@ -215,6 +225,23 @@ fn write_one(prepared: &Prepared, written: &mut Written) -> std::io::Result<()> 
         written.forget.push(source.clone());
     }
     Ok(())
+}
+
+fn changed_note(workspace: &Workspace, prepared: &[Prepared]) -> String {
+    let changed: Vec<String> = prepared
+        .iter()
+        .filter(|file| file.planned.changed_since_read)
+        .filter_map(|file| file.planned.target.as_deref())
+        .map(|path| format!("`{}`", workspace.display_path(path)))
+        .collect();
+    match changed.as_slice() {
+        [] => String::new(),
+        [one] => format!(" {one} had other changes since it was last read."),
+        many => format!(
+            " These files had other changes since they were last read: {}.",
+            many.join(", ")
+        ),
+    }
 }
 
 fn diff_text(old_name: &str, new_name: &str, old: &str, new: &str) -> String {
@@ -351,7 +378,7 @@ impl Tool for EditTool {
         let files = parse_patch(&args.patch)?;
         ctx.ensure_not_cancelled()?;
         let workspace = ctx.workspace.clone();
-        let planned = files
+        let mut planned = files
             .into_iter()
             .map(|file| plan(ctx, file))
             .collect::<Result<Vec<_>>>()?;
@@ -371,7 +398,7 @@ impl Tool for EditTool {
         }
         let _guard = ctx.lock_files(&paths, FileAccess::Write).await;
 
-        for planned in &planned {
+        for planned in &mut planned {
             if let Some(source) = &planned.source {
                 let display = workspace.display_path(source);
                 let stamp = current_stamp(source)
@@ -379,7 +406,11 @@ impl Tool for EditTool {
                 if stamp.is_none() {
                     return Err(ToolError::NotFound(PathBuf::from(display)));
                 }
-                ctx.files.ensure_fresh(source, stamp)?;
+                match ctx.files.ensure_fresh(source, stamp) {
+                    Ok(()) => {}
+                    Err(_) if planned.kind == Kind::Modify => planned.changed_since_read = true,
+                    Err(err) => return Err(err),
+                }
             }
             if let Some(target) = &planned.target
                 && planned.kind != Kind::Modify
@@ -434,7 +465,8 @@ impl Tool for EditTool {
                 .collect();
             let summaries: Vec<String> =
                 files.iter().map(|file| summary(&workspace, file)).collect();
-            Ok((files, summaries, written, warning))
+            let note = changed_note(&workspace, &prepared);
+            Ok((files, summaries, written, note, warning))
         })
         .await
         .map_err(|err| ToolError::failed(format!("edit task failed: {err}")))?;
@@ -447,7 +479,7 @@ impl Tool for EditTool {
                 ctx.files.forget(&path);
             }
         };
-        let (files, summaries, written, warning) = match outcome {
+        let (files, summaries, written, note, warning) = match outcome {
             Ok(done) => done,
             Err((err, written)) => {
                 record(written);
@@ -457,7 +489,7 @@ impl Tool for EditTool {
         record(written);
         Ok(ToolOutput {
             content: format!(
-                "Applied the patch: {}.{}",
+                "Applied the patch: {}.{note}{}",
                 summaries.join(", "),
                 warning.unwrap_or_default()
             ),
@@ -659,7 +691,7 @@ diff --git a/a.txt b/a.txt
     }
 
     #[tokio::test]
-    async fn rejects_stale_file() {
+    async fn edits_a_file_that_changed_since_it_was_read() {
         let (dir, ctx) = context();
         let path = dir.path().join("a.txt");
         std::fs::write(&path, "one\n").unwrap();
@@ -667,9 +699,67 @@ diff --git a/a.txt b/a.txt
             .call(&ctx, json!({"path": "a.txt"}))
             .await
             .unwrap();
-        std::fs::write(&path, "one\ntwo\n").unwrap();
-        let result = edit(&ctx, "--- a/a.txt\n+++ b/a.txt\n@@\n-one\n+1\n").await;
-        assert!(matches!(result, Err(ToolError::StaleFile { .. })));
+        std::fs::write(&path, "zero\none\n").unwrap();
+        let output = edit(&ctx, "--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-one\n+1\n")
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "zero\n1\n");
+        assert!(
+            output
+                .content
+                .ends_with("`a.txt` had other changes since it was last read."),
+            "{}",
+            output.content
+        );
+
+        let write = crate::write::WriteTool::default()
+            .call(&ctx, json!({"path": "a.txt", "content": "new\n"}))
+            .await;
+        assert!(matches!(write, Err(ToolError::StaleFile { .. })));
+        let delete = edit(&ctx, "--- a/a.txt\n+++ /dev/null\n").await;
+        assert!(matches!(delete, Err(ToolError::StaleFile { .. })));
+        let moved = edit(&ctx, "--- a/a.txt\n+++ b/b.txt\n@@\n-1\n+2\n").await;
+        assert!(matches!(moved, Err(ToolError::StaleFile { .. })));
+
+        ReadTool::default()
+            .call(&ctx, json!({"path": "a.txt"}))
+            .await
+            .unwrap();
+        let output = edit(&ctx, "--- a/a.txt\n+++ b/a.txt\n@@\n-1\n+2\n")
+            .await
+            .unwrap();
+        assert!(
+            !output.content.contains("other changes"),
+            "{}",
+            output.content
+        );
+    }
+
+    #[tokio::test]
+    async fn does_not_guess_a_place_in_a_changed_file() {
+        let (dir, ctx) = context();
+        let path = dir.path().join("a.py");
+        std::fs::write(&path, "x\n").unwrap();
+        ReadTool::default()
+            .call(&ctx, json!({"path": "a.py"}))
+            .await
+            .unwrap();
+        let text = "if a:\n    foo()\nif b:\n    foo()\n    bar()\n";
+        std::fs::write(&path, text).unwrap();
+        for (hunk, reason) in [
+            ("@@ -2 +2 @@\n-    foo()\n+    baz()\n", "matches 2 places"),
+            ("@@ -1,0 +2 @@\n+    baz()\n", "only a line number"),
+            ("@@ -5 +5 @@\n-  bar()\n+  baz()\n", "does not match"),
+        ] {
+            let patch = format!("--- a/a.py\n+++ b/a.py\n{hunk}");
+            let error = edit(&ctx, &patch).await.unwrap_err().to_string();
+            assert!(error.contains(reason), "{error}");
+            assert!(
+                error.contains("`a.py` was modified since it was last read"),
+                "{error}"
+            );
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
     }
 
     #[tokio::test]

@@ -7,6 +7,14 @@ All notable changes to Loom are listed here, newest first. Versions follow [Sema
 ### Changes
 
 - **Confirmation before a session is archived.** The desktop client and the Android app always ask before they archive a session, also when you close its tab. Before, they asked only when the session had running jobs.
+- **Edits of files that changed.** The `edit` tool changes a file that a formatter or a command modified after the model read it, when the lines of the patch match the file. It tells the model about the other changes. The model must still read the file again before it writes, moves, or deletes it.
+- **Fewer rejected patches.** The hunks of a patch can come in any order and can share unchanged lines. When a hunk does not match, the `edit` and `notes_edit` tools show the current lines of the closest place.
+- **Unmatched patterns in zsh.** If `tools.shell.program` is zsh, the `shell` tool passes a pattern without a match to the command, as bash does. Before, zsh did not run commands such as `grep -r text --include=*.rs` and `echo ====`.
+- **Unknown job IDs.** When the model uses the ID of a job that the session does not have, the `job_status` and `job_stop` tools list the jobs of the session.
+
+### Fixes
+
+- **Patches of many files with a wrong line count.** The `edit` tool no longer reads the header of the next file as a part of a hunk when the line count of the hunk is too high.
 
 ## 0.22.0
 

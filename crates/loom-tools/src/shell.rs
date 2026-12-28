@@ -32,6 +32,7 @@ const PTY_COLS: u16 = 120;
 const PTY_ROWS: u16 = 40;
 const EOF_CHAR: u8 = 0x04;
 const DRAIN_GRACE: Duration = Duration::from_millis(500);
+const ZSH_OPTIONS: [&str; 4] = ["-o", "no_nomatch", "-o", "no_equals"];
 
 #[derive(Debug, Clone)]
 pub struct ShellConfig {
@@ -91,7 +92,13 @@ impl ShellTool {
     }
 
     fn argv(&self, command: &str) -> (PathBuf, Vec<OsString>) {
-        (self.config.shell.clone(), vec!["-c".into(), command.into()])
+        let shell = self.config.shell.clone();
+        let mut args: Vec<OsString> = Vec::new();
+        if shell.file_name().is_some_and(|name| name == "zsh") {
+            args.extend(ZSH_OPTIONS.map(Into::into));
+        }
+        args.extend(["-c".into(), command.into()]);
+        (shell, args)
     }
 }
 
@@ -895,6 +902,45 @@ mod tests {
             dir.path().canonicalize().unwrap().to_str().unwrap()
         );
         assert!(!output.is_error);
+    }
+
+    #[test]
+    fn only_zsh_gets_the_zsh_options() {
+        let args = |shell: &str| {
+            ShellTool::new(ShellConfig {
+                shell: shell.into(),
+                ..ShellConfig::default()
+            })
+            .argv("ls")
+            .1
+        };
+        assert_eq!(args("/bin/bash"), ["-c", "ls"]);
+        assert_eq!(
+            args("/usr/bin/zsh"),
+            ["-o", "no_nomatch", "-o", "no_equals", "-c", "ls"]
+        );
+    }
+
+    #[tokio::test]
+    async fn zsh_runs_commands_with_unmatched_globs_and_equal_signs() {
+        let zsh = Path::new("/bin/zsh");
+        if !zsh.exists() {
+            return;
+        }
+        let (dir, ctx) = context();
+        std::fs::write(dir.path().join("a.rs"), "hello\n").unwrap();
+        for pty in [false, true] {
+            let tool = ShellTool::new(ShellConfig {
+                shell: zsh.to_path_buf(),
+                spill_dir: dir.path().to_path_buf(),
+                pty,
+                ..ShellConfig::default()
+            });
+            let command = "echo ====; grep -r hello . --include=*.rs; echo *.rs";
+            let output = tool.call(&ctx, json!({"command": command})).await.unwrap();
+            assert!(!output.is_error, "pty {pty}: {}", output.content);
+            assert_eq!(output.content, "====\n./a.rs:hello\na.rs\n", "pty {pty}");
+        }
     }
 
     fn with_env(ctx: ToolContext) -> ToolContext {

@@ -34,6 +34,8 @@ const STOP_GRACE: Duration = Duration::from_secs(3);
 const DRAIN_GRACE: Duration = Duration::from_millis(500);
 const READ_BUFFER_BYTES: usize = 8192;
 const DEFAULT_STATUS_LINES: usize = 50;
+const MAX_LISTED_JOBS: usize = 10;
+const MAX_LISTED_COMMAND: usize = 100;
 pub const NOTICE_LIMITS: Limits = Limits {
     max_lines: 20,
     max_bytes: 4096,
@@ -1037,6 +1039,36 @@ fn scope(ctx: &ToolContext) -> Result<&JobScope> {
         .ok_or_else(|| ToolError::failed("background jobs are not available here"))
 }
 
+fn job_line(job: &JobInfo, command: &str) -> String {
+    format!("Job {}: {}: {command}", job.id, describe_state(job))
+}
+
+fn own_job(scope: &JobScope, id: JobId) -> Result<JobInfo> {
+    scope
+        .jobs
+        .get(id)
+        .filter(|info| info.session == scope.session)
+        .ok_or_else(|| unknown_job(scope, id))
+}
+
+fn unknown_job(scope: &JobScope, id: JobId) -> ToolError {
+    let jobs = scope.jobs.list(Some(&scope.session));
+    if jobs.is_empty() {
+        return ToolError::failed(format!("this session has no job {id}, and no other jobs"));
+    }
+    let lines: Vec<String> = jobs[jobs.len().saturating_sub(MAX_LISTED_JOBS)..]
+        .iter()
+        .map(|job| {
+            let command: String = job.command.chars().take(MAX_LISTED_COMMAND).collect();
+            job_line(job, command.lines().next().unwrap_or_default())
+        })
+        .collect();
+    ToolError::failed(format!(
+        "this session has no job {id}. Its latest jobs are:\n{}",
+        lines.join("\n")
+    ))
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct JobStatusTool;
 
@@ -1094,7 +1126,7 @@ impl Tool for JobStatusTool {
                 "This session has no background jobs.".to_string()
             } else {
                 jobs.iter()
-                    .map(|job| format!("Job {}: {}: {}", job.id, describe_state(job), job.command))
+                    .map(|job| job_line(job, &job.command))
                     .collect::<Vec<_>>()
                     .join("\n")
             };
@@ -1105,9 +1137,7 @@ impl Tool for JobStatusTool {
                 images: Vec::new(),
             });
         };
-        let missing = || ToolError::failed(format!("this session has no job {id}"));
-        let mine = |info: &JobInfo| info.session == scope.session;
-        scope.jobs.get(id).filter(mine).ok_or_else(missing)?;
+        own_job(scope, id)?;
         if let Some(seconds) = args.wait
             && let Some(stopped) = wait_for(ctx, scope, id, Duration::from_secs(seconds)).await?
         {
@@ -1118,7 +1148,7 @@ impl Tool for JobStatusTool {
                 images: Vec::new(),
             });
         }
-        let info = scope.jobs.get(id).filter(mine).ok_or_else(missing)?;
+        let info = own_job(scope, id)?;
         if !info.is_running() {
             scope.jobs.claim(id);
         }
@@ -1179,7 +1209,7 @@ async fn wait_for(
     let done = scope
         .jobs
         .ended_signal(id)
-        .ok_or_else(|| ToolError::failed(format!("this session has no job {id}")))?;
+        .ok_or_else(|| unknown_job(scope, id))?;
     let mut changes = scope.jobs.subscribe();
     let mut steering = scope.steering.clone();
     let deadline = tokio::time::sleep(limit);
@@ -1251,6 +1281,7 @@ impl Tool for JobStopTool {
     async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolOutput> {
         let args: StopArgs = crate::tool::parse_args(args)?;
         let scope = scope(ctx)?;
+        own_job(scope, args.id)?;
         scope.jobs.stop(args.id, Some(&scope.session))?;
         let wait = STOP_GRACE + Duration::from_secs(2);
         let info = tokio::select! {
@@ -1627,6 +1658,37 @@ mod tests {
             output.content
         );
         jobs.stop(long.id, None).unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_unknown_job_id_lists_the_jobs_of_the_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let jobs = Jobs::temporary().unwrap();
+        let ctx = jobs_context(dir.path(), &jobs);
+        let other = jobs.start(spawn(dir.path(), "b", "echo other")).unwrap();
+        let error = JobStatusTool
+            .call(&ctx, json!({"id": other.id}))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.ends_with("and no other jobs"), "{error}");
+
+        let mine = jobs.start(spawn(dir.path(), "a", "sleep 30")).unwrap();
+        for error in [
+            JobStatusTool.call(&ctx, json!({"id": other.id})).await,
+            JobStopTool.call(&ctx, json!({"id": 99})).await,
+        ] {
+            let error = error.unwrap_err().to_string();
+            assert!(
+                error.contains(&format!("Job {}: running", mine.id)),
+                "{error}"
+            );
+            assert!(
+                error.contains("sleep 30") && !error.contains("other"),
+                "{error}"
+            );
+        }
+        jobs.stop(mine.id, None).unwrap();
     }
 
     #[tokio::test]
