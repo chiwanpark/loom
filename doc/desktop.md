@@ -280,7 +280,7 @@ Markdown files (`.md`, `.markdown`, `.mdown`, `.mkd`, `.mkdn`, and `.mdwn`) open
 
 A code block with the language `mermaid` shows as a diagram, in Markdown files and in answers. The client draws it on your machine, in the colors of the theme. The copy button copies the source of the diagram. Scroll sideways to see all of a wide diagram.
 
-If the client cannot draw a diagram, it shows the source and the reason below it. Formulas (`$$…$$`) are not supported, and links in a diagram do nothing. The Android app shows the source.
+If the client cannot draw a diagram, it shows the source and the reason below it. Formulas (`$$…$$`) are not supported, and links in a diagram do nothing. The Android app shows the diagrams in answers in the same way, with the text in the system font.
 
 ### Download files
 

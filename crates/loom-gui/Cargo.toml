@@ -22,6 +22,7 @@ hayro = "0.10.0"
 image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "tiff", "webp"] }
 loom-client = { path = "../loom-client" }
 loom-config = { path = "../loom-config" }
+loom-mermaid = { path = "../loom-mermaid" }
 loom-update = { path = "../loom-update" }
 loom-version = { path = "../loom-version" }
 loom-view-model = { path = "../loom-view-model" }
@@ -35,7 +36,6 @@ tokio = { version = "1.54.1", features = ["macros", "rt", "rt-multi-thread", "sy
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 unicode-width = "0.2.3"
-merman = { version = "0.14.0", features = ["parity-svg"] }
 
 [lints]
 workspace = true

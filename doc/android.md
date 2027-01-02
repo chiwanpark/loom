@@ -144,7 +144,7 @@ The list shows the archived sessions of the codespace, and the sessions of the c
 
 In a session, you can do these steps:
 
-- Read the conversation.
+- Read the conversation. A `mermaid` code block in an answer shows as a diagram. See [Mermaid diagrams](desktop.md#mermaid-diagrams).
 - Open tool calls to see their arguments and output. See [Tool calls](#tool-calls).
 - Approve or deny tool calls. See [Approvals](#approvals).
 - Send messages, and queue or steer a running turn with them. See [Messages during a turn](sessions.md#messages-during-a-turn).

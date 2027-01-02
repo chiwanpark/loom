@@ -1,220 +1,69 @@
 use std::collections::HashMap;
-use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context as _, Result, anyhow};
+use anyhow::Result;
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, Global, Hsla, InteractiveElement, IntoElement,
-    ParentElement, RenderImage, SMOOTH_SVG_SCALE_FACTOR, SharedString, StatefulInteractiveElement,
-    Styled, SvgRenderer, SvgTextFont, Task, Window, div, img, px,
+    ParentElement, RenderImage, Rgba, SMOOTH_SVG_SCALE_FACTOR, SharedString,
+    StatefulInteractiveElement, Styled, SvgRenderer, SvgTextFont, Task, Window, div, img, px,
 };
 use gpui_component::clipboard::Clipboard;
 use gpui_component::text::markdown_ast::Node;
 use gpui_component::text::{MarkdownNode, MarkdownParseContext, MarkdownPlugin, TextView};
 use gpui_component::{ActiveTheme, Theme, h_flex, v_flex};
-use merman::svg::{
-    DeterministicTextMeasurer, MeasurementProfileId, RenderError as SvgError, RenderResourcePolicy,
-    SvgOutputProfile, SvgPipeline, TextMeasurementPolicy, TextMeasurementProfile,
-    TextMeasurementProfileIdentity, TextStyle,
-};
-use merman::theme::{Appearance, ThemeCompiler, ThemeSelection};
-use merman::{
-    MermaidEngine, OperationControl, RenderError, RenderRequest, Renderer,
-    SourcePresentationConfig, SvgEnvironment, SvgRequest,
-};
+use loom_mermaid::{Color, Font, LANGUAGE as NAME, Style};
 
 use crate::ui::messages::with_copy_buttons;
 
-const NAME: &str = "mermaid";
-const FALLBACK_FONTS: &[&str] = if cfg!(target_os = "macos") {
-    &["Helvetica"]
-} else if cfg!(target_os = "windows") {
-    &["Segoe UI"]
-} else {
-    &[
-        "IBM Plex Sans",
-        "Ubuntu",
-        "Adwaita Sans",
-        "Cantarell",
-        "Noto Sans",
-        "DejaVu Sans",
-    ]
-};
-const TIME_LIMIT: Duration = Duration::from_secs(5);
 const MAX_CACHED_BYTES: usize = 256 * 1024 * 1024;
 const MIN_IDLE: Duration = Duration::from_secs(30);
 const MIN_SCALE: f32 = 0.6;
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct Style {
-    dark: bool,
-    font: SharedString,
-    canvas: Hsla,
-    node: Hsla,
-    container: Hsla,
-    border: Hsla,
-    line: Hsla,
-    text: Hsla,
-    accent: Hsla,
-    warning: Hsla,
-    danger: Hsla,
-    series: [Hsla; 6],
-}
-
-impl Style {
-    fn new(theme: &Theme) -> Self {
-        let solid = |color: Hsla| theme.background.blend(color);
-        Self {
-            dark: theme.is_dark(),
-            font: theme.font_family.clone(),
-            canvas: theme.background,
-            node: solid(theme.secondary),
-            container: solid(theme.muted.opacity(0.5)),
-            border: solid(theme.border),
-            line: solid(theme.muted_foreground),
-            text: solid(theme.foreground),
-            accent: solid(theme.blue),
-            warning: solid(theme.warning),
-            danger: solid(theme.danger),
-            series: [
-                theme.blue,
-                theme.green,
-                theme.yellow,
-                theme.magenta,
-                theme.cyan,
-                theme.red,
-            ]
-            .map(solid),
-        }
-    }
-
-    fn selection(&self) -> Result<ThemeSelection> {
-        let appearance = if self.dark {
-            Appearance::Dark
-        } else {
-            Appearance::Light
-        };
-        let font = self.font.as_ref();
-        let fallbacks = FALLBACK_FONTS.iter().copied().chain(["sans-serif"]);
-        let fonts: Vec<&str> = [font]
-            .into_iter()
-            .chain(fallbacks.filter(|name| *name != font))
-            .collect();
-        let document = serde_json::json!({
-            "schema_version": 2,
-            "seed": {
-                "canvas": self.canvas,
-                "surface": self.node,
-                "ink": self.text,
-                "accent": self.accent,
-                "warn": self.warning,
-                "danger": self.danger,
-            },
-            "roles": {
-                "surface.node": self.node,
-                "surface.container": self.container,
-                "stroke.border": self.border,
-                "stroke.connector": self.line,
-                "text.primary": self.text,
-                "text.muted": self.line,
-                "text.title": self.text,
-            },
-            "typography": {
-                "sans": fonts,
-                "code_family": "sans",
-            },
-            "form": { "edge_label_bg": "canvas" },
-            "appearances": {
-                (appearance.as_str()): {
-                    "data": { "ink": self.series, "fill": self.series, "fill_ink": "auto" },
-                },
-            },
-        });
-        let theme = ThemeCompiler::new()
-            .with_auto_fix_contrast(true)
-            .compile(&serde_json::from_value(document)?, Some(appearance))?;
-        Ok(ThemeSelection::compiled(theme))
-    }
-}
-
-fn config(html_labels: bool) -> SourcePresentationConfig {
-    let mut locked = merman::default_site_config()
-        .as_value()
-        .get("secure")
-        .and_then(|keys| keys.as_array())
-        .cloned()
-        .unwrap_or_default();
-    locked.extend(["look", "layout", "htmlLabels"].map(serde_json::Value::from));
-    SourcePresentationConfig::from_value(serde_json::json!({
-        "secure": locked,
-        "look": "classic",
-        "htmlLabels": html_labels,
-        "flowchart": { "htmlLabels": html_labels },
-    }))
-}
-
-fn svg(code: &str, style: &Style, fonts: SvgRenderer) -> Result<String> {
-    let widths = Mutex::new(HashMap::new());
-    let measure = move |text: &str, style: &TextStyle| {
-        let family = style.font_family.as_deref().unwrap_or("sans-serif");
-        let weight = style.font_weight.as_deref().unwrap_or("normal");
-        let slant = style.font_style.as_deref().unwrap_or("normal");
-        let size = style.font_size as f32;
-        let key = (
-            text.to_string(),
-            format!("{family}/{weight}/{slant}"),
-            size.to_bits(),
-        );
-        let mut widths = widths.lock().unwrap_or_else(PoisonError::into_inner);
-        *widths.entry(key).or_insert_with(|| {
-            let font = SvgTextFont {
-                family,
-                size,
-                weight,
-                style: slant,
-            };
-            f64::from(fonts.measure_text_width(text, &font).unwrap_or_default())
-        })
+fn style(theme: &Theme) -> Style {
+    let solid = |color: Hsla| {
+        let Rgba { r, g, b, .. } = theme.background.blend(color).into();
+        let bytes = [r, g, b, 1.].map(|channel| (channel * 255.).round() as u8);
+        Color(u32::from_be_bytes(bytes))
     };
-    let profile = TextMeasurementProfile::new(
-        TextMeasurementProfileIdentity::new(MeasurementProfileId::new("loom.svg")?, "1")?,
-        DeterministicTextMeasurer::default().with_width_callback(measure),
-    );
-    let request = SvgRequest {
-        environment: SvgEnvironment::deterministic()
-            .with_text_measurement_policy(TextMeasurementPolicy::uniform(profile))
-            .with_resource_policy(RenderResourcePolicy::interactive()),
-        ..SvgRequest::default()
+    Style {
+        dark: theme.is_dark(),
+        font: theme.font_family.to_string(),
+        canvas: solid(theme.background),
+        node: solid(theme.secondary),
+        container: solid(theme.muted.opacity(0.5)),
+        border: solid(theme.border),
+        line: solid(theme.muted_foreground),
+        text: solid(theme.foreground),
+        accent: solid(theme.blue),
+        warning: solid(theme.warning),
+        danger: solid(theme.danger),
+        series: [
+            theme.blue,
+            theme.green,
+            theme.yellow,
+            theme.magenta,
+            theme.cyan,
+            theme.red,
+        ]
+        .map(solid),
     }
-    .with_native_theme(style.selection()?);
-    let control = OperationControl::new().with_deadline(TIME_LIMIT);
-    let render = |request, html_labels| {
-        Renderer::new()
-            .with_presentation_engine(MermaidEngine::new().with_site_config(config(html_labels)))
-            .render_svg_data(RenderRequest::svg(code, control.clone(), request))
-    };
-    let compact = request
-        .clone()
-        .with_output_profile(SvgOutputProfile::NativeCompact);
-    let svg = match render(compact, false) {
-        Err(RenderError::Svg(SvgError::UnsupportedSvgOutputProfile { .. })) => {
-            let request = request
-                .with_output_profile(SvgOutputProfile::MermaidV12Parity)
-                .with_pipeline(SvgPipeline::resvg_safe());
-            render(request, true)
-        }
-        svg => svg,
-    };
-    svg?.context("no diagram")
 }
 
 fn draw(code: &str, style: &Style, renderer: SvgRenderer) -> Result<Arc<RenderImage>> {
-    catch_unwind(AssertUnwindSafe(|| {
-        let svg = svg(code, style, renderer.clone())?;
+    let fonts = renderer.clone();
+    let text_width = move |text: &str, font: &Font<'_>| {
+        let font = SvgTextFont {
+            family: font.family,
+            size: font.size,
+            weight: font.weight,
+            style: font.style,
+        };
+        fonts.measure_text_width(text, &font).unwrap_or_default()
+    };
+    loom_mermaid::draw(code, style, text_width, |svg| {
         Ok(renderer.render_single_frame(svg.as_bytes(), 1.)?)
-    }))
-    .unwrap_or_else(|_| Err(anyhow!("the renderer failed")))
+    })
 }
 
 #[derive(Clone)]
@@ -260,7 +109,7 @@ impl Diagrams {
 
     fn get(&mut self, code: &SharedString, cx: &mut Context<Self>) -> Diagram {
         let now = cx.background_executor().now();
-        let key = (code.clone(), Style::new(cx.theme()));
+        let key = (code.clone(), style(cx.theme()));
         if let Some(entry) = self.entries.get_mut(&key) {
             entry.used = now;
             return entry.diagram.clone();
@@ -458,7 +307,7 @@ mod tests {
     #[gpui::test]
     fn common_diagrams_are_drawn(cx: &mut gpui::TestAppContext) {
         cx.update(gpui_component::init);
-        let (style, renderer) = cx.update(|cx| (Style::new(cx.theme()), cx.svg_renderer()));
+        let (style, renderer) = cx.update(|cx| (style(cx.theme()), cx.svg_renderer()));
         for code in [
             "flowchart TD\n  A[\"One<br/>Two\"] -->|yes| B{C?}",
             "flowchart TD\n  A[\"One <b>two</b> <i>x</i>\"] --> B[\"`**md** text`\"]",
@@ -496,19 +345,5 @@ mod tests {
             let image = draw(code, &style, renderer.clone());
             assert!(image.is_ok(), "{code}: {:#}", image.unwrap_err());
         }
-    }
-
-    #[gpui::test]
-    fn html_tags_in_labels_are_not_shown(cx: &mut gpui::TestAppContext) {
-        cx.update(gpui_component::init);
-        let (style, renderer) = cx.update(|cx| (Style::new(cx.theme()), cx.svg_renderer()));
-        let svg = svg(
-            "flowchart LR\n  A[\"One <b>bold</b><br/>line\"] --> B",
-            &style,
-            renderer,
-        )
-        .unwrap();
-        assert!(svg.contains("bold") && svg.contains("line"), "{svg}");
-        assert!(!svg.contains("&lt;b"), "{svg}");
     }
 }

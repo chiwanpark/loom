@@ -161,6 +161,8 @@ abstract class CargoNdkTask : DefaultTask() {
         exec.exec {
             workingDir = workspace.get().asFile
             environment("ANDROID_NDK_HOME", ndkDir.get())
+            environment("CARGO_PROFILE_RELEASE_LTO", "fat")
+            environment("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "1")
             commandLine(
                 cargo.get(), "ndk", "-t", "arm64-v8a", "--platform", "37", "-o", out.path,
                 "build", "-p", "loom-mobile", "--release",

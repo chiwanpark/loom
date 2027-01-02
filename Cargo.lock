@@ -5127,13 +5127,13 @@ dependencies = [
  "loom-client",
  "loom-config",
  "loom-llm",
+ "loom-mermaid",
  "loom-oracle",
  "loom-tools",
  "loom-update",
  "loom-version",
  "loom-view-model",
  "loom-vt",
- "merman",
  "percent-encoding",
  "qrcode",
  "rusqlite",
@@ -5230,9 +5230,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "loom-mermaid"
+version = "0.22.1"
+dependencies = [
+ "anyhow",
+ "merman",
+ "serde_json",
+]
+
+[[package]]
 name = "loom-mobile"
 version = "0.22.1"
 dependencies = [
+ "anyhow",
  "async-trait",
  "aws-lc-rs",
  "axum",
@@ -5244,11 +5254,13 @@ dependencies = [
  "loom-config",
  "loom-crypto",
  "loom-llm",
+ "loom-mermaid",
  "loom-oracle",
  "loom-relay",
  "loom-tools",
  "loom-view-model",
  "loom-vt",
+ "resvg",
  "rustls",
  "serde",
  "serde_json",
