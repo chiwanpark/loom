@@ -907,7 +907,11 @@ private fun AssistantMessage(item: ConversationItem.Assistant) {
 private val answerComponents: MarkdownComponents = markdownComponents(
     codeFence = { model ->
         MarkdownCodeFence(model.content, model.node, style = model.typography.code) { code, language, style ->
-            AnswerCode(code, language, style)
+            if (isMermaidDiagram(model.content, model.node)) {
+                MermaidDiagram(code) { AnswerCode(code, language, style) }
+            } else {
+                AnswerCode(code, language, style)
+            }
         }
     },
     codeBlock = { model ->
@@ -986,7 +990,7 @@ private fun AnswerCode(code: String, language: String?, style: TextStyle) {
 }
 
 @Composable
-private fun CopyButton(text: String, description: String) {
+internal fun CopyButton(text: String, description: String) {
     val context = LocalContext.current
     CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 32.dp) {
         IconButton(onClick = { copy(context, description, text) }, modifier = Modifier.size(32.dp)) {

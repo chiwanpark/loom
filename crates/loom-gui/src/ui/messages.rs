@@ -28,6 +28,7 @@ use crate::conversation::{
 };
 use crate::ui::code::{self, Highlighted};
 use crate::ui::jobs_view::ShowJob;
+use crate::ui::mermaid::{Diagrams, MermaidPlugin};
 use loom_view_model::tool_details::{
     CallDetails, MAX_BLOCK_LINES, call_details, head, language, result_diff, split_read_note,
 };
@@ -41,38 +42,42 @@ const OVERDRAW: f32 = 800.;
 /// Markdown of a message, with a copy button on each code block and table.
 /// A code block shows its language beside the button.
 pub(crate) fn markdown_view(state: &Entity<TextViewState>) -> TextView {
-    TextView::new(state)
+    with_copy_buttons(TextView::new(state))
         .selectable(true)
-        .code_block_actions(|block, _, cx| {
-            h_flex()
-                .gap_1()
-                .items_center()
-                .when_some(block.lang().filter(|lang| !lang.is_empty()), |el, lang| {
-                    el.child(
-                        div()
-                            .pl_1()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(lang),
-                    )
-                })
-                .child(
-                    div().debug_selector(|| "copy-code".into()).child(
-                        Clipboard::new("copy")
-                            .value(block.code())
-                            .tooltip("Copy code"),
-                    ),
+        .plugin(MermaidPlugin)
+}
+
+pub(crate) fn with_copy_buttons(view: TextView) -> TextView {
+    view.code_block_actions(|block, _, cx| {
+        h_flex()
+            .gap_1()
+            .items_center()
+            .when_some(block.lang().filter(|lang| !lang.is_empty()), |el, lang| {
+                el.child(
+                    div()
+                        .pl_1()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(lang),
                 )
-        })
-        .table_actions(|table, _, _| {
-            h_flex().justify_end().child(
-                div().debug_selector(|| "copy-table".into()).child(
+            })
+            .child(
+                div().debug_selector(|| "copy-code".into()).child(
                     Clipboard::new("copy")
-                        .value(table.markdown.clone())
-                        .tooltip("Copy table as Markdown"),
+                        .value(block.code())
+                        .tooltip("Copy code"),
                 ),
             )
-        })
+    })
+    .table_actions(|table, _, _| {
+        h_flex().justify_end().child(
+            div().debug_selector(|| "copy-table".into()).child(
+                Clipboard::new("copy")
+                    .value(table.markdown.clone())
+                    .tooltip("Copy table as Markdown"),
+            ),
+        )
+    })
 }
 
 /// The padding inside a card (a prompt, a tool call, the status row).
@@ -153,6 +158,7 @@ impl EventEmitter<MessagesEvent> for MessageList {}
 
 impl MessageList {
     pub fn new(conversation: Entity<Conversation>, cx: &mut Context<Self>) -> Self {
+        let diagrams = Diagrams::shared(cx);
         let subscriptions = vec![
             cx.observe(&conversation, |this, _, cx| {
                 this.sync(cx);
@@ -161,6 +167,10 @@ impl MessageList {
             // Font sizes come from the theme; items out of view keep the heights
             // measured with the old one until they are measured again.
             cx.observe_global::<Theme>(|this, cx| {
+                this.list.remeasure();
+                cx.notify();
+            }),
+            cx.observe(&diagrams, |this, _, cx| {
                 this.list.remeasure();
                 cx.notify();
             }),
@@ -1661,6 +1671,30 @@ mod view_tests {
         assert_eq!(gap_before(Some(&tool), None), px(12.));
         assert_eq!(gap_before(Some(&reply), Some(&user)), px(24.));
         assert_eq!(gap_before(Some(&tool), Some(&user)), px(24.));
+    }
+
+    #[gpui::test]
+    fn mermaid_blocks_in_answers_are_drawn_when_complete(cx: &mut TestAppContext) {
+        let (conversation, _, _, cx) = open(0, cx);
+        let answer = |text: &str| SessionEvent::AssistantMessage {
+            text: text.into(),
+            reasoning: None,
+            model: "test/model".into(),
+        };
+        feed(
+            &conversation,
+            vec![answer("```mermaid\nflowchart LR\n  A --> B")],
+            cx,
+        );
+        assert!(cx.debug_bounds("copy-code").is_some());
+        assert!(cx.debug_bounds("mermaid-diagram").is_none());
+        feed(
+            &conversation,
+            vec![answer("```mermaid\nflowchart LR\n  A --> B\n```")],
+            cx,
+        );
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("mermaid-diagram").is_some());
     }
 
     #[gpui::test]

@@ -18,6 +18,7 @@
 | `loom-transport` | The transports. |
 | `loom-client` | The client library for agents and the oracle control service. |
 | `loom-view-model` | The view model that the clients share. |
+| `loom-mermaid` | The renderer of Mermaid diagrams that the clients share. |
 | `loom-mobile` | The Rust core of the Android client and its Kotlin bindings. |
 | `loom-config` | The configuration. |
 | `loom-crypto` | The key management. |
@@ -45,6 +46,12 @@ cd android
 ```
 
 The images go to `android/app/src/screenshotTestDefaultDebug/reference`. Git ignores this directory.
+
+The previews cannot call the Rust core. To draw Mermaid diagrams as the app does, run an ignored test with the directory of the Android system fonts, for example from a phone or from the `layoutlib-runtime` library in the Gradle cache. The images go to `target/screenshots`:
+
+```sh
+LOOM_ANDROID_FONTS=/path/to/fonts cargo test -p loom-mobile --lib diagram -- --ignored
+```
 
 For the desktop client, an ignored test renders the **New session** dialog, in the light and dark themes, to images with the GPU:
 

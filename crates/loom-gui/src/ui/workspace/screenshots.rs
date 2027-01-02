@@ -344,3 +344,65 @@ fn markdown_file() {
         println!("{}", path.display());
     }
 }
+
+const DIAGRAMS: &[(&str, &str)] = &[
+    (
+        "flowchart",
+        "flowchart LR\n  subgraph Client\n    A[Desktop] & B[Android]\n  end\n  \
+         A & B --> C{Paired?}\n  C -->|yes| D[(Oracle)]\n  C -->|아니요| E[페어링 링크]\n  \
+         D --> F([Agent])\n",
+    ),
+    (
+        "sequence",
+        "sequenceDiagram\n  participant C as Client\n  participant O as Oracle\n  \
+         C->>+O: Start a codespace\n  Note over C,O: The host starts a container\n  \
+         loop until ready\n    O-->>C: Progress\n  end\n  O-->>-C: Ready\n",
+    ),
+    (
+        "state",
+        "stateDiagram-v2\n  [*] --> Idle\n  Idle --> Running: prompt\n  \
+         Running --> Waiting: approval\n  Waiting --> Running\n  Running --> Idle\n  Idle --> [*]\n",
+    ),
+    (
+        "class",
+        "classDiagram\n  class Session {\n    +String title\n    +prompt(text) Turn\n  }\n  \
+         class Turn\n  Session \"1\" *-- \"many\" Turn\n",
+    ),
+    (
+        "pie",
+        "pie title Crates\n  \"Agent\" : 45\n  \"Clients\" : 35\n  \"Oracle\" : 20\n",
+    ),
+    (
+        "wide",
+        "flowchart LR\n  A[Read the request] --> B[Look at the files] --> C[Write a plan] \
+         --> D[Edit the code] --> E[Run the tests] --> F[Check the result] --> G[Report]\n",
+    ),
+    (
+        "labels",
+        "---\ntitle: The title\n---\nflowchart LR\n  A[\"One <b>bold</b><br/><i>line</i>\"] \
+         --> B[\"`**md** text`\"]\n  click A \"https://example.com\"\n",
+    ),
+    ("broken", "flowchart LR\n  A[Start --> B\n"),
+];
+
+#[test]
+#[ignore = "renders with the GPU; run with --ignored to write target/screenshots"]
+fn mermaid_diagrams() {
+    for (theme, mode) in [(Theme::Light, "light"), (Theme::Dark, "dark")] {
+        let agent = TestAgent::start();
+        for (name, code) in DIAGRAMS {
+            let text = format!("# {name}\n\nBefore.\n\n```mermaid\n{code}```\n\nAfter.\n");
+            agent.write(&format!("{name}.md"), text);
+        }
+        let mut shot = Shot::open(agent, theme);
+        let conn = shot.connection.clone();
+        shot.in_workspace(move |ws, window, cx| ws.new_session(conn, window, cx));
+        shot.settle();
+        for (name, _) in DIAGRAMS {
+            let conn = shot.connection.clone();
+            let file = format!("{name}.md");
+            shot.in_workspace(move |ws, window, cx| ws.open_file(conn, file, window, cx));
+            println!("{}", shot.save(&format!("mermaid-{name}-{mode}")).display());
+        }
+    }
+}

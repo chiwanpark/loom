@@ -20,6 +20,7 @@ use loom_view_model::tool_details::language;
 use crate::state::AgentConnection;
 use crate::ui::markdown::{self, Target};
 use crate::ui::media_view::{MAX_MEDIA_BYTES, MediaKind, MediaView, media_kind};
+use crate::ui::mermaid::Diagrams;
 use crate::ui::messages::markdown_view;
 use crate::ui::workspace::{Save, ToggleLineWrap, ToggleMarkdownPreview};
 use crate::ui::{dialogs, download, notify};
@@ -78,7 +79,7 @@ pub struct FileView {
     saving: bool,
     wrap: bool,
     focus: FocusHandle,
-    _subscription: Subscription,
+    _subscriptions: Vec<Subscription>,
 }
 
 /// Why a file that was read cannot be edited and saved back, if it cannot.
@@ -159,11 +160,20 @@ impl FileView {
                 .searchable(true)
                 .soft_wrap(wrap)
         });
-        let subscription = cx.subscribe(&editor, |this: &mut Self, _, event, cx| {
-            if let InputEvent::Change = event {
-                this.update_dirty(cx);
-            }
-        });
+        let diagrams = Diagrams::shared(cx);
+        let subscriptions = vec![
+            cx.subscribe(&editor, |this: &mut Self, _, event, cx| {
+                if let InputEvent::Change = event {
+                    this.update_dirty(cx);
+                }
+            }),
+            cx.observe(&diagrams, |this, _, cx| {
+                if let Some(state) = &this.markdown {
+                    state.update(cx, |state, cx| state.invalidate_inline_layout(cx));
+                }
+                cx.notify();
+            }),
+        ];
         let markdown = markdown::is_markdown(&relative)
             .then(|| cx.new(|cx| TextViewState::markdown("", cx).selectable(true)));
         let rendered = markdown.is_some();
@@ -184,7 +194,7 @@ impl FileView {
             saving: false,
             wrap,
             focus: cx.focus_handle(),
-            _subscription: subscription,
+            _subscriptions: subscriptions,
         };
         this.load(false, window, cx);
         this
@@ -1128,6 +1138,35 @@ mod tests {
         assert_eq!(shot.size(0).width.0, 30);
         assert!(read("doc/a.md", cx).is_err());
         assert!(read("img/missing.png", cx).is_err());
+    }
+
+    #[gpui::test]
+    fn mermaid_blocks_are_drawn_as_diagrams(cx: &mut TestAppContext) {
+        let agent = TestAgent::start();
+        agent.write(
+            "a.md",
+            "```mermaid\nflowchart LR\n  A --> B\n```\n\n```rust\nfn main() {}\n```\n",
+        );
+        let (_view, cx) = open(&agent, "a.md", cx);
+        wait_until(cx, |cx| !crate::ui::mermaid::is_drawing(cx));
+        cx.run_until_parked();
+        let diagram = cx.debug_bounds("mermaid-diagram").expect("no diagram");
+        assert!(diagram.size.width > diagram.size.height, "{diagram:?}");
+        assert!(cx.debug_bounds("copy-mermaid").is_some());
+        assert!(cx.debug_bounds("copy-code").is_some());
+        assert!(cx.debug_bounds("mermaid-error").is_none());
+    }
+
+    #[gpui::test]
+    fn mermaid_blocks_that_cannot_be_drawn_show_their_source(cx: &mut TestAppContext) {
+        let agent = TestAgent::start();
+        agent.write("a.md", "```mermaid\nflowchart LR\n  A[Start --> B\n```\n");
+        let (_view, cx) = open(&agent, "a.md", cx);
+        wait_until(cx, |cx| !crate::ui::mermaid::is_drawing(cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("mermaid-error").is_some());
+        assert!(cx.debug_bounds("copy-code").is_some());
+        assert!(cx.debug_bounds("mermaid-diagram").is_none());
     }
 
     #[test]

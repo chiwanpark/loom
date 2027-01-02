@@ -20,11 +20,14 @@ required-features = ["bindgen"]
 bindgen = ["uniffi/cli"]
 
 [dependencies]
+anyhow = "1.0.105"
 base64 = "0.23.1"
 loom-client = { path = "../loom-client" }
 loom-crypto = { path = "../loom-crypto" }
+loom-mermaid = { path = "../loom-mermaid" }
 loom-vt = { path = "../loom-vt" }
 loom-view-model = { path = "../loom-view-model" }
+resvg = { version = "0.49.0", default-features = false, features = ["memmap-fonts", "system-fonts", "text"] }
 # The TLS of wss:// relays. Nothing else in the app picks rustls's crypto, so
 # the core names one; ring builds with the NDK alone.
 rustls = { version = "0.23.48", default-features = false, features = ["ring", "std"] }

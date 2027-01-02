@@ -2,6 +2,12 @@
 
 All notable changes to Loom are listed here, newest first. Versions follow [Semantic Versioning](https://semver.org). While Loom is on 0.x, a minor version may include breaking changes.
 
+## Unreleased
+
+### New features
+
+- **Mermaid diagrams.** A `mermaid` code block shows as a diagram: in Markdown files and in answers in the desktop client, and in answers in the Android app. See [Mermaid diagrams](doc/desktop.md#mermaid-diagrams).
+
 ## 0.22.1
 
 ### Changes

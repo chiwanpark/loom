@@ -64,6 +64,7 @@ jobs:
           - .github/workflows/ci.yaml
           - Cargo.toml
           - Cargo.lock
+          - crates/loom-mermaid/**
           - crates/loom-mobile/**
           - android/**
           build:

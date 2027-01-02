@@ -14,6 +14,7 @@ pub mod job_output_view;
 pub mod jobs_view;
 pub mod markdown;
 pub mod media_view;
+pub mod mermaid;
 pub mod messages;
 pub mod new_codespace;
 pub mod notes_view;
