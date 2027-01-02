@@ -4,6 +4,10 @@ All notable changes to Loom are listed here, newest first. Versions follow [Sema
 
 ## 0.22.1
 
+### New features
+
+- **Mermaid diagrams in the desktop client.** A `mermaid` code block shows as a diagram, in Markdown files and in answers. See [Mermaid diagrams](doc/desktop.md#mermaid-diagrams).
+
 ### Changes
 
 - **Confirmation before a session is archived.** The desktop client and the Android app always ask before they archive a session, also when you close its tab. Before, they asked only when the session had running jobs.

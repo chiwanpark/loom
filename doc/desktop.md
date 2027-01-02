@@ -110,6 +110,8 @@ When you open a session, the client loads its latest 50 messages and tool calls.
 
 Each code block in an answer has a copy button. It copies the code without the fences. Each table has a copy button below it. It copies the table as Markdown. The Android app has the same buttons.
 
+A `mermaid` code block in an answer shows as a diagram when the block is complete. See [Mermaid diagrams](#mermaid-diagrams).
+
 Each of your messages has a copy button beside its rewind button. It copies the text of the message. In the Android app, long-press the message and choose **Copy**.
 
 ### Resume a session
@@ -273,6 +275,12 @@ Markdown files (`.md`, `.markdown`, `.mdown`, `.mkd`, `.mkdn`, and `.mdwn`) open
 - A link to a web page or a mail address opens in your browser or mail program.
 - A link to a file of the workspace opens the file in a tab. A relative link is relative to the folder of the Markdown file, and a link that starts with `/` is relative to the workspace, as on GitHub. Links outside the workspace and links to other schemes do nothing. In a Markdown file in `/tmp`, only links to files in `/tmp` open, and a link that starts with `/` is a full path.
 - Images of the workspace come from the codespace, up to 64 MB each. Images on the web load from the web. The reload button of the file view also reads the images again.
+
+#### Mermaid diagrams
+
+A code block with the language `mermaid` shows as a diagram, in Markdown files and in answers. The client draws it on your machine, in the colors of the theme. The copy button copies the source of the diagram. Scroll sideways to see all of a wide diagram.
+
+If the client cannot draw a diagram, it shows the source and the reason below it. Formulas (`$$…$$`) are not supported, and links in a diagram do nothing. The Android app shows the source.
 
 ### Download files
 
